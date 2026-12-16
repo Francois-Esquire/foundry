@@ -1,18 +1,16 @@
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
-import type { LanguageModelV4, LanguageModelV4Usage } from "@ai-sdk/provider";
+import type { LanguageModelV4Usage } from "@ai-sdk/provider";
+import { DomainError } from "@foundry/core/errors";
 import {
-  beginTurnObservation,
   claudeCodeCallCost,
-  configureModelObservability,
   formatSelection,
   fromSdk,
-  isModelObservabilityEnabled,
   languageModelTextGenerator,
+  ModelError,
   type ModelKind,
   type ModelSelection,
   Models,
   modelErrors,
-  observeAgentTurn,
   type Provider,
   type ProviderModelDefinition,
   servesKind,
@@ -21,16 +19,7 @@ import { gatewayProvider } from "@foundry/models/providers/gateway";
 import { vercelProvider } from "@foundry/models/providers/vercel";
 import { embedMany, generateImage, generateText, streamText } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
-import { EvlogError } from "evlog";
-import {
-  afterAll,
-  afterEach,
-  beforeAll,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { fakeProvider } from "./helpers/fake-provider";
 import {
@@ -129,10 +118,6 @@ const wireModel = (request: Received) =>
   request.headers["ai-language-model-id"] ??
   request.headers["ai-model-id"];
 
-afterEach(() => {
-  configureModelObservability({ enabled: true, logger: {} });
-});
-
 describe.each(ADAPTERS)(
   "Models over %s",
   (_, answer, build, text, reasoning) => {
@@ -143,14 +128,6 @@ describe.each(ADAPTERS)(
     afterAll(() => api.close());
 
     it("serves every kind through the registry as providers come and go", async () => {
-      const drained: Record<string, unknown>[] = [];
-      configureModelObservability({
-        logger: {
-          drain: (context) => {
-            drained.push(context.event);
-          },
-        },
-      });
       const primary = build(api.url, "primary", PRIMARY, { text: "chat" });
       const backup = build(api.url, "backup", BACKUP);
       const models = new Models({ providers: [primary, backup] });
@@ -235,16 +212,10 @@ describe.each(ADAPTERS)(
           turnLimit: "steps",
         });
 
-        const observation = beginTurnObservation({
-          model: "chat",
-          provider: "primary",
-        });
         const generated = await generateText({
-          experimental_telemetry: observation?.telemetry,
-          model: observation?.wrap(chat) ?? chat,
+          model: chat,
           prompt: "hi",
         });
-        observation?.emit();
         expect(
           {
             input: generated.usage.inputTokens,
@@ -254,9 +225,6 @@ describe.each(ADAPTERS)(
           },
           "generated text"
         ).toEqual({ input: 12, output: 5, reasoning, text });
-        expect(drained, "observed turn").toMatchObject([
-          { model: "chat", provider: "primary", task: "models.inference" },
-        ]);
 
         const streamed = streamText({ model: chat, prompt: "hi" });
         expect(
@@ -422,7 +390,6 @@ describe("refusals", () => {
       ModelSelection | undefined,
       { nativeMaxTurns: number } | undefined,
       string,
-      number,
       string,
     ][] = [
       [
@@ -430,8 +397,7 @@ describe("refusals", () => {
         "text",
         "missing",
         undefined,
-        "MODEL_NOT_FOUND",
-        404,
+        "model_not_found",
         'No configured provider lists "missing" (searched: alpha, beta, gamma).',
       ],
       [
@@ -439,8 +405,7 @@ describe("refusals", () => {
         "text",
         "solo",
         undefined,
-        "MODEL_NOT_FOUND",
-        404,
+        "model_not_found",
         'No configured provider lists "solo" (searched: alpha, beta, gamma; skipped: beta (unavailable)).',
       ],
       [
@@ -448,8 +413,7 @@ describe("refusals", () => {
         "text",
         "alpha/missing",
         undefined,
-        "MODEL_NOT_FOUND",
-        404,
+        "model_not_found",
         'No configured provider lists "missing" (searched: alpha).',
       ],
       [
@@ -457,8 +421,7 @@ describe("refusals", () => {
         "text",
         { model: "missing", provider: "alpha" },
         undefined,
-        "MODEL_NOT_FOUND",
-        404,
+        "model_not_found",
         'No configured provider lists "missing" (searched: alpha).',
       ],
       [
@@ -466,8 +429,7 @@ describe("refusals", () => {
         "text",
         "missing",
         undefined,
-        "MODEL_NOT_FOUND",
-        404,
+        "model_not_found",
         'No configured provider lists "missing" (searched: none).',
       ],
       [
@@ -475,8 +437,7 @@ describe("refusals", () => {
         "text",
         { provider: "delta" },
         undefined,
-        "PROVIDER_NOT_CONFIGURED",
-        404,
+        "provider_not_configured",
         'Provider "delta" is not configured here.',
       ],
       [
@@ -484,8 +445,7 @@ describe("refusals", () => {
         "text",
         "beta/solo",
         undefined,
-        "PROVIDER_UNAVAILABLE",
-        503,
+        "provider_unavailable",
         'Provider "beta" is unavailable.',
       ],
       [
@@ -493,8 +453,7 @@ describe("refusals", () => {
         "text",
         undefined,
         undefined,
-        "PROVIDER_UNAVAILABLE",
-        503,
+        "provider_unavailable",
         'No available provider serves "text".',
       ],
       [
@@ -502,8 +461,7 @@ describe("refusals", () => {
         "text",
         undefined,
         undefined,
-        "NO_MODEL_OF_KIND",
-        404,
+        "no_model_of_kind",
         'Provider "any" has no text model registered.',
       ],
       [
@@ -511,8 +469,7 @@ describe("refusals", () => {
         "image",
         { provider: "gamma" },
         undefined,
-        "NO_MODEL_OF_KIND",
-        404,
+        "no_model_of_kind",
         'Provider "gamma" has no image model registered.',
       ],
       [
@@ -520,8 +477,7 @@ describe("refusals", () => {
         "text",
         "pic",
         undefined,
-        "MODEL_KIND_MISMATCH",
-        422,
+        "model_kind_mismatch",
         'Provider "alpha" model "pic" is kind "image", expected "text".',
       ],
       [
@@ -529,8 +485,7 @@ describe("refusals", () => {
         "text",
         { model: "vec", provider: "alpha" },
         undefined,
-        "MODEL_KIND_MISMATCH",
-        422,
+        "model_kind_mismatch",
         'Provider "alpha" model "vec" is kind "embedding", expected "text".',
       ],
       [
@@ -538,8 +493,7 @@ describe("refusals", () => {
         "text",
         "alpha/smart",
         undefined,
-        "SELECTION_AMBIGUOUS",
-        409,
+        "selection_ambiguous",
         '"alpha/smart" names a provider and model and also a model id; name it as { provider, model } instead.',
       ],
       [
@@ -547,8 +501,7 @@ describe("refusals", () => {
         "image",
         "pic",
         {} as never,
-        "CAPABILITY_UNSUPPORTED",
-        501,
+        "capability_unsupported",
         'Provider "alpha" does not support image models.',
       ],
       [
@@ -556,8 +509,7 @@ describe("refusals", () => {
         "embedding",
         "vec",
         {} as never,
-        "CAPABILITY_UNSUPPORTED",
-        501,
+        "capability_unsupported",
         'Provider "alpha" does not support embedding models.',
       ],
       [
@@ -565,8 +517,7 @@ describe("refusals", () => {
         "text",
         "smart",
         { nativeMaxTurns: 3 },
-        "CAPABILITY_UNSUPPORTED",
-        501,
+        "capability_unsupported",
         'Provider "alpha" does not support a native turn limit.',
       ],
     ];
@@ -585,18 +536,38 @@ describe("refusals", () => {
             (resolution.open as (options: object) => unknown)(open);
           }
         });
-        return EvlogError.isEvlogError(error)
-          ? [error.code, error.status, error.message]
+        return error instanceof ModelError
+          ? [error.name, error.code, error.message]
           : error;
       }),
       "refusals"
     ).toEqual(
-      rows.map(([, , , , code, status, message]) => [
-        `models.${code}`,
-        status,
-        message,
-      ])
+      rows.map(([, , , , code, message]) => ["ModelError", code, message])
     );
+    const missing = refusal(() => registries.all.resolve("text", "missing"));
+    expect(missing instanceof ModelError ? missing.toJSON() : missing).toEqual({
+      code: "model_not_found",
+      details: {
+        model: "missing",
+        searched: ["alpha", "beta", "gamma"],
+      },
+      message:
+        'No configured provider lists "missing" (searched: alpha, beta, gamma).',
+      name: "ModelError",
+    });
+
+    const brokenProvider: Provider = {
+      get available(): boolean {
+        throw new DomainError("model_not_found", "inventory failure");
+      },
+      id: "broken",
+      models: [{ id: "m", kind: "text", modelId: "m" }],
+    };
+    const withBroken = new Models({ providers: [brokenProvider] });
+    expect(
+      () => withBroken.available("m"),
+      "foreign DomainError with matching code propagates"
+    ).toThrow("inventory failure");
     expect(
       () => registries.all.setProviders([alpha, alpha]),
       "a set naming one id twice"
@@ -636,160 +607,6 @@ describe("disposal", () => {
     const again = new Models({ providers: [rejects, fine] });
     await again.dispose();
     expect(fine.disposed, "disposed despite a failing neighbour").toBe(1);
-  });
-});
-
-describe("observability", () => {
-  it("observes turns only while enabled, recording each failure once", () => {
-    const drained: Record<string, unknown>[] = [];
-    configureModelObservability({
-      cost: { "custom/model": { input: 1, output: 2 } },
-      enabled: false,
-      logger: {
-        drain: (context) => {
-          drained.push(context.event);
-        },
-      },
-    });
-    expect(
-      [
-        isModelObservabilityEnabled(),
-        beginTurnObservation(),
-        observeAgentTurn({ model: { id: "m" }, sessionId: "s" } as never),
-      ],
-      "disabled"
-    ).toEqual([false, null, null]);
-
-    configureModelObservability({ enabled: true });
-    observeAgentTurn({
-      model: { id: "m", provider: "p" },
-      sessionId: "s",
-    } as never)?.emit();
-    observeAgentTurn({ model: { id: "m" }, sessionId: "s" } as never)?.emit(
-      new Error("turn blew up")
-    );
-    observeAgentTurn({ model: { id: "m" }, sessionId: "s" } as never)?.emit(
-      "plain failure"
-    );
-    const twice = beginTurnObservation({ model: "m" });
-    twice?.emit({ reason: "structured" });
-    twice?.emit(new Error("ignored"));
-    expect(
-      drained.map((event) => [
-        event.model,
-        event.provider,
-        (event.error as { message?: string } | undefined)?.message,
-      ]),
-      "drained events"
-    ).toEqual([
-      ["m", "p", undefined],
-      ["m", undefined, "turn blew up"],
-      ["m", undefined, "plain failure"],
-      ["m", undefined, '{"reason":"structured"}'],
-    ]);
-  });
-
-  it("isolates per-instance cost tables and enabled state from module globals", async () => {
-    const usage: LanguageModelV4Usage = {
-      inputTokens: {
-        cacheRead: undefined,
-        cacheWrite: undefined,
-        noCache: 1_000_000,
-        total: 1_000_000,
-      },
-      outputTokens: { reasoning: undefined, text: 1_000_000, total: 1_000_000 },
-    };
-    const mockModel = (modelId: string): LanguageModelV4 =>
-      new MockLanguageModelV4({
-        doGenerate: () =>
-          Promise.resolve({
-            content: [{ text: "ok", type: "text" }],
-            finishReason: { raw: undefined, unified: "stop" },
-            usage,
-            warnings: [],
-          }),
-        modelId,
-      });
-
-    const events: {
-      ai?: { estimatedCost?: number; model?: string };
-      tenant?: string;
-    }[] = [];
-    configureModelObservability({
-      enabled: true,
-      logger: {
-        drain: (ctx) => {
-          events.push(
-            ctx.event as {
-              ai?: { estimatedCost?: number; model?: string };
-              tenant?: string;
-            }
-          );
-        },
-      },
-    });
-
-    const providerFor = (input: number, output: number): Provider => ({
-      available: true,
-      id: "custom",
-      languageModel: (modelId) => mockModel(modelId),
-      models: [
-        {
-          costs: { input, output },
-          id: "shared-model",
-          kind: "text",
-          modelId: "shared-model",
-        },
-      ],
-    });
-
-    const tenantA = new Models({ providers: [providerFor(1, 2)] });
-    const tenantB = new Models({ providers: [providerFor(10, 20)] });
-
-    const obsA = tenantA.beginTurnObservation({ tenant: "a" });
-    const obsB = tenantB.beginTurnObservation({ tenant: "b" });
-    const obsGlobal = beginTurnObservation({ tenant: "global" });
-    if (!(obsA && obsB && obsGlobal)) {
-      throw new Error("expected observations");
-    }
-
-    for (const [obs, prompt] of [
-      [obsA, "a"],
-      [obsB, "b"],
-      [obsGlobal, "global"],
-    ] as const) {
-      await generateText({
-        experimental_telemetry: obs.telemetry,
-        model: obs.wrap(mockModel("shared-model")),
-        prompt,
-      });
-      obs.emit();
-    }
-
-    expect(
-      events.map((event) => event.ai?.estimatedCost),
-      "per-instance cost tables stay isolated"
-    ).toEqual([3, 30, undefined]);
-
-    configureModelObservability({ enabled: false });
-    const defaultModels = new Models();
-    const enabledModels = new Models({ observability: { enabled: true } });
-    const disabledModels = new Models({ observability: { enabled: false } });
-    expect(
-      [
-        beginTurnObservation() !== null,
-        beginTurnObservation({}, { enabled: true }) !== null,
-        defaultModels.beginTurnObservation() !== null,
-        enabledModels.beginTurnObservation() !== null,
-        enabledModels.observeAgentTurn({
-          model: { id: "m", provider: "p" },
-          sessionId: "s",
-        }) !== null,
-        disabledModels.beginTurnObservation() !== null,
-        disabledModels.beginTurnObservation({}, { enabled: true }) !== null,
-      ],
-      "per-instance enabled isolation"
-    ).toEqual([false, true, true, true, true, false, true]);
   });
 });
 

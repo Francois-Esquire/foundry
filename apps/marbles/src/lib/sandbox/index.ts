@@ -1,4 +1,3 @@
-import type { ObserveTurn } from "@foundry/agents";
 import type {
   AgentModel,
   ApprovalHook,
@@ -126,7 +125,6 @@ export interface SandboxSessionSettings {
   interactiveApprovalHook?: ApprovalHook;
   model?: AgentModel;
   modelId: string;
-  observe?: ObserveTurn;
   onActivity?: (event: HarnessActivityEvent) => void | Promise<void>;
   onChildSession?: (
     sessionId: string,
@@ -249,7 +247,6 @@ function builtinSession(
       instructions: settings.instructions,
       maxSteps: profile.maxSteps,
       model,
-      ...(settings.observe ? { observe: settings.observe } : {}),
       ...(approvals.onApprovalRequest === undefined
         ? {}
         : { onApprovalRequest: approvals.onApprovalRequest }),
@@ -489,7 +486,6 @@ async function cliSession(
           ),
         }),
     questionForProfile: () => options.question,
-    ...(settings.record === undefined ? {} : { record: settings.record }),
     ...(requestedRuntimeMode === undefined ? {} : { requestedRuntimeMode }),
     ...(settings.runtimeModeCeiling === undefined
       ? {}

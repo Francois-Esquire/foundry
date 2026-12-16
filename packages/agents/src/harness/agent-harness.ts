@@ -147,7 +147,7 @@ export class AgentHarness {
       Object.fromEntries(
         Object.keys(compiled.tools).map((name) => [name, this.#toolsContext])
       );
-    this.agent = new LoopAgent(agentSettings, { sessionId: this.sessionId });
+    this.agent = new LoopAgent(agentSettings);
   }
 
   get principalAttributes(): Readonly<Record<string, JsonValue>> | undefined {

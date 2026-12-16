@@ -288,10 +288,51 @@ describe("replay after a suspension", () => {
       telemetry?.logs.map((entry) => entry.message),
       "logs"
     ).toEqual(["asking", "asking", "approved"]);
+  });
+
+  it("parses and restores logs from legacy checkpoints that still include metrics", async () => {
+    const legacyCheckpoint = {
+      steps: {},
+      telemetry: {
+        logs: [
+          {
+            at: "2026-01-01T00:00:00.000Z",
+            level: "info",
+            message: "legacy-log",
+            path: ["logged"],
+          },
+        ],
+        metrics: {
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          values: {
+            "workflow.runs": 1,
+            "workflow.status.suspended": 1,
+          },
+        },
+      },
+      tree: null,
+    } as const;
+
+    const parsed = WorkflowCheckpointSchema.parse(legacyCheckpoint);
+    expect(parsed.telemetry?.logs, "parsed legacy logs").toEqual([
+      {
+        at: "2026-01-01T00:00:00.000Z",
+        level: "info",
+        message: "legacy-log",
+        path: ["logged"],
+      },
+    ]);
+
+    const workflow = Workflow.create<null, string>({
+      execute: () => Promise.resolve("ok"),
+      input: null,
+      name: "logged",
+    });
+    await restoreWorkflow(workflow, legacyCheckpoint);
     expect(
-      telemetry?.metrics.values["workflow.status.suspended"],
-      "metric"
-    ).toBe(1);
+      workflow.state.telemetry.logs.map((entry) => entry.message),
+      "restored legacy logs"
+    ).toEqual(["legacy-log"]);
   });
 
   it("reuses a completed hooked body when the success hook suspends", async () => {

@@ -9,6 +9,7 @@ import type {
   SessionMessage,
   SessionStream,
   SessionUsage,
+  TurnEnding,
 } from "@foundry/agents/session";
 import { isPrompt, type Prompt } from "@foundry/prompts";
 import type { InferGenerateOutput, InferStreamOutput, Output } from "ai";
@@ -26,7 +27,7 @@ import type {
   TurnOptions,
 } from "~/lib/definitions/types";
 import type { RecordObservation } from "~/lib/executions/observations";
-import { toolObserver } from "~/lib/executions/observations";
+import { observeTurn, toolObserver } from "~/lib/executions/observations";
 import {
   addTurnStats,
   emptySessionStats,
@@ -51,7 +52,8 @@ export interface SessionTurnSite {
   compileInput?(prompt: Prompt): string;
   consumed?(
     message: SessionMessage,
-    usage?: SessionUsage
+    usage?: SessionUsage,
+    ending?: TurnEnding
   ): Promise<RecordedUsageFact | undefined> | RecordedUsageFact | undefined;
   readonly initialStats?: SessionStats;
   readonly observe?: RecordObservation;
@@ -99,6 +101,15 @@ export function replyOf<OUTPUT extends Output.Output>(
   };
 }
 
+function isAbortError(error: unknown): boolean {
+  return (
+    (error instanceof Error && error.name === "AbortError") ||
+    (typeof DOMException !== "undefined" &&
+      error instanceof DOMException &&
+      error.name === "AbortError")
+  );
+}
+
 export function replayedStream<OUTPUT extends Output.Output>(
   reply: SessionReply<OUTPUT>
 ): SessionStream<OUTPUT> {
@@ -106,6 +117,10 @@ export function replayedStream<OUTPUT extends Output.Output>(
     async *[Symbol.asyncIterator]() {
       yield* [endOf(reply)];
     },
+    ending: Promise.resolve({
+      calls: [],
+      status: reply.status === "error" ? "failed" : "complete",
+    }),
     message: Promise.resolve(reply),
     outcome: Promise.resolve("complete"),
     output: Promise.resolve(reply.output),
@@ -226,18 +241,33 @@ export function wrapAgentSession<DEFAULT extends Output.Output = never>(
     const openTurn = (next: SessionInput) => {
       const turn = new AbortController();
       live.turn = turn;
-      return harness.stream(next, {
+      const signal = AbortSignal.any([
+        site.signal(),
+        turn.signal,
+        ...(options?.signal ? [options.signal] : []),
+      ]);
+      const streamOptions: HarnessTurnOptions<ResolvedOutput<OUTPUT>> = {
         ...options,
         onText: (delta) => {
           site.write(delta);
           options?.onText?.(delta);
         },
-        signal: AbortSignal.any([
-          site.signal(),
-          turn.signal,
-          ...(options?.signal ? [options.signal] : []),
-        ]),
-      });
+        signal,
+      };
+      if (!site.observe) {
+        return harness.stream(next, streamOptions);
+      }
+      const provider = ref.provider ?? harness.route.provider;
+      return observeTurn(
+        site.observe,
+        {
+          model: ref.model ?? harness.route.id,
+          ...(provider === undefined ? {} : { provider }),
+          sessionId: ref.id,
+          signal,
+        },
+        () => harness.stream(next, streamOptions)
+      );
     };
     const tools = site.observe ? toolObserver(site.observe, ref.id) : undefined;
     const publishEvents = async (
@@ -270,21 +300,23 @@ export function wrapAgentSession<DEFAULT extends Output.Output = never>(
     };
     const recordUsage = async (
       turnMessage: SessionMessage,
-      turnUsage?: SessionUsage
+      turnUsage?: SessionUsage,
+      turnEnding?: TurnEnding
     ) => {
-      const fact = await site.consumed?.(turnMessage, turnUsage);
+      const fact = await site.consumed?.(turnMessage, turnUsage, turnEnding);
       const delta = turnDeltaOf(turnMessage, turnUsage, fact);
       stats = addTurnStats(stats, delta);
       site.onTurnComplete?.(delta);
     };
     const finishTurn = async (
       current: SessionStream<ResolvedOutput<OUTPUT>>,
-      turnMessage: SessionMessage
+      turnMessage: SessionMessage,
+      turnEnding: TurnEnding
     ) => {
       ended?.();
       const turnOutcome = await current.outcome;
       const turnUsage = await current.usage;
-      await recordUsage(turnMessage, turnUsage);
+      await recordUsage(turnMessage, turnUsage, turnEnding);
       if (turnMessage.status === "complete") {
         controller.enqueue({
           message: turnMessage,
@@ -296,21 +328,30 @@ export function wrapAgentSession<DEFAULT extends Output.Output = never>(
       partialController.close();
       return {
         current,
+        ending: turnEnding,
         message: turnMessage,
         outcome: turnOutcome,
         usage: turnUsage,
       };
     };
+    let currentStream: SessionStream<ResolvedOutput<OUTPUT>> | undefined;
+    let lastEnding: TurnEnding | undefined;
     const run = async () => {
       setStatus("running");
       try {
         for (;;) {
+          currentStream = undefined;
+          lastEnding = undefined;
           check();
           const current = openTurn(nextInput);
+          currentStream = current;
           await publishEvents(current);
+          const turnEnding = await current.ending;
+          lastEnding = turnEnding;
           const turnMessage = await current.message;
           if (live.steer !== undefined || site.signal().aborted) {
-            await recordUsage(turnMessage);
+            const turnUsage = await current.usage.catch(() => undefined);
+            await recordUsage(turnMessage, turnUsage, turnEnding);
           }
           check();
           if (live.steer !== undefined) {
@@ -319,7 +360,7 @@ export function wrapAgentSession<DEFAULT extends Output.Output = never>(
             site.write(`\n[steer] ${nextInput}\n`);
             continue;
           }
-          return await finishTurn(current, turnMessage);
+          return await finishTurn(current, turnMessage, turnEnding);
         }
       } catch (error) {
         controller.error(error);
@@ -345,17 +386,51 @@ export function wrapAgentSession<DEFAULT extends Output.Output = never>(
         }
       })
       .catch(() => undefined);
+    const ending: Promise<TurnEnding> = turns.then(
+      (value) => value.ending,
+      async (error) => {
+        if (lastEnding !== undefined) {
+          return lastEnding;
+        }
+        if (currentStream !== undefined) {
+          try {
+            return await currentStream.ending;
+          } catch {
+            // Fall through to synthesized ending when the underlying stream's ending rejected.
+          }
+        }
+        const err = error instanceof Error ? error : new Error(String(error));
+        const cancelled =
+          site.signal().aborted ||
+          options?.signal?.aborted === true ||
+          isAbortError(err);
+        return {
+          calls: [],
+          error: err,
+          status: cancelled ? "cancelled" : "failed",
+        };
+      }
+    );
     const message = turns.then((value) => value.message);
     const outcome = turns.then((value) => value.outcome);
     const output = turns.then((value) => value.current.output);
     const result = turns.then((value) => value.current.result);
     const text = message.then(textOf);
     const usage = turns.then((value) => value.usage);
-    for (const final of [message, outcome, output, result, text, usage]) {
+    for (const final of [
+      ending,
+      message,
+      outcome,
+      output,
+      result,
+      text,
+      usage,
+    ]) {
       final.catch(() => undefined);
     }
     return {
       [Symbol.asyncIterator]: () => events.values({ preventCancel: true }),
+      ending,
       message,
       outcome,
       output,

@@ -1,8 +1,4 @@
-import type { HarnessSession, TurnOptions } from "@foundry/agents/harness";
-import type { SessionInput } from "@foundry/agents/session";
-import type { Output } from "ai";
-import type { RecordObservation } from "~/lib/executions/observations";
-import { observeCliTurn, toolObserver } from "~/lib/executions/observations";
+import type { HarnessSession } from "@foundry/agents/harness";
 
 type SessionOverrides = Partial<
   Pick<
@@ -48,58 +44,4 @@ export function wrapSession(
     },
     stream: stream ?? ((input, options) => session.stream(input, options)),
   };
-}
-
-export function observedSession(
-  session: HarnessSession,
-  record: RecordObservation,
-  observe: { readonly tools: boolean; readonly turns: boolean }
-): HarnessSession {
-  const stream = <OUTPUT extends Output.Output = never>(
-    input: SessionInput,
-    options: TurnOptions<OUTPUT> = {}
-  ) => {
-    const tools = observe.tools
-      ? toolObserver(record, session.sessionId)
-      : undefined;
-    const turn = session.stream<OUTPUT>(
-      input,
-      tools
-        ? {
-            ...options,
-            onHarnessTool: (event) => {
-              tools.event({ event, type: "harness-tool" });
-              options.onHarnessTool?.(event);
-            },
-            onToolCall: (event) => {
-              tools.event({ ...event, type: "tool-call" });
-              options.onToolCall?.(event);
-            },
-            onToolResult: (event) => {
-              tools.event({ ...event, type: "tool-result" });
-              options.onToolResult?.(event);
-            },
-          }
-        : options
-    );
-    if (observe.turns) {
-      observeCliTurn(
-        record,
-        {
-          model: session.route.id,
-          ...(session.route.provider === undefined
-            ? {}
-            : { provider: session.route.provider }),
-          sessionId: session.sessionId,
-          ...(options.signal ? { signal: options.signal } : {}),
-        },
-        turn
-      );
-    }
-    if (tools) {
-      turn.message.then(tools.end, tools.end);
-    }
-    return turn;
-  };
-  return wrapSession(session, { stream });
 }

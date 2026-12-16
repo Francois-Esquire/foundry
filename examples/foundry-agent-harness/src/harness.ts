@@ -17,7 +17,6 @@ import {
 import { claudeCode } from "@foundry.sh/marbles/providers/claude-code";
 import { Output } from "ai";
 import { file, Glob } from "bun";
-import { initLogger } from "evlog";
 import { z } from "zod";
 import { backlog, serveBacklog } from "@/backlog";
 import type { Context, Loadout } from "@/model/context";
@@ -40,8 +39,6 @@ const PROVIDER = "claude-code";
 const WINDOW = 200_000;
 const SLUG = /[^a-z0-9]+/g;
 const root = process.cwd();
-
-initLogger({ enabled: false });
 
 const loadedSkills = await Promise.all(
   [

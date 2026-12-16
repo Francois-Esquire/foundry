@@ -451,6 +451,7 @@ export function createDriverSession(
             next = await iterator.next()
           ) {
             if (next.value.type === "driver-error") {
+              exhausted = true;
               throw next.value.error;
             }
             yield next.value;

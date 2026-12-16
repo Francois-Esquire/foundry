@@ -167,7 +167,7 @@ rail folds its cards into one-line rows, last card first: the tool calls, then t
 from the conversation and is dropped under 22 rows (23 for the seven-row card); while a verdict is
 pending the hint bar shows its keys in place of the scroll keys. `test/components-imports.test.ts` fails if
 a component uses state, effects, key listeners, timers, or module-level
-`let`, or imports the harness, a view, a stateful hook, Marbles, evlog, or
+`let`, or imports the harness, a view, a stateful hook, Marbles, or
 Bun.
 
 The screen is developed with [Textbook](https://textbook.sh) stories:
@@ -267,5 +267,3 @@ state, and their callers pass it in:
 - Limit the worker: its prompt tells it not to edit files, which is an
   instruction and not a permission. See
   [Security](../../apps/documentation/marbles/concepts/security.md).
-- See each turn's model, tokens, and timing: remove `initLogger({ enabled:
-  false })`. Marbles prints them to the terminal, over the screen.

@@ -1,7 +1,12 @@
 export type { LanguageModelV4, ProviderV4 } from "@ai-sdk/provider";
 // biome-ignore lint/performance/noBarrelFile: This is the exported @foundry/models public API.
 export { claudeCodeCallCost } from "./claude-code-cost";
-export { modelErrors } from "./errors";
+export {
+  MODEL_ERROR_CODES,
+  ModelError,
+  type ModelErrorCode,
+  modelErrors,
+} from "./errors";
 export type {
   ModelCapabilities,
   ModelCosts,
@@ -12,17 +17,6 @@ export type {
 } from "./model-definition";
 export type { ModelsEventListener, ModelsOptions } from "./models";
 export { Models, ModelsEventEmitter } from "./models";
-export type {
-  BeginTurnObservationOptions,
-  ModelObservabilityOptions,
-  TurnObservation,
-} from "./observability";
-export {
-  beginTurnObservation,
-  configureModelObservability,
-  isModelObservabilityEnabled,
-  observeAgentTurn,
-} from "./observability";
 export type {
   LanguageModelOptions,
   Provider,

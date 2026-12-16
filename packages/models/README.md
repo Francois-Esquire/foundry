@@ -130,7 +130,7 @@ uses the discovered catalog.
 
 | Subpath | What it holds |
 | --- | --- |
-| `.` | Core `Models`, `fromSdk`, `claudeCodeCallCost`, observability helpers, `modelErrors`, and shared `ModelCosts` type re-exports |
+| `.` | Core `Models`, `fromSdk`, `claudeCodeCallCost`, `ModelError` / `modelErrors`, and shared `ModelCosts` type re-exports |
 | `./providers/gateway` | OpenAI-compatible HTTP `gatewayProvider` and `gatewayModels` |
 | `./providers/vercel` | Vercel AI Gateway `vercelProvider` and `vercelModels` |
 | `./providers/claude-code` | Claude Code CLI `claudeCodeProvider`, `claudeCodeModels`, `CLAUDE_CODE_DEFAULT_MODELS`, and `createClaudeCodeDriver` |
@@ -179,15 +179,9 @@ model's settings, default settings included, name no `resume`, `continue`,
 the instance resumes the session its first call opened. The CLI computes
 the figure from its own price table on any login, so it is an estimate.
 
-## Observability · errors
+## Errors
 
-`beginTurnObservation()` opens one wide event per turn; `observeAgentTurn` is
-the same thing in the shape an agent surface takes (`observe`), so the harness
-wraps the model and settles the event itself. `configureModelObservability`
-wires the drain. Every `Models` instance merges its catalog costs into one
-process-wide cost map when its provider set changes, so the last registry to
-list a wire id sets its price, and a removed row's price stays.
-Errors are a defined catalog (`modelErrors`), so callers branch on the code.
+Errors are typed `ModelError` instances (extending `DomainError<ModelErrorCode>` from `@foundry/core/errors`) constructed through `modelErrors`, so callers branch on `error.code`.
 
 ## Notes
 

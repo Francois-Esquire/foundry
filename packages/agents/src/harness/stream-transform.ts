@@ -4,6 +4,7 @@ import type {
   InferStreamOutput,
   LanguageModelUsage,
   Output,
+  ProviderMetadata,
   StreamTextResult,
   TextStreamPart,
   ToolSet,
@@ -22,6 +23,8 @@ import type {
   SessionStream,
   SessionTurnOutcome,
   StreamHandlers,
+  TurnCall,
+  TurnEnding,
 } from "../session/events";
 import { normalizeUsage } from "../session/metadata";
 import { keptValue, stringifyValue } from "../session/serialize";
@@ -121,10 +124,14 @@ export function transformStream<OUTPUT extends Output.Output = never>(
   });
   const parser = createOutputParser(options.output);
 
+  let resolveEnding!: (value: TurnEnding) => void;
   let resolveText!: (value: string) => void;
   let resolveUsage!: (value: SessionUsage) => void;
   let resolveMessage!: (value: SessionMessage) => void;
   let resolveOutcome!: (value: SessionTurnOutcome) => void;
+  const ending = new Promise<TurnEnding>((resolve) => {
+    resolveEnding = resolve;
+  });
   const text = new Promise<string>((resolve) => {
     resolveText = resolve;
   });
@@ -234,7 +241,10 @@ export function transformStream<OUTPUT extends Output.Output = never>(
     let textBuf = "";
     let open: AccumulatingPart | undefined;
     let usageAcc: SessionUsage = emptyUsage();
+    const calls: TurnCall[] = [];
     let finish: FinishPart | undefined;
+    let lastStreamError: Error | undefined;
+    let aborted = false;
     const denials = options.denials ?? createDenialLog();
     let hasApprovalRequest = false;
     let hasDeferredQuestion = false;
@@ -321,7 +331,11 @@ export function transformStream<OUTPUT extends Output.Output = never>(
     };
     const finalize = async (
       status: MessageStatus,
-      error?: Error
+      error?: Error,
+      finalizeOptions: {
+        readonly emitErrorEvent?: boolean;
+        readonly endingStatus?: TurnEnding["status"];
+      } = {}
     ): Promise<SessionMessage | undefined> => {
       if (terminalSettled) {
         return undefined;
@@ -354,7 +368,15 @@ export function transformStream<OUTPUT extends Output.Output = never>(
       const committed = kept.message;
       const parsed: Parsed =
         options.output && kept.error ? { error: kept.error } : output;
+      const endingValue = buildTurnEnding(
+        calls,
+        status,
+        error,
+        kept.error,
+        finalizeOptions.endingStatus
+      );
       terminalSettled = true;
+      resolveEnding(endingValue);
       resolveText(textBuf);
       resolveUsage(usageAcc);
       resolveMessage(committed);
@@ -366,7 +388,13 @@ export function transformStream<OUTPUT extends Output.Output = never>(
           yielded: yielded || options.isYielded?.() === true,
         })
       );
-      for (const event of terminalEvents(kept, status, error, usageAcc)) {
+      for (const event of terminalEvents(
+        kept,
+        status,
+        error,
+        usageAcc,
+        finalizeOptions.emitErrorEvent !== false
+      )) {
         await emit(event, true);
       }
       return committed;
@@ -631,6 +659,34 @@ export function transformStream<OUTPUT extends Output.Output = never>(
     };
 
     // biome-ignore-start lint/suspicious/noUnnecessaryConditions: Biome cannot resolve the AI SDK's `TextStreamPart` union, so it sees only the harness members of `StreamPart`; tsc validates each case label against the full union.
+    const consumeStepOrFinish = async (part: StreamPart): Promise<boolean> => {
+      switch (part.type) {
+        case "error": {
+          const error = toError(part.error);
+          lastStreamError = error;
+          await append({ message: error.message, type: "error" });
+          await emit({ error, type: "error" });
+          return true;
+        }
+        case "abort":
+          aborted = true;
+          throw new Error(part.reason ?? "Harness turn interrupted.");
+        case "start-step":
+          parser.step();
+          return true;
+        case "finish-step":
+          usageAcc = recordFinishStep(part, calls, usageAcc);
+          return await finishStep();
+        case "finish":
+          finish = part;
+          lastStreamError = undefined;
+          usageAcc = recordFinish(part, calls, usageAcc);
+          return true;
+        default:
+          return true;
+      }
+    };
+
     const consume = async (part: StreamPart): Promise<boolean> => {
       switch (part.type) {
         case "text-delta":
@@ -684,25 +740,8 @@ export function transformStream<OUTPUT extends Output.Output = never>(
         case "harness-tool":
           await emit(part);
           break;
-        case "error": {
-          const error = toError(part.error);
-          await append({ message: error.message, type: "error" });
-          await emit({ error, type: "error" });
-          break;
-        }
-        case "abort":
-          throw new Error(part.reason ?? "Harness turn interrupted.");
-        case "start-step":
-          parser.step();
-          break;
-        case "finish-step":
-          return await finishStep();
-        case "finish":
-          finish = part;
-          usageAcc = normalizeUsage(part.totalUsage);
-          break;
         default:
-          break;
+          return await consumeStepOrFinish(part);
       }
       return true;
     };
@@ -792,24 +831,53 @@ export function transformStream<OUTPUT extends Output.Output = never>(
       }
     };
 
+    const settleAfterPump = async () => {
+      if (cancelled) {
+        const error = new Error("Stream cancelled by consumer.");
+        await appendTerminalError(error);
+        await finalize("error", error, { endingStatus: "cancelled" });
+        return;
+      }
+      if (lastStreamError !== undefined) {
+        await finalize("error", lastStreamError, {
+          emitErrorEvent: false,
+          endingStatus: failureEndingStatus(
+            false,
+            false,
+            options.signal,
+            lastStreamError
+          ),
+        });
+        return;
+      }
+      if (finish === undefined && options.signal?.aborted === true) {
+        const error = abortReasonError(options.signal);
+        await appendTerminalError(error);
+        await finalize("error", error, { endingStatus: "cancelled" });
+        return;
+      }
+      if (unkept) {
+        throw unkept;
+      }
+      await finalize("complete");
+    };
+
     try {
       try {
         await pumpStream();
-        if (cancelled) {
-          const error = new Error("Stream cancelled by consumer.");
-          await appendTerminalError(error);
-          await finalize("error", error);
-        } else {
-          if (unkept) {
-            throw unkept;
-          }
-          await finalize("complete");
-        }
+        await settleAfterPump();
       } catch (err) {
         if (!terminalSettled) {
           const error = toError(err);
           await appendTerminalError(error);
-          await finalize("error", error);
+          await finalize("error", error, {
+            endingStatus: failureEndingStatus(
+              cancelled,
+              aborted,
+              options.signal,
+              error
+            ),
+          });
         }
       }
     } finally {
@@ -821,6 +889,7 @@ export function transformStream<OUTPUT extends Output.Output = never>(
 
   return {
     [Symbol.asyncIterator]: () => queue.iterator(),
+    ending,
     message,
     outcome,
     output: structured,
@@ -1005,13 +1074,16 @@ function terminalEvents(
   kept: { readonly error?: Error; readonly message: SessionMessage },
   status: MessageStatus,
   error: Error | undefined,
-  usage: SessionUsage
+  usage: SessionUsage,
+  emitErrorEvent = true
 ): SessionEvent[] {
   const events: SessionEvent[] = kept.error
     ? [{ error: kept.error, type: "error" }]
     : [];
   if (status === "error") {
-    events.push({ error: error ?? new Error("stream error"), type: "error" });
+    if (emitErrorEvent) {
+      events.push({ error: error ?? new Error("stream error"), type: "error" });
+    }
   } else if (kept.message.status === "complete") {
     events.push({ message: kept.message, type: "finish", usage });
   }
@@ -1045,6 +1117,138 @@ async function keep(
 
 function emptyUsage(): SessionUsage {
   return { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+}
+
+function addUsage(acc: SessionUsage, delta: SessionUsage): SessionUsage {
+  const result: SessionUsage = {
+    inputTokens: acc.inputTokens + delta.inputTokens,
+    outputTokens: acc.outputTokens + delta.outputTokens,
+    totalTokens: acc.totalTokens + delta.totalTokens,
+  };
+  if (
+    acc.cachedInputTokens !== undefined ||
+    delta.cachedInputTokens !== undefined
+  ) {
+    result.cachedInputTokens =
+      (acc.cachedInputTokens ?? 0) + (delta.cachedInputTokens ?? 0);
+  }
+  if (
+    acc.cacheWriteTokens !== undefined ||
+    delta.cacheWriteTokens !== undefined
+  ) {
+    result.cacheWriteTokens =
+      (acc.cacheWriteTokens ?? 0) + (delta.cacheWriteTokens ?? 0);
+  }
+  if (
+    acc.reasoningTokens !== undefined ||
+    delta.reasoningTokens !== undefined
+  ) {
+    result.reasoningTokens =
+      (acc.reasoningTokens ?? 0) + (delta.reasoningTokens ?? 0);
+  }
+  return result;
+}
+
+function hasReportedUsage(usage: LanguageModelUsage | undefined): boolean {
+  if (usage === undefined) {
+    return false;
+  }
+  return (
+    usage.inputTokens !== undefined ||
+    usage.outputTokens !== undefined ||
+    usage.totalTokens !== undefined ||
+    usage.inputTokenDetails?.noCacheTokens !== undefined ||
+    usage.inputTokenDetails?.cacheReadTokens !== undefined ||
+    usage.inputTokenDetails?.cacheWriteTokens !== undefined ||
+    usage.outputTokenDetails?.textTokens !== undefined ||
+    usage.outputTokenDetails?.reasoningTokens !== undefined
+  );
+}
+
+function isAbortError(error: unknown): boolean {
+  return (
+    (error instanceof Error && error.name === "AbortError") ||
+    (typeof DOMException !== "undefined" &&
+      error instanceof DOMException &&
+      error.name === "AbortError")
+  );
+}
+
+function abortReasonError(signal: AbortSignal): Error {
+  const { reason } = signal;
+  if (reason instanceof Error) {
+    return reason;
+  }
+  return new Error(typeof reason === "string" ? reason : "Stream aborted.");
+}
+
+function failureEndingStatus(
+  cancelled: boolean,
+  aborted: boolean,
+  signal: AbortSignal | undefined,
+  error: Error
+): TurnEnding["status"] {
+  return cancelled || aborted || signal?.aborted === true || isAbortError(error)
+    ? "cancelled"
+    : "failed";
+}
+
+function buildTurnEnding(
+  calls: readonly TurnCall[],
+  status: MessageStatus,
+  error: Error | undefined,
+  keptError: Error | undefined,
+  explicitStatus: TurnEnding["status"] | undefined
+): TurnEnding {
+  const endingStatus: TurnEnding["status"] =
+    explicitStatus ??
+    (status === "error" || keptError !== undefined ? "failed" : "complete");
+  const endingError =
+    endingStatus === "complete" ? undefined : (error ?? keptError);
+  return {
+    calls: [...calls],
+    ...(endingError === undefined ? {} : { error: endingError }),
+    status: endingStatus,
+  };
+}
+
+function recordFinishStep(
+  part: Extract<SdkStreamPart, { type: "finish-step" }>,
+  calls: TurnCall[],
+  usageAcc: SessionUsage
+): SessionUsage {
+  calls.push({
+    ...(part.providerMetadata === undefined
+      ? {}
+      : { providerMetadata: part.providerMetadata }),
+    usage: part.usage,
+  });
+  return addUsage(usageAcc, normalizeUsage(part.usage));
+}
+
+function recordFinish(
+  part: FinishPart,
+  calls: TurnCall[],
+  usageAcc: SessionUsage
+): SessionUsage {
+  if (calls.length === 0) {
+    if (
+      hasReportedUsage(part.totalUsage) ||
+      part.providerMetadata !== undefined
+    ) {
+      calls.push({
+        ...(part.providerMetadata === undefined
+          ? {}
+          : { providerMetadata: part.providerMetadata as ProviderMetadata }),
+        usage: part.totalUsage,
+      });
+      return normalizeUsage(part.totalUsage);
+    }
+    return usageAcc;
+  }
+  return hasReportedUsage(part.totalUsage)
+    ? normalizeUsage(part.totalUsage)
+    : usageAcc;
 }
 
 function emptyModelUsage(): LanguageModelUsage {

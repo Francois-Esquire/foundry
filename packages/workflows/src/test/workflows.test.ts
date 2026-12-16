@@ -453,14 +453,6 @@ describe.each(queueStores)("a release hosted on the %s queue", (_, open) => {
       checkpoint.telemetry?.logs.map((entry) => entry.message),
       "telemetry carried across runs"
     ).toEqual(["planning"]);
-    expect(
-      checkpoint.telemetry?.metrics.values,
-      "metrics carried across runs"
-    ).toMatchObject({
-      "workflow.completions": 1,
-      "workflow.failures": 1,
-      "workflow.suspensions": 1,
-    });
 
     const [first] = runs;
     expect(chunksOf(first ?? []), "plan chunks").toEqual([
@@ -482,8 +474,6 @@ describe.each(queueStores)("a release hosted on the %s queue", (_, open) => {
 describe("a deployment run in process", () => {
   it("composes children, hooks, retries, timeouts and streams into one result", async () => {
     const order: string[] = [];
-    const records: string[] = [];
-    const settled: unknown[] = [];
     const double = loose(
       Step.create<number, number>({
         execute: (n) => Promise.resolve(n * 2),
@@ -659,10 +649,6 @@ describe("a deployment run in process", () => {
       input: null,
       name: "tail",
     });
-    workflow.setAuditSink({
-      record: (entry) => records.push(entry.message),
-      settle: (outcome) => settled.push(outcome),
-    });
     workflow.setRunId("run-1");
     const statuses = read(workflow.statusChanges, 1);
 
@@ -745,20 +731,9 @@ describe("a deployment run in process", () => {
         logs: [
           { level: "warn", message: "careful", metadata: { replicas: 2 } },
         ],
-        metrics: {
-          values: {
-            "workflow.completions": 1,
-            "workflow.runs": 1,
-            "workflow.status.complete": 1,
-          },
-        },
       },
     });
     expect(workflow.state.startedAt, "started").toEqual(expect.any(String));
-    expect(records, "audit records").toEqual(["careful"]);
-    expect(settled, "audit settle").toEqual([
-      expect.objectContaining({ runId: "run-1", status: "complete" }),
-    ]);
 
     const messages: ChannelMessage[] = [];
     const replay = new AbortController();
@@ -1101,13 +1076,6 @@ describe("a reviewer resuming workflows in process", () => {
     );
     expect(await review.run(), "both approvals").toEqual({ a: true, b: false });
     expect(review.state.attempt, "same attempt").toBe(1);
-    expect(
-      review.state.telemetry.metrics.values,
-      "suspension metrics"
-    ).toMatchObject({
-      "workflow.completions": 1,
-      "workflow.suspensions": 4,
-    });
 
     const observed: unknown[] = [];
     const wait = Workflow.create<null, string>({

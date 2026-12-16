@@ -4,8 +4,6 @@ export type {
   HarnessPermissionProfile,
   ModelLimits,
   ModelRoute,
-  ObserveTurn,
-  TurnObservation,
 } from "@foundry/core/agents";
 export { SessionExpiredError } from "@foundry/core/agents";
 export type {
@@ -76,6 +74,8 @@ export type {
   SessionStream,
   SessionTurnOutcome,
   ToolResultSessionEvent,
+  TurnCall,
+  TurnEnding,
 } from "./session/events";
 export type { SessionsOptions } from "./session/sessions";
 export { Sessions } from "./session/sessions";

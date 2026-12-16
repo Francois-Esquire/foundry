@@ -531,20 +531,15 @@ describe("agent presets", () => {
   it("keeps a one-off agent's session correlation without writing history", async () => {
     for (const factory of [false, true]) {
       const { store, writes } = recordingStore(new MemorySessionStore());
-      const observed: string[] = [];
-      const observe = ({ sessionId }: { sessionId: string }) => {
-        observed.push(sessionId);
-        return null;
-      };
       const source = factory
-        ? () => ({ model: model(), observe, store })
-        : { model: () => model(), observe, store };
+        ? () => ({ model: model(), store })
+        : { model: () => model(), store };
       const agent = await createAgentPreset(
         { id: "one-off", prompt: "Work once." },
         source
       ).createAgent({ sessionId: "existing" });
       await agent.generate({ prompt: "go" });
-      expect(observed, `factory ${factory}`).toEqual(["existing"]);
+      expect(agent.sessionId, `factory ${factory}`).toBe("existing");
       expect(writes, `factory ${factory}`).toEqual([]);
     }
   });

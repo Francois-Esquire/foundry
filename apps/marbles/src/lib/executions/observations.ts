@@ -1,10 +1,3 @@
-import type {
-  LanguageModelV4,
-  LanguageModelV4Middleware,
-  LanguageModelV4StreamPart,
-  LanguageModelV4Usage,
-} from "@ai-sdk/provider";
-import type { ObserveTurn, TurnObservation } from "@foundry/agents";
 import {
   type HarnessToolEvent,
   type HarnessToolOutcome,
@@ -12,11 +5,13 @@ import {
 } from "@foundry/agents/harness";
 import type {
   SessionEvent,
-  SessionMessage,
-  SessionUsage,
+  SessionStream,
+  StreamHandlers,
+  TurnCall,
+  TurnEnding,
 } from "@foundry/agents/session";
-import type { TelemetryOptions } from "ai";
-import { wrapLanguageModel } from "ai";
+import { isDomainError } from "@foundry/core/errors";
+import type { Output } from "ai";
 
 import type {
   ExecutionObservation,
@@ -34,201 +29,103 @@ export function errorCode(error: unknown): string {
   if (!(error instanceof Error)) {
     return "error";
   }
-  const status =
-    "statusCode" in error && typeof error.statusCode === "number"
-      ? `:${String(error.statusCode)}`
-      : "";
+  let suffix = "";
+  if (isDomainError(error)) {
+    suffix = `:${error.code}`;
+  } else if ("statusCode" in error && typeof error.statusCode === "number") {
+    suffix = `:${String(error.statusCode)}`;
+  }
   return (
-    `${error.name}${status}`.replace(SAFE_CODE, "").slice(0, MAX_CODE_LENGTH) ||
+    `${error.name}${suffix}`.replace(SAFE_CODE, "").slice(0, MAX_CODE_LENGTH) ||
     "error"
   );
 }
 
 function isAbort(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
+  return (
+    (error instanceof Error && error.name === "AbortError") ||
+    (typeof DOMException !== "undefined" &&
+      error instanceof DOMException &&
+      error.name === "AbortError")
+  );
 }
 
 type UsageField = Exclude<keyof ExecutionUsage, "source">;
 
-class TurnUsage {
-  #calls = 0;
-  readonly #sums = new Map<UsageField, { count: number; total: number }>();
+function finiteNumber(value: number | undefined): number | undefined {
+  return typeof value === "number" && Number.isFinite(value)
+    ? value
+    : undefined;
+}
 
-  async response<T>(invoke: () => PromiseLike<T>): Promise<T> {
-    try {
-      return await invoke();
-    } catch (error) {
-      if (
-        !(
-          error instanceof Error &&
-          "statusCode" in error &&
-          error.statusCode === 429
-        )
-      ) {
-        this.begin();
-      }
-      throw error;
-    }
+function callFields(call: TurnCall): Record<UsageField, number | undefined> {
+  const { usage } = call;
+  const inputTokens = finiteNumber(usage.inputTokens);
+  const outputTokens = finiteNumber(usage.outputTokens);
+  const totalTokens =
+    finiteNumber(usage.totalTokens) ??
+    (inputTokens !== undefined && outputTokens !== undefined
+      ? inputTokens + outputTokens
+      : undefined);
+  return {
+    cachedInputTokens: finiteNumber(usage.inputTokenDetails?.cacheReadTokens),
+    cacheWriteTokens: finiteNumber(usage.inputTokenDetails?.cacheWriteTokens),
+    inputTokens,
+    outputTokens,
+    reasoningTokens: finiteNumber(usage.outputTokenDetails?.reasoningTokens),
+    totalTokens,
+  };
+}
+
+export function usageFromCalls(
+  calls: readonly TurnCall[]
+): ExecutionUsage | undefined {
+  if (calls.length === 0) {
+    return undefined;
   }
-
-  begin(): (usage: LanguageModelV4Usage | undefined) => void {
-    this.#calls += 1;
-    let reported = false;
-    return (usage) => {
-      if (!reported) {
-        reported = true;
-        this.#add(usage);
-      }
-    };
-  }
-
-  #add(usage: LanguageModelV4Usage | undefined): void {
-    const reported: Record<UsageField, number | undefined> = {
-      cachedInputTokens: usage?.inputTokens.cacheRead,
-      cacheWriteTokens: usage?.inputTokens.cacheWrite,
-      inputTokens: usage?.inputTokens.total,
-      outputTokens: usage?.outputTokens.total,
-      reasoningTokens: usage?.outputTokens.reasoning,
-      totalTokens:
-        usage?.inputTokens.total === undefined ||
-        usage.outputTokens.total === undefined
-          ? undefined
-          : usage.inputTokens.total + usage.outputTokens.total,
-    };
-    for (const [field, value] of Object.entries(reported) as [
+  const sums = new Map<UsageField, { count: number; total: number }>();
+  for (const call of calls) {
+    for (const [field, value] of Object.entries(callFields(call)) as [
       UsageField,
       number | undefined,
     ][]) {
       if (value !== undefined) {
-        const sum = this.#sums.get(field) ?? { count: 0, total: 0 };
-        this.#sums.set(field, {
+        const sum = sums.get(field) ?? { count: 0, total: 0 };
+        sums.set(field, {
           count: sum.count + 1,
           total: sum.total + value,
         });
       }
     }
   }
-
-  known(): ExecutionUsage | undefined {
-    const fields = [...this.#sums].filter(
-      ([, sum]) => sum.count === this.#calls
-    );
-    if (this.#calls === 0 || fields.length === 0) {
-      return undefined;
-    }
-    return {
-      ...Object.fromEntries(fields.map(([field, sum]) => [field, sum.total])),
-      source: "provider",
-    };
+  const fields = [...sums].filter(([, sum]) => sum.count === calls.length);
+  if (fields.length === 0) {
+    return undefined;
   }
-}
-
-function usageTap(usage: TurnUsage): LanguageModelV4Middleware {
   return {
-    specificationVersion: "v4",
-    async wrapGenerate({ doGenerate }) {
-      const result = await usage.response(doGenerate);
-      usage.begin()(result.usage);
-      return result;
-    },
-    async wrapStream({ doStream }) {
-      const result = await usage.response(doStream);
-      const report = usage.begin();
-      return {
-        ...result,
-        stream: result.stream.pipeThrough(
-          new TransformStream<
-            LanguageModelV4StreamPart,
-            LanguageModelV4StreamPart
-          >({
-            transform(part, controller) {
-              if (part.type === "finish") {
-                report(part.usage);
-              }
-              controller.enqueue(part);
-            },
-          })
-        ),
-      };
-    },
-  };
-}
-
-export function runTurnObserver(record: RecordObservation): ObserveTurn {
-  return ({ model, sessionId }) => {
-    const id = crypto.randomUUID();
-    const startedAt = new Date().toISOString();
-    const usage = new TurnUsage();
-    const base = {
-      id,
-      kind: "model-turn" as const,
-      model: model.id,
-      ...(model.provider === undefined ? {} : { provider: model.provider }),
-      sessionId,
-      startedAt,
-    };
-    record({ ...base, status: "running" });
-    let ended = false;
-    return {
-      emit(error, outcome) {
-        if (ended) {
-          return;
-        }
-        ended = true;
-        let status: ObservationStatus = "complete";
-        if (outcome === "cancelled") {
-          status = "cancelled";
-        } else if (error !== undefined) {
-          status = isAbort(error) ? "cancelled" : "failed";
-        }
-        const known = usage.known();
-        record({
-          ...base,
-          endedAt: new Date().toISOString(),
-          ...(error === undefined ? {} : { errorCode: errorCode(error) }),
-          status,
-          ...(known === undefined ? {} : { usage: known }),
-        });
-      },
-      telemetry: { isEnabled: true },
-      wrap: (inner: LanguageModelV4) =>
-        wrapLanguageModel({ middleware: usageTap(usage), model: inner }),
-    };
-  };
-}
-
-function reportedUsage(usage: SessionUsage): ExecutionUsage {
-  const fields: Record<UsageField, number | undefined> = {
-    cachedInputTokens: usage.cachedInputTokens,
-    cacheWriteTokens: usage.cacheWriteTokens,
-    inputTokens: usage.inputTokens,
-    outputTokens: usage.outputTokens,
-    reasoningTokens: usage.reasoningTokens,
-    totalTokens: usage.totalTokens,
-  };
-  return {
-    ...Object.fromEntries(
-      Object.entries(fields).filter(
-        ([, value]) => typeof value === "number" && Number.isFinite(value)
-      )
-    ),
+    ...Object.fromEntries(fields.map(([field, sum]) => [field, sum.total])),
     source: "provider",
   };
 }
 
-export function observeCliTurn(
+export interface ObservedTurnTarget {
+  readonly model: string;
+  readonly provider?: string;
+  readonly sessionId: string;
+  readonly signal?: AbortSignal;
+  readonly tools?: boolean;
+}
+
+export type ToolStreamHandlers = Pick<
+  StreamHandlers,
+  "onHarnessTool" | "onToolCall" | "onToolResult"
+>;
+
+export function observeTurn<OUTPUT extends Output.Output = never>(
   record: RecordObservation,
-  turn: {
-    readonly model: string;
-    readonly provider?: string;
-    readonly sessionId: string;
-    readonly signal?: AbortSignal;
-  },
-  stream: {
-    readonly message: Promise<SessionMessage>;
-    readonly usage: Promise<SessionUsage>;
-  }
-): void {
+  turn: ObservedTurnTarget,
+  open: (handlers: ToolStreamHandlers) => SessionStream<OUTPUT>
+): SessionStream<OUTPUT> {
   const base = {
     id: crypto.randomUUID(),
     kind: "model-turn" as const,
@@ -238,11 +135,16 @@ export function observeCliTurn(
     startedAt: new Date().toISOString(),
   };
   record({ ...base, status: "running" });
-  const end = (
+  let settled = false;
+  const settle = (
     status: ObservationStatus,
     code?: string,
     usage?: ExecutionUsage
-  ) =>
+  ) => {
+    if (settled) {
+      return;
+    }
+    settled = true;
     record({
       ...base,
       endedAt: new Date().toISOString(),
@@ -250,78 +152,38 @@ export function observeCliTurn(
       status,
       ...(usage === undefined ? {} : { usage }),
     });
-  const settle = async () => {
-    let message: SessionMessage;
-    try {
-      message = await stream.message;
-    } catch (error) {
-      const cancelled = turn.signal?.aborted || isAbort(error);
-      end(cancelled ? "cancelled" : "failed", errorCode(error));
-      return;
-    }
-    let usage: ExecutionUsage | undefined;
-    try {
-      usage = reportedUsage(await stream.usage);
-    } catch {
-      usage = undefined;
-    }
-    if (turn.signal?.aborted) {
-      end("cancelled", "AbortError", usage);
-    } else if (message.status === "error") {
-      end("failed", "turn_error", usage);
-    } else {
-      end("complete", undefined, usage);
-    }
   };
-  settle().catch(() => undefined);
-}
-
-function integrationsOf(
-  telemetry: TelemetryOptions
-): NonNullable<TelemetryOptions["integrations"]>[] {
-  const { integrations } = telemetry;
-  if (integrations === undefined) {
-    return [];
+  const tools = turn.tools ? toolObserver(record, turn.sessionId) : undefined;
+  const handlers: ToolStreamHandlers = tools
+    ? {
+        onHarnessTool: (event) => tools.event({ event, type: "harness-tool" }),
+        onToolCall: (event) => tools.event({ ...event, type: "tool-call" }),
+        onToolResult: (event) => tools.event({ ...event, type: "tool-result" }),
+      }
+    : {};
+  let stream: SessionStream<OUTPUT>;
+  try {
+    stream = open(handlers);
+  } catch (error) {
+    tools?.end();
+    const cancelled = turn.signal?.aborted === true || isAbort(error);
+    settle(cancelled ? "cancelled" : "failed", errorCode(error));
+    throw error;
   }
-  return Array.isArray(integrations) ? integrations : [integrations];
-}
-
-export function composeObservers(
-  ...observers: readonly ObserveTurn[]
-): ObserveTurn {
-  return (turn) => {
-    const opened = observers
-      .map((observe) => observe(turn))
-      .filter(
-        (observation): observation is TurnObservation => observation !== null
-      );
-    if (opened.length === 0) {
-      return null;
-    }
-    const telemetry: TelemetryOptions = {
-      ...Object.assign(
-        {},
-        ...opened.map((observation) => observation.telemetry)
-      ),
-      integrations: opened.flatMap((observation) =>
-        integrationsOf(observation.telemetry)
-      ),
-      isEnabled: true,
-    };
-    return {
-      emit: (error, outcome) => {
-        for (const observation of opened) {
-          observation.emit(error, outcome);
-        }
-      },
-      telemetry,
-      wrap: (model) =>
-        opened.reduceRight(
-          (inner, observation) => observation.wrap(inner),
-          model
-        ),
-    };
+  const settleEnding = (ending: TurnEnding) => {
+    tools?.end();
+    settle(
+      ending.status,
+      ending.error === undefined ? undefined : errorCode(ending.error),
+      usageFromCalls(ending.calls)
+    );
   };
+  stream.ending.then(settleEnding, (error) => {
+    tools?.end();
+    const cancelled = turn.signal?.aborted === true || isAbort(error);
+    settle(cancelled ? "cancelled" : "failed", errorCode(error));
+  });
+  return stream;
 }
 
 const CLI_TOOL_STATUS = {

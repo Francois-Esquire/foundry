@@ -4,7 +4,6 @@ import {
   type AgentSpec,
   composeTools,
   createAgentPreset,
-  type ObserveTurn,
   resolveAgent,
   type SessionEvent,
   SessionHarness,
@@ -118,24 +117,6 @@ function scriptedModel(
   });
 }
 
-function recordingObserver() {
-  const settled: { error: unknown; outcome?: string }[][] = [];
-  const observe: ObserveTurn = () => {
-    const outcomes: { error: unknown; outcome?: string }[] = [];
-    settled.push(outcomes);
-    return {
-      emit: (error, outcome) => {
-        if (outcomes.length === 0) {
-          outcomes.push({ error, ...(outcome ? { outcome } : {}) });
-        }
-      },
-      telemetry: { isEnabled: true },
-      wrap: (model) => model,
-    };
-  };
-  return { observe, settled };
-}
-
 const citing = defineSkill({
   files: {
     "guide.md": "Cite the primary source.",
@@ -244,7 +225,6 @@ describe.each(stores)("a research agent on the %s store", (_, open) => {
     const model = scriptedModel(streams, generations);
     const routes: (string | undefined)[] = [];
     const seen: unknown[] = [];
-    const { observe, settled } = recordingObserver();
     const preset = createAgentPreset(
       {
         id: "researcher",
@@ -272,7 +252,6 @@ describe.each(stores)("a research agent on the %s store", (_, open) => {
             { contextWindow: 1000, maxOutputTokens: 100 }
           ) as AgentModel;
         },
-        observe,
         skills: (names) =>
           Promise.resolve([citing].filter((s) => names.includes(s.name))),
         store,
@@ -315,6 +294,18 @@ describe.each(stores)("a research agent on the %s store", (_, open) => {
     expect(reasoning, "reasoning streamed").toEqual(["planning"]);
     expect(greetingEvents.at(-1)?.type, "greeting finished").toBe("finish");
     expect(await greeting.outcome, "greeting outcome").toBe("complete");
+    expect(await greeting.ending, "greeting ending").toMatchObject({
+      calls: [
+        {
+          usage: {
+            inputTokenDetails: { cacheReadTokens: 8 },
+            inputTokens: 20,
+            outputTokens: 5,
+          },
+        },
+      ],
+      status: "complete",
+    });
     expect(
       (await greeting.message).metadata,
       "greeting metadata"
@@ -405,6 +396,9 @@ describe.each(stores)("a research agent on the %s store", (_, open) => {
     });
     await drain(deploy);
     expect(await deploy.outcome, "deploy waits").toBe("awaiting-approval");
+    expect(await deploy.ending, "deploy ending").toMatchObject({
+      status: "complete",
+    });
     expect(asked, "approval asked").toEqual(["deploy"]);
     const pending = (await deploy.message).parts.find(
       (part) => part.type === "tool_approval_request"
@@ -492,6 +486,9 @@ describe.each(stores)("a research agent on the %s store", (_, open) => {
       output: Output.object({ schema: z.object({ verdict: z.string() }) }),
     });
     await drain(verdict);
+    expect(await verdict.ending, "verdict ending").toMatchObject({
+      status: "complete",
+    });
     expect(await verdict.output, "structured verdict").toEqual({
       verdict: "ship",
     });
@@ -560,11 +557,6 @@ describe.each(stores)("a research agent on the %s store", (_, open) => {
 
     expect(streams, "every scripted stream used").toEqual([]);
     expect(generations, "every scripted generation used").toEqual([]);
-    expect(settled.length, "every turn observed").toBe(8);
-    expect(
-      settled.every((outcomes) => outcomes.length === 1 && !outcomes[0]?.error),
-      "every turn settled, without error"
-    ).toBe(true);
   });
 });
 

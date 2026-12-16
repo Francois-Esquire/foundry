@@ -20,8 +20,6 @@ import {
 } from "@foundry/agents/harness";
 import type { SessionStore } from "@foundry/agents/store";
 import type { ToolSet } from "ai";
-import type { RecordObservation } from "~/lib/executions/observations";
-import { observedSession } from "~/lib/sandbox/wrapped-session";
 
 export const PLAIN_API_SUPPORTED_RUNTIME_MODES: readonly RuntimeMode[] = [
   "approval-required",
@@ -146,7 +144,6 @@ export interface OpenDriverSessionOptions {
   readonly questionForProfile?: (
     profile: HarnessPermissionProfile
   ) => HarnessQuestionCallback | undefined;
-  readonly record?: RecordObservation;
   readonly requestedRuntimeMode?: RuntimeMode;
   readonly runtimeModeCeiling?: RuntimeMode;
   readonly sessionId: string;
@@ -249,9 +246,7 @@ export async function openDriverSession(
       },
       driver
     );
-    return options.record
-      ? observedSession(session, options.record, { tools: false, turns: true })
-      : session;
+    return session;
   } catch (error) {
     await driver.close?.().catch(() => undefined);
     throw error;

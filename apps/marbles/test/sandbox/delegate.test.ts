@@ -366,12 +366,18 @@ it("records cleanup failures as failed rather than completed tasks", async () =>
   ]);
 });
 
-it("records a delegated child's tool calls on the owning run, under the child's id", async () => {
+it("records a delegated child's turn and tool calls on the owning run, under the child's id", async () => {
   const parent = settings();
-  const recorded: { id: string; status: string; sessionId?: string }[] = [];
+  const recorded: {
+    id: string;
+    kind: string;
+    status: string;
+    sessionId?: string;
+  }[] = [];
   parent.record = (observation) => {
     recorded.push({
       id: observation.id,
+      kind: observation.kind,
       status: observation.status,
       ...("sessionId" in observation
         ? { sessionId: observation.sessionId }
@@ -382,19 +388,32 @@ it("records a delegated child's tool calls on the owning run, under the child's 
   session.stream = ((_input, options) => {
     options?.onToolCall?.({ input: {}, name: "read", toolCallId: "t1" });
     options?.onToolResult?.({ output: "ok", toolCallId: "t1" });
+    const ending = Promise.resolve({ calls: [], status: "complete" as const });
     const message = Promise.resolve(reply());
-    return { message } as unknown as ReturnType<HarnessSession["stream"]>;
+    return {
+      ending,
+      message,
+    } as unknown as ReturnType<HarnessSession["stream"]>;
   }) as HarnessSession["stream"];
   const open = vi.fn(async (_settings: SandboxSessionSettings) => session);
 
   await invoke(delegationTool(parent, open));
 
   expect(open.mock.calls[0]?.[0].record).toBe(parent.record);
-  expect(recorded.at(-1)).toEqual({
-    id: "child:t1",
-    sessionId: "child",
-    status: "complete",
-  });
+  const latest = [...new Map(recorded.map((item) => [item.id, item])).values()];
+  expect(latest).toEqual([
+    expect.objectContaining({
+      kind: "model-turn",
+      sessionId: "child",
+      status: "complete",
+    }),
+    {
+      id: "child:t1",
+      kind: "tool-call",
+      sessionId: "child",
+      status: "complete",
+    },
+  ]);
 });
 
 it("issues parent-linked attenuated grants for the child so revoking a parent aborts child permits", async () => {

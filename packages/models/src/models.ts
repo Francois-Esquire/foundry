@@ -1,15 +1,7 @@
-import type { ObserveTurn } from "@foundry/core/agents";
 import { TypedEmitter } from "@foundry/lib/emitter";
-import { EvlogError } from "evlog";
-import type { ModelCost } from "evlog/ai";
-import { modelErrors } from "./errors";
+import { ModelError, modelErrors } from "./errors";
 import type { ModelKind, ProviderModelDefinition } from "./model-definition";
 import { MODEL_KINDS } from "./model-definition";
-import {
-  type BeginTurnObservationOptions,
-  beginTurnObservation,
-  type TurnObservation,
-} from "./observability";
 import type { Provider } from "./provider";
 import { catalogRow, servesKind } from "./provider";
 import type { Host, Resolution } from "./resolution";
@@ -34,7 +26,6 @@ const UNRESOLVED = new Set<string>([
 ]);
 
 export interface ModelsOptions {
-  observability?: BeginTurnObservationOptions;
   providers?: readonly Provider[];
 }
 
@@ -44,8 +35,6 @@ export class Models {
   private readonly leaseCounts = new Map<Provider, number>();
   private readonly leaving = new Set<Provider>();
   private readonly disposing = new Set<Promise<void>>();
-  private readonly observability: BeginTurnObservationOptions;
-  private providerCosts: Record<string, ModelCost> = {};
   private readonly leases: Host = {
     give: (provider: Provider) => {
       const count = (this.leaseCounts.get(provider) ?? 1) - 1;
@@ -71,29 +60,8 @@ export class Models {
   readonly events = new ModelsEventEmitter();
 
   constructor(options: ModelsOptions = {}) {
-    this.observability = options.observability ?? {};
     this.setProviders(options.providers ?? []);
   }
-
-  beginTurnObservation(
-    context: Record<string, unknown> = {},
-    options: BeginTurnObservationOptions = {}
-  ): TurnObservation | null {
-    const cost: Record<string, ModelCost> = {
-      ...this.providerCosts,
-      ...this.observability.cost,
-      ...options.cost,
-    };
-    const enabled = options.enabled ?? this.observability.enabled ?? true;
-    return beginTurnObservation(context, { cost, enabled });
-  }
-
-  readonly observeAgentTurn: ObserveTurn = ({ sessionId, model }) =>
-    this.beginTurnObservation({
-      model: model.id,
-      sessionId,
-      ...(model.provider ? { provider: model.provider } : {}),
-    });
 
   get providers(): readonly Provider[] {
     return [...this._providers.values()];
@@ -119,7 +87,6 @@ export class Models {
       this._providers.set(provider.id, provider);
       this.leaving.delete(provider);
     }
-    this.syncCosts();
     this.events.emit("providers-changed");
   }
 
@@ -137,10 +104,7 @@ export class Models {
         this.find(kind, selection);
         return true;
       } catch (error) {
-        if (
-          EvlogError.isEvlogError(error) &&
-          UNRESOLVED.has(error.code ?? "")
-        ) {
+        if (error instanceof ModelError && UNRESOLVED.has(error.code)) {
           return false;
         }
         throw error;
@@ -313,21 +277,6 @@ export class Models {
         this.events.emit("provider-retired", provider);
       });
     this.disposing.add(disposal);
-  }
-
-  private syncCosts(): void {
-    const cost: Record<string, ModelCost> = {};
-    for (const provider of this._providers.values()) {
-      for (const def of provider.models) {
-        if (def.costs) {
-          cost[def.modelId] = {
-            input: def.costs.input,
-            output: def.costs.output,
-          };
-        }
-      }
-    }
-    this.providerCosts = cost;
   }
 }
 

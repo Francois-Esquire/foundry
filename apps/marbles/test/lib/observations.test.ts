@@ -5,15 +5,27 @@ import type {
   LanguageModelV4StreamPart,
   LanguageModelV4Usage,
 } from "@ai-sdk/provider";
-import type { HarnessSession } from "@foundry/agents/harness";
+import {
+  createMemoryAuthorization,
+  HOST_APPROVER,
+} from "@foundry/agents/authorization";
+import {
+  createDriverSession,
+  type HarnessSession,
+  SessionHarness,
+} from "@foundry/agents/harness";
 import type {
   SessionMessage,
   SessionStream,
-  SessionUsage,
+  TurnCall,
+  TurnEnding,
 } from "@foundry/agents/session";
 import { MemorySessionStore } from "@foundry/agents/store/memory";
+import { DomainError } from "@foundry/core/errors";
+import { APICallError, simulateReadableStream, stepCountIs, tool } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { step } from "~/authoring/builder";
 import { agent } from "~/authoring/resources";
 import type { Engine } from "~/lib/engine";
@@ -22,11 +34,10 @@ import type {
   ModelTurnObservation,
 } from "~/lib/executions";
 import {
-  composeObservers,
-  runTurnObserver,
+  observeTurn,
   toolObserver,
+  usageFromCalls,
 } from "~/lib/executions/observations";
-import { observedSession } from "~/lib/sandbox/wrapped-session";
 import { testEngine } from "../helpers/engine";
 import { storedExecution } from "../helpers/executions";
 
@@ -55,13 +66,42 @@ function recorder() {
   };
 }
 
-function usage(
+function callUsage(
   input: number | undefined,
-  output: number | undefined
+  output: number | undefined,
+  extras: {
+    readonly cached?: number;
+    readonly cacheWrite?: number;
+    readonly reasoning?: number;
+    readonly total?: number;
+  } = {}
+): TurnCall {
+  return {
+    usage: {
+      inputTokenDetails: {
+        cacheReadTokens: extras.cached,
+        cacheWriteTokens: extras.cacheWrite,
+        noCacheTokens: undefined,
+      },
+      inputTokens: input,
+      outputTokenDetails: {
+        reasoningTokens: extras.reasoning,
+        textTokens: undefined,
+      },
+      outputTokens: output,
+      totalTokens: extras.total,
+    },
+  };
+}
+
+function v4Usage(
+  input: number | undefined,
+  output: number | undefined,
+  cached?: number
 ): LanguageModelV4Usage {
   return {
     inputTokens: {
-      cacheRead: undefined,
+      cacheRead: cached,
       cacheWrite: undefined,
       noCache: undefined,
       total: input,
@@ -70,84 +110,121 @@ function usage(
   };
 }
 
-function generating(...reports: LanguageModelV4Usage[]) {
-  let call = 0;
-  return new MockLanguageModelV4({
-    doGenerate: () => {
-      const reported = reports[call] ?? usage(undefined, undefined);
-      call += 1;
-      return Promise.resolve({
-        content: [{ text: "ok", type: "text" }],
-        finishReason: { raw: undefined, unified: "stop" },
-        usage: reported,
-        warnings: [],
-      });
-    },
-  });
+function fakeStream(ending: Promise<TurnEnding>): SessionStream {
+  return {
+    ending,
+    message: ending.then(() => message("complete")),
+  } as unknown as SessionStream;
 }
 
-it("keeps usage a provider did not report unknown, and sums what every call reported", async () => {
-  const { latest, record } = recorder();
-  const observe = runTurnObserver(record);
-  const turn = observe({ model: { id: "m", provider: "p" }, sessionId: "s" });
-  if (!turn) {
-    throw new Error("expected an observation");
-  }
-  const model = turn.wrap(generating(usage(3, undefined), usage(4, undefined)));
-  const options = { prompt: [] };
-  await model.doGenerate(options);
-  await model.doGenerate(options);
-  turn.emit();
-  expect(latest()).toEqual([
-    expect.objectContaining({
-      kind: "model-turn",
-      status: "complete",
-      usage: { inputTokens: 7, source: "provider" },
-    }),
-  ]);
-
-  const partial = observe({ model: { id: "m" }, sessionId: "s" });
-  const partialModel = partial?.wrap(
-    generating(usage(3, 1), usage(undefined, undefined))
-  );
-  await partialModel?.doGenerate(options);
-  await partialModel?.doGenerate(options);
-  partial?.emit();
-  const unknown = latest()[1] as ModelTurnObservation;
-  expect(unknown.status).toBe("complete");
-  expect(unknown.usage).toBeUndefined();
-  expect(unknown.provider).toBeUndefined();
+it("keeps usage a provider did not report unknown, and sums what every call reported", () => {
+  expect(usageFromCalls([])).toBeUndefined();
+  expect(
+    usageFromCalls([callUsage(3, undefined), callUsage(4, undefined)])
+  ).toEqual({
+    inputTokens: 7,
+    source: "provider",
+  });
+  expect(
+    usageFromCalls([callUsage(3, 1), callUsage(undefined, undefined)])
+  ).toBeUndefined();
+  expect(
+    usageFromCalls([
+      callUsage(Number.NaN, Number.POSITIVE_INFINITY, { total: Number.NaN }),
+    ])
+  ).toBeUndefined();
+  expect(
+    usageFromCalls([
+      callUsage(10, 5, { cached: 2, total: 15 }),
+      callUsage(20, 10, { cached: 3, total: 30 }),
+    ])
+  ).toEqual({
+    cachedInputTokens: 5,
+    inputTokens: 30,
+    outputTokens: 15,
+    source: "provider",
+    totalTokens: 45,
+  });
 });
 
-it("records a failed turn's error code, never its message, and settles once", () => {
-  const { recorded, record } = recorder();
-  const outer: string[] = [];
-  const observe = composeObservers(
-    () => ({
-      emit: () => {
-        outer.push("emitted");
-      },
-      telemetry: {},
-      wrap: (model) => model,
-    }),
-    runTurnObserver(record)
-  );
-  const turn = observe({ model: { id: "m" }, sessionId: "s" });
-  const error = Object.assign(new Error("key sk-live-123 rejected"), {
+it("records a failed turn's error code, never its message, preserves DomainError.code, and handles sync throws", async () => {
+  const { recorded, latest, record } = recorder();
+  const apiError = Object.assign(new Error("key sk-live-123 rejected"), {
     name: "APICallError",
     statusCode: 401,
   });
-  turn?.emit(error);
-  turn?.emit();
+  const s1 = observeTurn(record, { model: "m", sessionId: "s" }, () =>
+    fakeStream(
+      Promise.resolve({ calls: [], error: apiError, status: "failed" })
+    )
+  );
+  await s1.ending;
+  expect(recorded).toHaveLength(2);
   expect(recorded.at(-1)).toMatchObject({
     errorCode: "APICallError:401",
     status: "failed",
   });
+  expect((recorded.at(-1) as ModelTurnObservation).usage).toBeUndefined();
+  expect((recorded.at(-1) as ModelTurnObservation).provider).toBeUndefined();
   expect(JSON.stringify(recorded)).not.toContain("sk-live-123");
-  expect(outer).toEqual(["emitted", "emitted"]);
-  const aborted = observe({ model: { id: "m" }, sessionId: "s" });
-  aborted?.emit(new DOMException("stopped", "AbortError"));
+
+  const s2 = observeTurn(record, { model: "m", sessionId: "s" }, () =>
+    fakeStream(
+      Promise.resolve({
+        calls: [],
+        error: new DOMException("stopped", "AbortError"),
+        status: "cancelled",
+      })
+    )
+  );
+  await s2.ending;
   expect(recorded.at(-1)).toMatchObject({
+    errorCode: "AbortError",
+    status: "cancelled",
+  });
+
+  const s3 = observeTurn(record, { model: "m", sessionId: "s" }, () =>
+    fakeStream(
+      Promise.resolve({
+        calls: [],
+        error: new DomainError(
+          "provider_unavailable",
+          "secret token sk-live-999"
+        ),
+        status: "failed",
+      })
+    )
+  );
+  await s3.ending;
+  expect(recorded.at(-1)).toMatchObject({
+    errorCode: "DomainError:provider_unavailable",
+    status: "failed",
+  });
+  expect(JSON.stringify(recorded)).not.toContain("sk-live-999");
+
+  expect(() =>
+    observeTurn(record, { model: "m", sessionId: "s" }, () => {
+      throw new DomainError("bad_request", "secret sk-sync-456");
+    })
+  ).toThrow("secret sk-sync-456");
+  expect(latest().at(-1)).toMatchObject({
+    errorCode: "DomainError:bad_request",
+    status: "failed",
+  });
+  expect(JSON.stringify(recorded)).not.toContain("sk-sync-456");
+
+  const controller = new AbortController();
+  controller.abort(new DOMException("cancelled", "AbortError"));
+  expect(() =>
+    observeTurn(
+      record,
+      { model: "m", sessionId: "s", signal: controller.signal },
+      () => {
+        throw controller.signal.reason;
+      }
+    )
+  ).toThrow();
+  expect(latest().at(-1)).toMatchObject({
     errorCode: "AbortError",
     status: "cancelled",
   });
@@ -308,94 +385,191 @@ it("records a host task's agent turns on its run, correlated to the agent sessio
   ]);
 });
 
-function streaming(
-  ...streams: (
-    | { readonly parts: LanguageModelV4StreamPart[]; readonly error?: Error }
-    | { readonly refused: Error }
-  )[]
-) {
-  let call = 0;
-  return new MockLanguageModelV4({
-    doStream: () => {
-      const next = streams[call];
-      call += 1;
-      if (!next || "refused" in next) {
-        return Promise.reject(next?.refused ?? new Error("no stream"));
-      }
-      return Promise.resolve({
-        stream: new ReadableStream<LanguageModelV4StreamPart>({
-          start(controller) {
-            for (const part of next.parts) {
-              controller.enqueue(part);
-            }
-            if (next.error) {
-              controller.error(next.error);
-            } else {
-              controller.close();
-            }
-          },
-        }),
-      });
+it("observes AI SDK turns across multi-step partial failures, 429 retries, first-call failures, and cancellations", async () => {
+  const { latest, record } = recorder();
+  const authorization = createMemoryAuthorization();
+  await authorization.grant({
+    holder: { kind: "any" },
+    issuer: HOST_APPROVER,
+    requestedBy: HOST_APPROVER,
+    scope: { action: "tool.call", target: { kind: "any" } },
+  });
+  const ping = tool({
+    execute: () => "pong",
+    inputSchema: z.object({}),
+  });
+
+  // 1. Multi-step partial failure: step 1 succeeds (100/10), step 2 fails with 500
+  let step2Calls = 0;
+  const partialHarness = new SessionHarness({
+    authorization,
+    instructions: "x",
+    maxRetries: 0,
+    model: new MockLanguageModelV4({
+      doStream: () => {
+        step2Calls += 1;
+        if (step2Calls === 1) {
+          return Promise.resolve({
+            stream: simulateReadableStream<LanguageModelV4StreamPart>({
+              chunks: [
+                {
+                  input: "{}",
+                  toolCallId: "c1",
+                  toolName: "ping",
+                  type: "tool-call",
+                },
+                {
+                  finishReason: { raw: undefined, unified: "tool-calls" },
+                  type: "finish",
+                  usage: v4Usage(100, 10, 25),
+                },
+              ],
+            }),
+          });
+        }
+        return Promise.reject(
+          Object.assign(new Error("Upstream secret-500"), { statusCode: 500 })
+        );
+      },
+    }),
+    stopWhen: stepCountIs(4),
+    tools: { ping },
+  });
+  const partialStream = observeTurn(
+    record,
+    { model: "m", provider: "p", sessionId: "s" },
+    () => partialHarness.stream("go")
+  );
+  await partialStream.message;
+  expect(latest()[0]).toMatchObject({
+    errorCode: "Error:500",
+    kind: "model-turn",
+    model: "m",
+    provider: "p",
+    status: "failed",
+    usage: {
+      cachedInputTokens: 25,
+      inputTokens: 100,
+      outputTokens: 10,
+      source: "provider",
+      totalTokens: 110,
     },
   });
-}
+  expect(JSON.stringify(latest()[0])).not.toContain("secret-500");
 
-function finish(reported: LanguageModelV4Usage): LanguageModelV4StreamPart {
-  return {
-    finishReason: { raw: undefined, unified: "stop" },
-    type: "finish",
-    usage: reported,
-  };
-}
+  // 2. 429 retry then success -> counts only the succeeded request
+  let retryCalls = 0;
+  const retryHarness = new SessionHarness({
+    instructions: "x",
+    maxRetries: 2,
+    model: new MockLanguageModelV4({
+      doStream: () => {
+        retryCalls += 1;
+        if (retryCalls === 1) {
+          return Promise.reject(
+            new APICallError({
+              isRetryable: true,
+              message: "Rate limited",
+              requestBodyValues: {},
+              statusCode: 429,
+              url: "https://example.test/v1/messages",
+            })
+          );
+        }
+        return Promise.resolve({
+          stream: simulateReadableStream<LanguageModelV4StreamPart>({
+            chunks: [
+              { id: "t", type: "text-start" },
+              { delta: "ok", id: "t", type: "text-delta" },
+              { id: "t", type: "text-end" },
+              {
+                finishReason: { raw: undefined, unified: "stop" },
+                type: "finish",
+                usage: v4Usage(3, 1),
+              },
+            ],
+          }),
+        });
+      },
+    }),
+  });
+  const retryStream = observeTurn(record, { model: "m", sessionId: "s" }, () =>
+    retryHarness.stream("retry")
+  );
+  await retryStream.message;
+  expect(latest()[1]).toMatchObject({
+    status: "complete",
+    usage: {
+      inputTokens: 3,
+      outputTokens: 1,
+      source: "provider",
+      totalTokens: 4,
+    },
+  });
 
-async function drain(stream: ReadableStream<unknown>): Promise<void> {
-  const reader = stream.getReader();
-  for (;;) {
-    const { done } = await reader.read();
-    if (done) {
-      return;
+  // 3. First call fails -> no fabricated usage
+  const firstFailHarness = new SessionHarness({
+    instructions: "x",
+    maxRetries: 0,
+    model: new MockLanguageModelV4({
+      doStream: () =>
+        Promise.reject(
+          Object.assign(new Error("Upstream failure"), { statusCode: 503 })
+        ),
+    }),
+  });
+  const firstFailStream = observeTurn(
+    record,
+    { model: "m", sessionId: "s" },
+    () => firstFailHarness.stream("fail")
+  );
+  await firstFailStream.message;
+  expect(latest()[2]).toMatchObject({
+    errorCode: "Error:503",
+    status: "failed",
+  });
+  expect((latest()[2] as ModelTurnObservation).usage).toBeUndefined();
+
+  // 4. Cancellation mid-stream
+  const controller = new AbortController();
+  const cancelHarness = new SessionHarness({
+    instructions: "x",
+    maxRetries: 0,
+    model: new MockLanguageModelV4({
+      doStream: ({ abortSignal }) =>
+        Promise.resolve({
+          stream: new ReadableStream<LanguageModelV4StreamPart>({
+            start(streamController) {
+              streamController.enqueue({ id: "t", type: "text-start" });
+              streamController.enqueue({
+                delta: "working",
+                id: "t",
+                type: "text-delta",
+              });
+              abortSignal?.addEventListener(
+                "abort",
+                () => streamController.close(),
+                { once: true }
+              );
+            },
+          }),
+        }),
+    }),
+  });
+  const cancelStream = observeTurn(
+    record,
+    { model: "m", sessionId: "s", signal: controller.signal },
+    () => cancelHarness.stream("stop me", { signal: controller.signal })
+  );
+  expect(latest()[3]?.status).toBe("running");
+  for await (const event of cancelStream) {
+    if (event.type === "text-delta") {
+      controller.abort();
     }
   }
-}
-
-it("keeps a turn's usage unknown when a later stream ends without reporting, and never counts a request the provider refused", async () => {
-  const { latest, record } = recorder();
-  const observe = runTurnObserver(record);
-  const options = { prompt: [] };
-
-  const cut = observe({ model: { id: "m" }, sessionId: "s" });
-  const cutModel = cut?.wrap(
-    streaming(
-      { parts: [finish(usage(3, 1))] },
-      { error: new Error("socket closed"), parts: [] }
-    )
-  );
-  await drain(
-    (await cutModel?.doStream(options))?.stream ?? new ReadableStream()
-  );
-  const second = await cutModel?.doStream(options);
-  await expect(drain(second?.stream ?? new ReadableStream())).rejects.toThrow();
-  cut?.emit(new Error("socket closed"));
-  expect((latest()[0] as ModelTurnObservation).usage).toBeUndefined();
-
-  const retried = observe({ model: { id: "m" }, sessionId: "s" });
-  const retriedModel = retried?.wrap(
-    streaming(
-      { refused: Object.assign(new Error("busy"), { statusCode: 429 }) },
-      { parts: [finish(usage(3, 1))] }
-    )
-  );
-  await expect(retriedModel?.doStream(options)).rejects.toThrow("busy");
-  await drain(
-    (await retriedModel?.doStream(options))?.stream ?? new ReadableStream()
-  );
-  retried?.emit();
-  expect((latest()[1] as ModelTurnObservation).usage).toEqual({
-    inputTokens: 3,
-    outputTokens: 1,
-    source: "provider",
-    totalTokens: 4,
-  });
+  await cancelStream.message;
+  expect(latest()[3]?.status).toBe("cancelled");
+  expect((latest()[3] as ModelTurnObservation).usage).toBeUndefined();
 });
 
 it("does not infer denial from business result data, even an exact refusal shape", () => {
@@ -432,54 +606,76 @@ function message(status: SessionMessage["status"]): SessionMessage {
   };
 }
 
-function cliHarness(
-  turn: (options: Parameters<HarnessSession["stream"]>[1]) => {
-    readonly message: Promise<SessionMessage>;
-    readonly usage?: Promise<SessionUsage>;
-  }
+function cliSession(
+  run: Parameters<typeof createDriverSession>[1]["run"]
 ): HarnessSession {
-  return {
-    capabilities: { interruption: true, steering: false },
-    generate: () => Promise.reject(new Error("generate goes through stream")),
-    interrupt: () => Promise.resolve(),
-    route: { harness: "codex", id: "gpt-5", provider: "codex" },
-    sessionId: "cli",
-    steer: () => Promise.resolve(),
-    store: new MemorySessionStore(),
-    stream: ((_input, options) => {
-      const { message: settled, usage: reported } = turn(options);
-      const usageOf = reported ?? Promise.reject(new Error("no usage"));
-      usageOf.catch(() => undefined);
-      settled.catch(() => undefined);
-      return { message: settled, usage: usageOf } as unknown as SessionStream;
-    }) as HarnessSession["stream"],
-  };
+  return createDriverSession(
+    {
+      agentId: "cli-agent",
+      authorization: createMemoryAuthorization(),
+      model: { harness: "codex", id: "gpt-5", provider: "codex" },
+      profile: {
+        allowedTools: [],
+        disallowedTools: [],
+        maxSteps: 10,
+        mode: "scheduled",
+        unresolved: "deny",
+      },
+      sessionId: "cli",
+      store: new MemorySessionStore(),
+    },
+    {
+      capabilities: { interruption: true, steering: false },
+      id: "codex",
+      run,
+    }
+  );
 }
 
-it("records a CLI harness's turns: timing, outcome and the usage it reported", async () => {
+it("records a CLI harness's turns through the unified observeTurn path: timing, outcome, and usage", async () => {
   const { latest, record } = recorder();
-  const reported: SessionUsage = {
-    cachedInputTokens: 2,
-    inputTokens: 10,
-    outputTokens: 5,
-    totalTokens: 15,
-  };
-  const session = observedSession(
-    cliHarness(() => ({
-      message: Promise.resolve(message("complete")),
-      usage: Promise.resolve(reported),
-    })),
+  const okSession = cliSession(async () => ({
+    async *[Symbol.asyncIterator]() {
+      yield { id: "t", type: "text-start" as const };
+      yield { id: "t", text: "done", type: "text-delta" as const };
+      yield { id: "t", type: "text-end" as const };
+      yield {
+        finishReason: "stop" as const,
+        rawFinishReason: "stop",
+        totalUsage: {
+          inputTokenDetails: {
+            cacheReadTokens: 2,
+            cacheWriteTokens: undefined,
+            noCacheTokens: undefined,
+          },
+          inputTokens: 10,
+          outputTokenDetails: {
+            reasoningTokens: undefined,
+            textTokens: undefined,
+          },
+          outputTokens: 5,
+          totalTokens: 15,
+        },
+        type: "finish" as const,
+      };
+    },
+  }));
+  await observeTurn(
     record,
-    { tools: false, turns: true }
-  );
-  await session.generate("go");
-  await vi.waitFor(() => expect(latest()[0]?.status).toBe("complete"));
+    {
+      model: okSession.route.id,
+      provider: okSession.route.provider,
+      sessionId: okSession.sessionId,
+    },
+    () => okSession.stream("go")
+  ).message;
   expect(latest()[0]).toMatchObject({
     endedAt: expect.any(String),
     kind: "model-turn",
     model: "gpt-5",
     provider: "codex",
     sessionId: "cli",
+    status: "complete",
     usage: {
       cachedInputTokens: 2,
       inputTokens: 10,
@@ -489,57 +685,89 @@ it("records a CLI harness's turns: timing, outcome and the usage it reported", a
     },
   });
 
-  const failing = observedSession(
-    cliHarness(() => ({ message: Promise.resolve(message("error")) })),
+  const failingSession = cliSession(() =>
+    Promise.reject(
+      Object.assign(new Error("CLI token sk-secret-cli rejected"), {
+        statusCode: 401,
+      })
+    )
+  );
+  await observeTurn(
     record,
-    { tools: false, turns: true }
-  );
-  await failing.generate("go");
-  await vi.waitFor(() =>
-    expect(latest()[1]).toMatchObject({
-      errorCode: "turn_error",
-      status: "failed",
-    })
-  );
+    {
+      model: failingSession.route.id,
+      provider: failingSession.route.provider,
+      sessionId: failingSession.sessionId,
+    },
+    () => failingSession.stream("go")
+  ).message;
+  expect(latest()[1]).toMatchObject({
+    errorCode: "Error:401",
+    status: "failed",
+  });
   expect((latest()[1] as ModelTurnObservation).usage).toBeUndefined();
+  expect(JSON.stringify(latest()[1])).not.toContain("sk-secret-cli");
 
   const controller = new AbortController();
-  const stopped = observedSession(
-    cliHarness((options) => ({
-      message: new Promise((_resolve, reject) =>
-        options?.signal?.addEventListener("abort", () =>
-          reject(new Error("stopped"))
-        )
-      ),
-    })),
+  const abortingSession = cliSession(async ({ signal }) => ({
+    async *[Symbol.asyncIterator]() {
+      yield { id: "t", type: "text-start" as const };
+      yield { id: "t", text: "working", type: "text-delta" as const };
+      await new Promise<void>((resolve) => {
+        signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+    },
+  }));
+  const turn = observeTurn(
     record,
-    { tools: false, turns: true }
+    {
+      model: abortingSession.route.id,
+      provider: abortingSession.route.provider,
+      sessionId: abortingSession.sessionId,
+      signal: controller.signal,
+    },
+    () => abortingSession.stream("go", { signal: controller.signal })
   );
-  const turn = stopped.stream("go", { signal: controller.signal });
   expect(latest()[2]?.status).toBe("running");
-  controller.abort();
-  await expect(turn.message).rejects.toThrow("stopped");
-  await vi.waitFor(() => expect(latest()[2]?.status).toBe("cancelled"));
+  for await (const event of turn) {
+    if (event.type === "text-delta") {
+      controller.abort();
+    }
+  }
+  await turn.message;
+  expect(latest()[2]?.status).toBe("cancelled");
+  expect((latest()[2] as ModelTurnObservation).usage).toBeUndefined();
 });
 
-it("records a delegated child's tool calls under its own session, and still hands them to the caller", async () => {
+it("records a delegated child's turn and tool calls under its own session, and still hands tool events to the caller", async () => {
   const { latest, record } = recorder();
   const seen: string[] = [];
-  const child = observedSession(
-    cliHarness((options) => {
-      options?.onToolCall?.({ input: {}, name: "read", toolCallId: "1" });
-      options?.onToolResult?.({ output: "ok", toolCallId: "1" });
-      options?.onToolCall?.({ input: {}, name: "bash", toolCallId: "2" });
-      return { message: Promise.resolve(message("complete")) };
-    }),
+  const child = observeTurn(
     record,
-    { tools: true, turns: false }
+    { model: "gpt-5", provider: "codex", sessionId: "cli", tools: true },
+    (handlers) => {
+      handlers.onToolCall?.({ input: {}, name: "read", toolCallId: "1" });
+      seen.push("read");
+      handlers.onToolResult?.({ output: "ok", toolCallId: "1" });
+      handlers.onToolCall?.({ input: {}, name: "bash", toolCallId: "2" });
+      seen.push("bash");
+      return fakeStream(
+        Promise.resolve({ calls: [callUsage(5, 2)], status: "complete" })
+      );
+    }
   );
-  await child.stream("go", {
-    onToolCall: (event) => seen.push(event.name),
-  }).message;
-  await vi.waitFor(() => expect(latest()).toHaveLength(2));
-  expect(latest().map((item) => [item.id, item.status])).toEqual([
+  await child.message;
+  await vi.waitFor(() => expect(latest()).toHaveLength(3));
+  expect(latest().map((item) => [item.kind, item.status])).toEqual([
+    ["model-turn", "complete"],
+    ["tool-call", "complete"],
+    ["tool-call", "cancelled"],
+  ]);
+  expect(
+    latest()
+      .slice(1)
+      .map((item) => [item.id, item.status])
+  ).toEqual([
     ["cli:1", "complete"],
     ["cli:2", "cancelled"],
   ]);
@@ -582,53 +810,3 @@ it("stops a turn a host task left streaming before the task's run settles", asyn
     ])
   ).resolves.toBe("settled");
 });
-
-it.each(["generate", "stream"] as const)(
-  "keeps usage unknown after an accepted %s request rejects without a response",
-  async (mode) => {
-    const { latest, record } = recorder();
-    const observation = runTurnObserver(record)({
-      model: { id: "m" },
-      sessionId: "s",
-    });
-    let calls = 0;
-    const model = observation?.wrap(
-      mode === "stream"
-        ? streaming(
-            { parts: [finish(usage(3, 1))] },
-            { refused: new Error("response lost") }
-          )
-        : new MockLanguageModelV4({
-            doGenerate: () => {
-              calls += 1;
-              if (calls > 1) {
-                return Promise.reject(new Error("response lost"));
-              }
-              return Promise.resolve({
-                content: [],
-                finishReason: { raw: undefined, unified: "stop" },
-                usage: usage(3, 1),
-                warnings: [],
-              });
-            },
-          })
-    );
-    if (mode === "stream") {
-      const response = await model?.doStream({ prompt: [] });
-      if (!response) {
-        throw new Error("missing response");
-      }
-      await drain(response.stream);
-      await expect(model?.doStream({ prompt: [] })).rejects.toThrow(
-        "response lost"
-      );
-    } else {
-      await model?.doGenerate({ prompt: [] });
-      await expect(model?.doGenerate({ prompt: [] })).rejects.toThrow(
-        "response lost"
-      );
-    }
-    observation?.emit(new Error("response lost"));
-    expect((latest()[0] as ModelTurnObservation).usage).toBeUndefined();
-  }
-);

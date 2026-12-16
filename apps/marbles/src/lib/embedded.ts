@@ -10,8 +10,8 @@ export { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
 export { Authorization } from "@foundry/authorization";
 export type { AuthorizationStore } from "@foundry/authorization/store";
 export { MemoryAuthorizationStore } from "@foundry/authorization/store/memory";
-export type { Provider } from "@foundry/models";
-export { Models } from "@foundry/models";
+export type { ModelErrorCode, Provider } from "@foundry/models";
+export { ModelError, Models } from "@foundry/models";
 export {
   gatewayModels,
   gatewayProvider,

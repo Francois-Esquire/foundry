@@ -12,7 +12,16 @@ import {
   transformStream,
 } from "@foundry/agents/harness";
 import { MemorySessionStore } from "@foundry/agents/store/memory";
-import { Output, tool } from "ai";
+import {
+  APICallError,
+  Output,
+  registerTelemetry,
+  simulateReadableStream,
+  stepCountIs,
+  type Telemetry,
+  tool,
+} from "ai";
+import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { createPermissiveAuthorization } from "./helpers/authorizer";
@@ -1242,5 +1251,424 @@ describe("streaming backpressure, checkpointing, budget yield, and part policy",
       ),
       "terminal error falls back to fixed redacted message when maxPartBytes itself fails"
     ).toBe(true);
+  });
+});
+
+describe("SessionStream.ending, per-step usage, and telemetry", () => {
+  const pingTool = tool({
+    execute: () => "pong",
+    inputSchema: z.object({}),
+  });
+
+  function stepUsage(input: number, output: number, cached = 0) {
+    return {
+      inputTokens: {
+        cacheRead: cached,
+        cacheWrite: 0,
+        noCache: input - cached,
+        total: input,
+      },
+      outputTokens: {
+        reasoning: 0,
+        text: output,
+        total: output,
+      },
+    };
+  }
+
+  function step1ToolCallWithMeta() {
+    return {
+      stream: simulateReadableStream({
+        chunks: [
+          {
+            input: "{}",
+            toolCallId: "c1",
+            toolName: "ping",
+            type: "tool-call" as const,
+          },
+          {
+            finishReason: { raw: undefined, unified: "tool-calls" as const },
+            providerMetadata: { anthropic: { requestId: "req-step-1" } },
+            type: "finish" as const,
+            usage: stepUsage(100, 10, 25),
+          },
+        ],
+      }),
+    };
+  }
+
+  it("accumulates completed steps on step-2 failure, step-2 abort, first-call 500, and 429 retry", async () => {
+    const auth = await createPermissiveAuthorization();
+
+    // 1. Multi-step: step 1 succeeds (100/10 + providerMetadata), step 2 throws 500
+    const err500 = Object.assign(new Error("Internal Server Error"), {
+      statusCode: 500,
+    });
+    let step2FailCall = 0;
+    const step2FailHarness = new SessionHarness({
+      authorization: auth,
+      instructions: "x",
+      maxRetries: 0,
+      model: new MockLanguageModelV4({
+        doStream: () => {
+          step2FailCall += 1;
+          if (step2FailCall === 1) {
+            return Promise.resolve(step1ToolCallWithMeta());
+          }
+          return Promise.reject(err500);
+        },
+      }),
+      stopWhen: stepCountIs(4),
+      tools: { ping: pingTool },
+    });
+    const orderFail: string[] = [];
+    const step2FailStream = step2FailHarness.stream("run");
+    step2FailStream.ending.then(() => orderFail.push("ending"));
+    step2FailStream.message.then(() => orderFail.push("message"));
+    const [step2FailEnding, step2FailUsage, step2FailMsg] = await Promise.all([
+      step2FailStream.ending,
+      step2FailStream.usage,
+      step2FailStream.message,
+    ]);
+    expect(orderFail, "ending resolves before message on failure").toEqual([
+      "ending",
+      "message",
+    ]);
+    expect(step2FailEnding.status, "step-2 500 status").toBe("failed");
+    expect(step2FailEnding.error, "step-2 500 preserves error instance").toBe(
+      err500
+    );
+    expect(
+      (step2FailEnding.error as { statusCode?: number }).statusCode,
+      "step-2 500 preserves statusCode"
+    ).toBe(500);
+    expect(step2FailEnding.calls, "step-2 500 keeps step-1 call").toEqual([
+      expect.objectContaining({
+        providerMetadata: { anthropic: { requestId: "req-step-1" } },
+        usage: expect.objectContaining({ inputTokens: 100, outputTokens: 10 }),
+      }),
+    ]);
+    expect(step2FailUsage, "step-2 500 stream usage keeps step-1").toEqual({
+      cachedInputTokens: 25,
+      inputTokens: 100,
+      outputTokens: 10,
+      totalTokens: 110,
+    });
+    expect(
+      step2FailMsg.metadata?.usage,
+      "step-2 500 saved message usage keeps step-1"
+    ).toEqual(step2FailUsage);
+    expect(step2FailMsg.status, "step-2 500 message status").toBe("error");
+
+    // 2. Multi-step: step 1 succeeds (100/10), step 2 aborts
+    const abortController = new AbortController();
+    let step2AbortCall = 0;
+    const step2AbortHarness = new SessionHarness({
+      authorization: auth,
+      instructions: "x",
+      maxRetries: 0,
+      model: new MockLanguageModelV4({
+        doStream: ({ abortSignal }) => {
+          step2AbortCall += 1;
+          if (step2AbortCall === 1) {
+            return Promise.resolve(step1ToolCallWithMeta());
+          }
+          return Promise.resolve({
+            stream: new ReadableStream({
+              start(controller) {
+                controller.enqueue({ id: "t", type: "text-start" });
+                controller.enqueue({
+                  delta: "partial",
+                  id: "t",
+                  type: "text-delta",
+                });
+                abortSignal?.addEventListener(
+                  "abort",
+                  () => {
+                    controller.close();
+                  },
+                  { once: true }
+                );
+              },
+            }),
+          });
+        },
+      }),
+      stopWhen: stepCountIs(4),
+      tools: { ping: pingTool },
+    });
+    const step2AbortStream = step2AbortHarness.stream("run", {
+      signal: abortController.signal,
+    });
+    for await (const event of step2AbortStream) {
+      if (event.type === "text-delta") {
+        abortController.abort();
+      }
+    }
+    const [step2AbortEnding, step2AbortUsage, step2AbortMsg] =
+      await Promise.all([
+        step2AbortStream.ending,
+        step2AbortStream.usage,
+        step2AbortStream.message,
+      ]);
+    expect(step2AbortEnding.status, "step-2 abort status").toBe("cancelled");
+    expect(
+      step2AbortEnding.calls,
+      "step-2 abort keeps step-1 call"
+    ).toHaveLength(1);
+    expect(
+      step2AbortEnding.calls[0]?.usage,
+      "step-2 abort call usage"
+    ).toMatchObject({
+      inputTokens: 100,
+      outputTokens: 10,
+    });
+    expect(step2AbortUsage, "step-2 abort stream usage keeps step-1").toEqual({
+      cachedInputTokens: 25,
+      inputTokens: 100,
+      outputTokens: 10,
+      totalTokens: 110,
+    });
+    expect(
+      step2AbortMsg.metadata?.usage,
+      "step-2 abort saved usage keeps step-1"
+    ).toEqual(step2AbortUsage);
+
+    // 3. First call fails with 500 (no retry) -> calls: []
+    const first500 = Object.assign(new Error("Upstream 500"), {
+      statusCode: 500,
+    });
+    const firstFailStream = new SessionHarness({
+      instructions: "x",
+      maxRetries: 0,
+      model: new MockLanguageModelV4({
+        doStream: () => Promise.reject(first500),
+      }),
+    }).stream("hello");
+    const firstFailEnding = await firstFailStream.ending;
+    expect(firstFailEnding.status, "first-call 500 status").toBe("failed");
+    expect(firstFailEnding.error, "first-call 500 preserves error").toBe(
+      first500
+    );
+    expect(firstFailEnding.calls, "first-call 500 has empty calls").toEqual([]);
+
+    // 4. 429 retried then 200/20 -> status: complete, 1 call (200/20)
+    let retryAttempts = 0;
+    const retryStream = new SessionHarness({
+      instructions: "x",
+      maxRetries: 2,
+      model: new MockLanguageModelV4({
+        doStream: () => {
+          retryAttempts += 1;
+          if (retryAttempts === 1) {
+            return Promise.reject(
+              new APICallError({
+                isRetryable: true,
+                message: "Rate limited",
+                requestBodyValues: {},
+                statusCode: 429,
+                url: "https://example.test/v1/messages",
+              })
+            );
+          }
+          return Promise.resolve({
+            stream: simulateReadableStream({
+              chunks: [
+                { id: "t", type: "text-start" },
+                { delta: "ok", id: "t", type: "text-delta" },
+                { id: "t", type: "text-end" },
+                {
+                  finishReason: { raw: undefined, unified: "stop" as const },
+                  type: "finish" as const,
+                  usage: stepUsage(200, 20),
+                },
+              ],
+            }),
+          });
+        },
+      }),
+    }).stream("retry me");
+    const orderComplete: string[] = [];
+    retryStream.ending.then(() => orderComplete.push("ending"));
+    retryStream.message.then(() => orderComplete.push("message"));
+    const [retryEnding, retryUsage] = await Promise.all([
+      retryStream.ending,
+      retryStream.usage,
+      retryStream.message,
+    ]);
+    expect(orderComplete, "ending resolves before message on complete").toEqual(
+      ["ending", "message"]
+    );
+    expect(retryAttempts, "retried once after 429").toBe(2);
+    expect(retryEnding.status, "429 retry status").toBe("complete");
+    expect(retryEnding.error, "429 retry has no error").toBeUndefined();
+    expect(retryEnding.calls, "429 retry has 1 completed call").toHaveLength(1);
+    expect(retryEnding.calls[0]?.usage, "429 retry call usage").toMatchObject({
+      inputTokens: 200,
+      outputTokens: 20,
+    });
+    expect(retryUsage, "429 retry stream usage").toEqual({
+      inputTokens: 200,
+      outputTokens: 20,
+      totalTokens: 220,
+    });
+  });
+
+  it("preserves driver error instances with statusCode and avoids fabricating calls on CLI failure", async () => {
+    const auth = await createPermissiveAuthorization();
+    const err401 = Object.assign(new Error("Unauthorized CLI token"), {
+      statusCode: 401,
+    });
+    const failingDriver = createDriverSession(
+      {
+        agentId: "cli-agent",
+        authorization: auth,
+        model: { harness: "cli-test", id: "cli-model" },
+        profile: {
+          allowedTools: [],
+          disallowedTools: [],
+          maxSteps: 10,
+          mode: "scheduled",
+          unresolved: "deny",
+        },
+        store: new MemorySessionStore(),
+      },
+      {
+        capabilities: { interruption: true, steering: false },
+        id: "cli-test",
+        run: () => Promise.reject(err401),
+      }
+    );
+    const failedCliStream = failingDriver.stream("hi");
+    const failedCliEnding = await failedCliStream.ending;
+    expect(failedCliEnding.status, "CLI 401 status").toBe("failed");
+    expect(
+      failedCliEnding.error,
+      "CLI 401 preserves exact error instance"
+    ).toBe(err401);
+    expect(
+      (failedCliEnding.error as { statusCode?: number }).statusCode,
+      "CLI 401 preserves statusCode"
+    ).toBe(401);
+    expect(failedCliEnding.calls, "CLI 401 fabricates no calls").toEqual([]);
+
+    const succeedingDriver = createDriverSession(
+      {
+        agentId: "cli-agent",
+        authorization: auth,
+        model: { harness: "cli-test", id: "cli-model" },
+        profile: {
+          allowedTools: [],
+          disallowedTools: [],
+          maxSteps: 10,
+          mode: "scheduled",
+          unresolved: "deny",
+        },
+        store: new MemorySessionStore(),
+      },
+      {
+        capabilities: { interruption: true, steering: false },
+        id: "cli-test",
+        run: () =>
+          Promise.resolve(
+            from([
+              textDelta("done"),
+              {
+                finishReason: "stop",
+                providerMetadata: { foundry: { claudeCodeCostUsd: 0.02 } },
+                rawFinishReason: "end_turn",
+                totalUsage: usage({
+                  inputTokens: 50,
+                  outputTokens: 12,
+                  totalTokens: 62,
+                }),
+                type: "finish",
+              },
+            ])
+          ),
+      }
+    );
+    const okCliStream = succeedingDriver.stream("hi");
+    const okCliEnding = await okCliStream.ending;
+    expect(okCliEnding.status, "CLI single-finish status").toBe("complete");
+    expect(okCliEnding.calls, "CLI single-finish records 1 call").toEqual([
+      {
+        providerMetadata: { foundry: { claudeCodeCostUsd: 0.02 } },
+        usage: expect.objectContaining({
+          inputTokens: 50,
+          outputTokens: 12,
+          totalTokens: 62,
+        }),
+      },
+    ]);
+
+    const abortCli = new AbortController();
+    const abortingDriver = createDriverSession(
+      {
+        agentId: "cli-agent",
+        authorization: auth,
+        model: { harness: "cli-test", id: "cli-model" },
+        profile: {
+          allowedTools: [],
+          disallowedTools: [],
+          maxSteps: 10,
+          mode: "scheduled",
+          unresolved: "deny",
+        },
+        store: new MemorySessionStore(),
+      },
+      {
+        capabilities: { interruption: true, steering: false },
+        id: "cli-test",
+        run: ({ signal }) =>
+          Promise.resolve(
+            (async function* () {
+              yield textDelta("working");
+              await new Promise<void>((resolve) => {
+                signal.addEventListener("abort", () => resolve(), {
+                  once: true,
+                });
+              });
+            })()
+          ),
+      }
+    );
+    const abortedCliStream = abortingDriver.stream("hi", {
+      signal: abortCli.signal,
+    });
+    for await (const event of abortedCliStream) {
+      if (event.type === "text-delta") {
+        abortCli.abort();
+      }
+    }
+    const abortedCliEnding = await abortedCliStream.ending;
+    expect(abortedCliEnding.status, "CLI abort status").toBe("cancelled");
+    expect(abortedCliEnding.calls, "CLI abort fabricates no calls").toEqual([]);
+  });
+
+  it("does not overwrite a caller's globally registered AI SDK telemetry integration", async () => {
+    const prev = globalThis.AI_SDK_TELEMETRY_INTEGRATIONS;
+    const ended: string[] = [];
+    const integration: Telemetry = {
+      onEnd: () => {
+        ended.push("onEnd");
+      },
+    };
+    try {
+      globalThis.AI_SDK_TELEMETRY_INTEGRATIONS = undefined;
+      registerTelemetry(integration);
+      const harness = new SessionHarness({
+        instructions: "x",
+        model: createScriptedMockModel({ stream: [textStreamResult("hi")] }),
+      });
+      const stream = harness.stream("hello");
+      await stream.message;
+      expect(
+        ended,
+        "global AI SDK telemetry integration received onEnd"
+      ).toEqual(["onEnd"]);
+    } finally {
+      globalThis.AI_SDK_TELEMETRY_INTEGRATIONS = prev;
+    }
   });
 });

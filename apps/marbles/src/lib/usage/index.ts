@@ -1,13 +1,8 @@
 import type {
-  LanguageModelV4Middleware,
-  LanguageModelV4StreamPart,
-  SharedV4ProviderMetadata,
-} from "@ai-sdk/provider";
-import type { AgentModel } from "@foundry/agents/harness";
-import type {
   MessageMetadata,
   SessionMessage,
   SessionUsage,
+  TurnEnding,
 } from "@foundry/agents/session";
 import type { Models, Provider, ReportedCost } from "@foundry/models";
 import type { BillingModel } from "@foundry/usage";
@@ -17,7 +12,6 @@ import {
   type ModelCosts,
   type ModelsDevCatalogSource,
 } from "@foundry/usage/pricing";
-import { wrapLanguageModel } from "ai";
 
 import type { UsageStore } from "~/lib/usage/store";
 import { usageFactSchema } from "~/lib/usage/store";
@@ -142,76 +136,47 @@ function tokensOf(usage: SessionUsage): UsageTokens | undefined {
 
 export type { ReportedCost } from "@foundry/models";
 
-export interface CostMeter {
-  take(): ReportedCost | undefined;
-  wrap(model: AgentModel): AgentModel;
+type ReportedCostMetadata = Parameters<
+  NonNullable<Provider["reportedCallCost"]>
+>[0];
+
+export function readReportedCost(
+  read: Provider["reportedCallCost"],
+  metadata: ReportedCostMetadata
+): ReportedCost | undefined {
+  if (!read) {
+    return undefined;
+  }
+  try {
+    const cost = read(metadata);
+    return cost &&
+      Number.isFinite(cost.amount) &&
+      cost.amount >= 0 &&
+      cost.reference.trim()
+      ? cost
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
-export function costMeter(
-  read: NonNullable<Provider["reportedCallCost"]>
-): CostMeter {
-  let calls = 0;
-  let taken = 0;
-  let last: ReportedCost | undefined;
-  const call = () => {
-    calls += 1;
-    last = undefined;
-  };
-  const capture = (metadata: SharedV4ProviderMetadata | undefined) => {
-    try {
-      const cost = read(metadata);
-      last =
-        cost &&
-        Number.isFinite(cost.amount) &&
-        cost.amount >= 0 &&
-        cost.reference.trim()
-          ? cost
-          : undefined;
-    } catch {
-      last = undefined;
+export function reportedCostOf(
+  read: Provider["reportedCallCost"],
+  ending: Pick<TurnEnding, "calls"> | undefined,
+  fallbackMetadata?: MessageMetadata["providerOptions"]
+): ReportedCost | undefined {
+  if (!read) {
+    return undefined;
+  }
+  if (ending !== undefined) {
+    if (ending.calls.length !== 1) {
+      return undefined;
     }
-  };
-  const middleware: LanguageModelV4Middleware = {
-    specificationVersion: "v4",
-    async wrapGenerate({ doGenerate }) {
-      call();
-      const result = await doGenerate();
-      capture(result.providerMetadata);
-      return result;
-    },
-    async wrapStream({ doStream }) {
-      call();
-      const result = await doStream();
-      return {
-        ...result,
-        stream: result.stream.pipeThrough(
-          new TransformStream<
-            LanguageModelV4StreamPart,
-            LanguageModelV4StreamPart
-          >({
-            transform(part, controller) {
-              if (part.type === "finish") {
-                capture(part.providerMetadata);
-              }
-              controller.enqueue(part);
-            },
-          })
-        ),
-      };
-    },
-  };
-  return {
-    take: () => {
-      const own = calls - taken === 1 ? last : undefined;
-      taken = calls;
-      return own;
-    },
-    wrap: (model) =>
-      Object.assign(wrapLanguageModel({ middleware, model }), {
-        ...(model.limits ? { limits: model.limits } : {}),
-        ...(model.route ? { route: model.route } : {}),
-      }),
-  };
+    return readReportedCost(read, ending.calls[0]?.providerMetadata);
+  }
+  return fallbackMetadata === undefined
+    ? undefined
+    : readReportedCost(read, fallbackMetadata as ReportedCostMetadata);
 }
 
 function costOf(

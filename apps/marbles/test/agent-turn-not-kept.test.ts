@@ -94,7 +94,11 @@ describe("a Marbles agent turn whose reply the session could not keep", () => {
     });
     expect(message.status).toBe("error");
     await expect(turn.outcome).resolves.toBe("failed");
-    expect(consumed).toHaveBeenCalledWith(message, expect.anything());
+    expect(consumed).toHaveBeenCalledWith(
+      message,
+      expect.anything(),
+      expect.objectContaining({ status: "failed" })
+    );
   });
 });
 

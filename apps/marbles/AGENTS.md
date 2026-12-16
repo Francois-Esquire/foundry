@@ -12,7 +12,7 @@ Keep those bundled dependencies in `devDependencies` (never `dependencies`) and
 maintain their full verbatim copyright notices and license texts in
 `LICENSE.vendors`. Keep all remaining external runtime dependencies (native
 bindings, React/OpenTUI, and public `.d.ts`/authoring contracts like `ai`,
-`zod`, `evlog`, `@ai-sdk/mcp`, `@ai-sdk/provider`, `@types/node`) in
+`zod`, `@ai-sdk/mcp`, `@ai-sdk/provider`, `@types/node`) in
 `dependencies`, even when Marbles source does not import them directly or a
 build tree-shakes a path. Optional features may use an explicitly declared
 optional peer dependency.
@@ -48,7 +48,6 @@ demand.
 `@modelcontextprotocol/sdk` is bundled into `dist/vendor-node.js` for
 `marbles mcp` (STDIO MCP server) and declared in `devDependencies`; users
 installing `@anthropic-ai/claude-agent-sdk` satisfy its MCP peer separately.
-The `evlog` exception covers imports in the bundled models and workflows code.
 The `croner` exception covers the bundled scheduling package, which reads
 calendar cadences with it.
 The `@ai-sdk/mcp` exception covers the bundled agents MCP client, which
