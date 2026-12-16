@@ -190,7 +190,8 @@ function bareAgentMention(spec: BareAgentMentionSpec): Notation {
       }
       const [name] = matched;
       const end = matched.index + name.length;
-      if (text.charAt(end) === "/") {
+      const full = execAt(PATH, text, at + 1);
+      if (full === null || withoutTrailingPunctuation(full[0]) !== name) {
         return null;
       }
       if (spec.known && !context.knows("agent", name)) {

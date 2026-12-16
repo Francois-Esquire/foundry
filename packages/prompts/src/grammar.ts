@@ -87,9 +87,13 @@ function agentRuleFor(dialect: Dialect, item: Notation): Rule | null {
     return null;
   }
   const names = knownNames(dialect, "agent");
+  const end = `(?=[${TRAILING}"'\`]*(?:\\s|\\$\\{|$))`;
   return names.length > 0
-    ? { match: `${BOUNDARY}@${listed(names)}`, name: SCOPE.agent }
-    : { match: `${BOUNDARY}@${NAME}(?!/)`, name: SCOPE.agent };
+    ? {
+        match: `${BOUNDARY}@(?:${names.map(escapeRegex).join("|")})${end}`,
+        name: SCOPE.agent,
+      }
+    : { match: `${BOUNDARY}@${NAME}${end}`, name: SCOPE.agent };
 }
 
 function invocationRuleFor(

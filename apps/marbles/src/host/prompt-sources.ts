@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import {
+  type Dialect,
   namesSource,
   type PromptNames,
   type PromptSource,
@@ -125,11 +126,20 @@ async function walkCommands(
 
 async function discoverCommandNames(
   home: string,
-  workspace: string
+  workspace: string,
+  dialect?: Dialect
 ): Promise<ReadonlySet<string>> {
+  const homeDirs =
+    dialect === undefined
+      ? HOME_COMMAND_DIRS
+      : (dialect.locations.commands?.home ?? []);
+  const workspaceDirs =
+    dialect === undefined
+      ? WORKSPACE_COMMAND_DIRS
+      : (dialect.locations.commands?.workspace ?? []);
   const dirs = [
-    ...HOME_COMMAND_DIRS.map((dir) => resolve(home, dir)),
-    ...WORKSPACE_COMMAND_DIRS.map((dir) => resolve(workspace, dir)),
+    ...homeDirs.map((dir) => resolve(home, dir)),
+    ...workspaceDirs.map((dir) => resolve(workspace, dir)),
   ];
   const names = new Set<string>();
   for (const dir of dirs) {
@@ -210,11 +220,11 @@ function fileExists(cwd: string, target: string): boolean {
 export function workspacePromptSources(
   roots: PromptSourceRoots
 ): PromptSourcesResolver {
-  return async ({ cwd, sandbox }): Promise<PromptSource> => {
+  return async ({ cwd, dialect, sandbox }): Promise<PromptSource> => {
     const [skills, agents, commands, templates, mcp] = await Promise.all([
       discoverSkillNames({ home: roots.home, workspace: cwd }),
       discoverAgentNames(roots.home, cwd),
-      discoverCommandNames(roots.home, cwd),
+      discoverCommandNames(roots.home, cwd, dialect),
       discoverTemplateNames(roots.home, cwd),
       discoverMcpNames(cwd),
     ]);

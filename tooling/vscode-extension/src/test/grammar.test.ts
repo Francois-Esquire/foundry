@@ -126,6 +126,7 @@ const DIALECTS = [
       "/compact",
       "/review src/auth.ts",
       "Ask @explore and @general to check @src/auth.ts",
+      "Ask @explore. to inspect @explore.ts",
       "Run $1 with $ARGUMENTS",
       "!git diff",
       "say /review mid-message",

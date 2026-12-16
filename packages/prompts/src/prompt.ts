@@ -95,15 +95,22 @@ export class RenderedPrompt {
   }
 
   private siblingReadings(): ReadonlyMap<Dialect, readonly Token[]> {
+    if (this.hostSources !== undefined) {
+      const { hostSources } = this;
+      return new Map(
+        this.siblings.map((sibling) => [
+          sibling,
+          new Parser(
+            sibling,
+            layered([sibling.builtins, hostSources])
+          ).tokenize(this.text),
+        ])
+      );
+    }
     this.readings ??= new Map(
       this.siblings.map((sibling) => [
         sibling,
-        new Parser(
-          sibling,
-          this.hostSources === undefined
-            ? sibling.builtins
-            : layered([sibling.builtins, this.hostSources])
-        ).tokenize(this.text),
+        new Parser(sibling).tokenize(this.text),
       ])
     );
     return this.readings;

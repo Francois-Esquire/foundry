@@ -136,7 +136,7 @@
     "opencode-message": {
       "patterns": [
         {
-          "match": "(?<![^\\s(\\[{<\"',;`])@(?:explore|general)(?![\\w-]*[A-Za-z0-9]|:[A-Za-z0-9])(?!/)",
+          "match": "(?<![^\\s(\\[{<\"',;`])@(?:explore|general)(?=[.,;:!?)\\]}>\"'`]*(?:\\s|\\$\\{|$))",
           "name": "entity.name.tag.agent.prompt"
         },
         {

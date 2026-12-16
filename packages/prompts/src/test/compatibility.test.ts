@@ -208,6 +208,15 @@ describe("new harness dialects", () => {
       withAgents.diagnostics,
       "built-in @explore resolves alongside host agents"
     ).toEqual([]);
+    expect(
+      marked(messages.opencode("Inspect @explore.ts and ask @explore.")),
+      "file named after built-in agent stays file while punctuated agent stays agent"
+    ).toEqual(["file:@explore.ts", "agent:@explore"]);
+    expect(
+      prompt`Check ${ref.file("explore.ts")}`.render(opencode, { strict: true })
+        .text,
+      "typed file named after built-in agent round-trips under strict mode"
+    ).toBe("Check @explore.ts");
 
     const shellLine = messages.opencode("!git diff");
     expect(shellLine.references[0], "shell line").toMatchObject({
@@ -387,6 +396,18 @@ describe("cross-harness portable prompt compatibility matrix", () => {
     expect(
       host.codex("@security").diagnostics.map((d) => d.code),
       "OpenCode agent syntax flagged in Codex when agent is known"
+    ).toEqual(["foreign-notation"]);
+
+    const liveHost = assemble({ dialects: STOCK_DIALECTS });
+    const livePrompt = liveHost.codex("@security");
+    expect(
+      livePrompt.diagnostics,
+      "no foreign-notation before agent is registered"
+    ).toEqual([]);
+    liveHost.add({ agent: ["security"] });
+    expect(
+      livePrompt.diagnostics.map((d) => d.code),
+      "sibling readings refresh after host.add()"
     ).toEqual(["foreign-notation"]);
   });
 

@@ -349,11 +349,13 @@ describe("semantic tokens for markdown templates", () => {
       "description: Review @ignored and $1 in frontmatter",
       "---",
       "Inspect $1 with $ARGUMENTS on @src/auth.ts via @reviewer and @explore.",
-      "Diff: !`git diff`",
-      "Ignore `@src/ignored.ts` inline.",
+      "Diff: !`git diff` and `@src/ignored.ts`.",
       "```sh",
       "@src/fenced.ts $1",
       "```",
+      "```",
+      "```",
+      "After empty fence: @src/after-empty.ts",
     ].join("\n");
     const opencodeUri = await open(
       ".opencode/commands/review.md",
@@ -373,7 +375,22 @@ describe("semantic tokens for markdown templates", () => {
       { text: "@reviewer", type: "promptAgent" },
       { text: "@explore", type: "promptAgent" },
       { text: "!`git diff`", type: "promptShell" },
+      { text: "@src/after-empty.ts", type: "promptFile" },
     ]);
+
+    const leadingCodeBody = "`example` /compact\n";
+    const leadingCodeUri = await open(
+      ".opencode/commands/leading.md",
+      leadingCodeBody
+    );
+    const leadingCodeTokens = await editor.connection.sendRequest(
+      SemanticTokensRequest.type,
+      { textDocument: { uri: leadingCodeUri } }
+    );
+    expect(
+      decodeSemanticTokens(leadingCodeBody, leadingCodeTokens?.data ?? []),
+      "leading inline code preserves start-of-message boundary"
+    ).toEqual([]);
 
     const codexBody = "Use $audit on @src/auth.ts with $FILE costing $$5.\n";
     const codexUri = await open(".codex/prompts/draft.md", codexBody);
