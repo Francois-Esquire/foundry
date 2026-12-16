@@ -266,13 +266,123 @@ function buildPromptGrammar() {
 export const promptGrammar = buildPromptGrammar();
 
 function buildTypescriptInjection() {
+  const unescapedBacktick = "(?=(?<!\\\\)(?:\\\\\\\\)*`)";
+  const frontmatterPatterns: Rule[] = [
+    { include: "#escape" },
+    { include: "source.ts#template-substitution-element" },
+  ];
   const repository: Record<string, Rule> = {
     escape: {
       match: "\\\\(?:x[0-9A-Fa-f]{2}|u\\{[0-9A-Fa-f]+\\}|u[0-9A-Fa-f]{4}|.)",
       name: "constant.character.escape.ts",
     },
+    "frontmatter-block": {
+      begin: "^---[ \\t]*$",
+      beginCaptures: {
+        0: { name: "punctuation.definition.frontmatter.yaml" },
+      },
+      end: `^---[ \\t]*$|${unescapedBacktick}`,
+      endCaptures: {
+        0: { name: "punctuation.definition.frontmatter.yaml" },
+      },
+      name: "meta.embedded.block.frontmatter.yaml",
+      patterns: frontmatterPatterns,
+    },
+    "frontmatter-inline": {
+      begin: "\\G---[ \\t]*$",
+      beginCaptures: {
+        0: { name: "punctuation.definition.frontmatter.yaml" },
+      },
+      end: `^---[ \\t]*$|${unescapedBacktick}`,
+      endCaptures: {
+        0: { name: "punctuation.definition.frontmatter.yaml" },
+      },
+      name: "meta.embedded.block.frontmatter.yaml",
+      patterns: frontmatterPatterns,
+    },
+    "frontmatter-leading": {
+      applyEndPatternLast: 1,
+      begin: "\\G[ \\t]*$",
+      end: `(?<=^---[ \\t]*)|(?=\\S)|${unescapedBacktick}`,
+      patterns: [{ include: "#frontmatter-block" }],
+    },
   };
   const patterns: Rule[] = [];
+  const foundryTemplate = templateRulesFor(foundry);
+  const skillTemplatePatterns: Rule[] = [
+    { include: "#frontmatter-inline" },
+    { include: "#frontmatter-leading" },
+    ...openingRulesFor(foundry, "`"),
+    ...foundryTemplate.literal,
+    { include: "#escape" },
+    { include: "source.ts#template-substitution-element" },
+    { include: "text.prompt#foundry-message" },
+  ];
+  repository["foundry-skill-template"] = {
+    begin: `(?:\\b${QUALIFIER}|\\b)(prompt)\\s*\\.\\s*(skill)\\s*(\`)`,
+    beginCaptures: {
+      1: { name: "variable.other.object.ts" },
+      2: { name: "variable.other.object.ts" },
+      3: { name: "entity.name.function.tagged-template.ts" },
+      4: {
+        name: "string.template.ts punctuation.definition.string.template.begin.ts",
+      },
+    },
+    contentName: "string.template.ts meta.prompt.foundry.skill",
+    end: "`",
+    endCaptures: {
+      0: {
+        name: "string.template.ts punctuation.definition.string.template.end.ts",
+      },
+    },
+    patterns: skillTemplatePatterns,
+  };
+  repository["foundry-skill-call-template"] = {
+    begin: `(?:\\b${QUALIFIER}|\\b)(prompt)\\s*\\.\\s*(skill)\\s*(\\()\\s*(\`)`,
+    beginCaptures: {
+      1: { name: "variable.other.object.ts" },
+      2: { name: "variable.other.object.ts" },
+      3: { name: "entity.name.function.ts" },
+      4: { name: "meta.brace.round.ts" },
+      5: {
+        name: "string.template.ts punctuation.definition.string.template.begin.ts",
+      },
+    },
+    contentName: "string.template.ts meta.prompt.foundry.skill",
+    end: "`",
+    endCaptures: {
+      0: {
+        name: "string.template.ts punctuation.definition.string.template.end.ts",
+      },
+    },
+    patterns: skillTemplatePatterns,
+  };
+  repository["foundry-skill-call"] = {
+    begin: `(?:\\b${QUALIFIER}|\\b)(prompt)\\s*\\.\\s*(skill)\\s*(\\()\\s*(["'])`,
+    beginCaptures: {
+      1: { name: "variable.other.object.ts" },
+      2: { name: "variable.other.object.ts" },
+      3: { name: "entity.name.function.ts" },
+      4: { name: "meta.brace.round.ts" },
+      5: { name: "string.quoted.ts punctuation.definition.string.begin.ts" },
+    },
+    contentName: "string.quoted.ts meta.prompt.foundry.skill",
+    end: "\\5",
+    endCaptures: {
+      0: { name: "string.quoted.ts punctuation.definition.string.end.ts" },
+    },
+    patterns: [
+      ...openingRulesFor(foundry, "\"'"),
+      ...foundryTemplate.quoted,
+      { include: "#escape" },
+      { include: "text.prompt#foundry-message" },
+    ],
+  };
+  patterns.push(
+    { include: "#foundry-skill-template" },
+    { include: "#foundry-skill-call-template" },
+    { include: "#foundry-skill-call" }
+  );
   for (const { bareTemplate, dialect, member } of GRAMMAR_ENTRIES) {
     const { id } = dialect;
     const prefix = bareTemplate ? `(?:\\b${QUALIFIER}|\\b)` : `\\b${QUALIFIER}`;

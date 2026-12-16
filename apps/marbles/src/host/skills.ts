@@ -2,8 +2,9 @@ import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { basename, join, relative, resolve, sep } from "node:path";
 import type { Skill, SkillFile } from "@foundry/agents/skills";
-import { defineSkill } from "@foundry/agents/skills";
+import { defineSkill, skillPromptOf } from "@foundry/agents/skills";
 import { globToRegExp } from "@foundry/lib/glob";
+import { isPrompt } from "@foundry/prompts";
 import { STOCK_DIALECT_LIST } from "@foundry/prompts/providers";
 
 import type { SkillOp, SkillSet } from "~/lib/definitions/types";
@@ -219,7 +220,14 @@ function opKey(op: SkillOp): unknown {
   )) {
     digest.update(`\0${path}\0`).update(content);
   }
-  return { kind: "skill", name: op.skill.name, sha256: digest.digest("hex") };
+  const authored = skillPromptOf(op.skill);
+  const promptFingerprint = isPrompt(authored) ? authored.fingerprint : null;
+  return {
+    kind: "skill",
+    name: op.skill.name,
+    prompt: promptFingerprint,
+    sha256: digest.digest("hex"),
+  };
 }
 
 export function skillResolver(roots: SkillRoots): SkillResolver {

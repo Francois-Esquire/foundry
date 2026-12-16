@@ -30,7 +30,12 @@ import {
   normalizeMessageMetadata,
   toModelMessages,
 } from "@foundry/agents/session";
-import { defineSkill } from "@foundry/agents/skills";
+import {
+  defineSkill,
+  parseFrontmatter,
+  SKILL_PROMPT,
+  skillPromptOf,
+} from "@foundry/agents/skills";
 import { MemorySessionStore } from "@foundry/agents/store/memory";
 import { SqliteSessionStore } from "@foundry/agents/store/sqlite";
 import { Output, type ToolSet, tool } from "ai";
@@ -1294,5 +1299,48 @@ describe("deferred questions across turns", () => {
       "turn 2 receives resolved answer"
     ).toContain('"staging"');
     await harness2.detach();
+  });
+
+  it("defineSkill accepts a prompt-like manifest directly or via source and preserves SKILL_PROMPT", () => {
+    const manifest = {
+      text: [
+        "---",
+        "name: audit",
+        "description: Audit code",
+        "---",
+        "Run $lint on @AGENTS.md with $ARGUMENTS.",
+      ].join("\n"),
+    };
+    const directSkill = defineSkill(manifest);
+    const wrappedSkill = defineSkill({
+      files: { "checklist.md": "- check" },
+      manifest,
+    });
+    expect(directSkill.name).toBe("audit");
+    expect(directSkill.description).toBe("Audit code");
+    expect(directSkill.instructions).toBe(
+      "Run $lint on @AGENTS.md with $ARGUMENTS."
+    );
+    expect(skillPromptOf(directSkill)).toBe(manifest);
+    expect(Object.keys(directSkill)).not.toContain(SKILL_PROMPT);
+    expect(skillPromptOf(wrappedSkill)).toBe(manifest);
+    expect(wrappedSkill.files).toEqual({ "checklist.md": "- check" });
+
+    expect(parseFrontmatter("\n\n--- \nname: x\n--- \nbody")).toEqual({
+      body: "body",
+      data: { name: "x" },
+    });
+    expect(parseFrontmatter("---\nname: x\n---oops\nbody")).toEqual({
+      body: "---\nname: x\n---oops\nbody",
+      data: {},
+    });
+    expect(parseFrontmatter("\n\nplain body")).toEqual({
+      body: "\n\nplain body",
+      data: {},
+    });
+    expect(parseFrontmatter("---\n---\n$one\n---\n$two")).toEqual({
+      body: "$one\n---\n$two",
+      data: {},
+    });
   });
 });

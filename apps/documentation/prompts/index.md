@@ -26,13 +26,15 @@ from `skills.define(...)`, and nested `Prompt` values directly:
 ```typescript
 import { agent, prompt, skills } from "@foundry.sh/marbles";
 
-const reviewChecklist = skills.define({
-  manifest: `---
+const reviewChecklist = skills.define(
+  prompt.skill`
+---
 name: review-checklist
 description: Check diffs for regressions and missing tests
 ---
-List high-severity issues first with file paths.`,
-});
+List high-severity issues first with file paths. Review $ARGUMENTS on @AGENTS.md.
+`
+);
 
 export const security = agent({
   name: "security-auditor",
@@ -46,12 +48,16 @@ export const reviewer = agent({
 });
 ```
 
-When a Marbles session opens and resolves its provider, Marbles renders the
-`Prompt` automatically for Claude Code, Codex, Pi, Antigravity, Grok, Hermes,
-OpenCode, or direct API models. Nested
-prompts (`prompt\`${header}\\n${body}\``) compose without flattening inner
-references. See [Prompts & skills in Marbles](/marbles/core/agents/prompts-and-skills)
-for skill discovery and agent session integration.
+When a Marbles session opens and resolves its provider, Marbles renders both
+agent `Prompt` values and skills authored with `prompt.skill` automatically for
+Claude Code, Codex, Pi, Antigravity, Grok, Hermes, OpenCode, or direct API
+models. `prompt.skill` preserves optional leading YAML frontmatter verbatim and
+parses, highlights, lints, and renders the body on the `"template"` surface (so
+`$ARGUMENTS`, `\${CLAUDE_SKILL_DIR}`, and `` !\`cmd\` `` are first-class without
+`template-only` warnings). Nested prompts (`prompt\`${header}\\n${body}\``)
+compose without flattening inner references. See
+[Prompts & skills in Marbles](/marbles/core/agents/prompts-and-skills) for
+skill discovery and agent session integration.
 
 ## The `@foundry/prompts` workspace library
 

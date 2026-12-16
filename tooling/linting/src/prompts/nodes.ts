@@ -1,10 +1,23 @@
-import { cookedToRaw, type Dialect, foundry } from "@foundry/prompts";
+import {
+  cookedToRaw,
+  type Dialect,
+  foundry,
+  type Surface,
+} from "@foundry/prompts";
 import type { ESTree } from "@oxlint/plugins";
 
 export interface PromptNode {
   readonly chunks: readonly string[];
   readonly dialect: Dialect;
+  readonly frontmatter?: boolean;
+  readonly surface?: Surface;
   toSource(start: number, end: number): readonly [number, number];
+}
+
+interface PromptTarget {
+  readonly dialect: Dialect;
+  readonly frontmatter?: boolean;
+  readonly surface?: Surface;
 }
 
 interface Chunk {
@@ -53,7 +66,7 @@ function mapping(chunks: readonly Chunk[]): PromptNode["toSource"] {
 }
 
 function fromTemplate(
-  dialect: Dialect,
+  target: PromptTarget,
   literal: ESTree.TemplateLiteral
 ): PromptNode | null {
   const chunks: Chunk[] = [];
@@ -73,11 +86,15 @@ function fromTemplate(
     cooked.push(text);
     offset += text.length;
   }
-  return { chunks: cooked, dialect, toSource: mapping(chunks) };
+  return {
+    ...target,
+    chunks: cooked,
+    toSource: mapping(chunks),
+  };
 }
 
 function fromString(
-  dialect: Dialect,
+  target: PromptTarget,
   literal: ESTree.StringLiteral,
   text: string
 ): PromptNode {
@@ -90,7 +107,11 @@ function fromString(
     rawStart: literal.range[0] + 1,
     toRaw: cookedToRaw(raw),
   };
-  return { chunks: [literal.value], dialect, toSource: mapping([chunk]) };
+  return {
+    ...target,
+    chunks: [literal.value],
+    toSource: mapping([chunk]),
+  };
 }
 
 function dialectOf(
@@ -102,23 +123,44 @@ function dialectOf(
     : undefined;
 }
 
-function tagDialect(
+function isPromptSkill(callee: ESTree.Expression): boolean {
+  if (callee.type !== "MemberExpression" || callee.computed) {
+    return false;
+  }
+  if (
+    callee.property.type !== "Identifier" ||
+    callee.property.name !== "skill"
+  ) {
+    return false;
+  }
+  const { object } = callee;
+  return (
+    (object.type === "Identifier" && object.name === "prompt") ||
+    memberName(object) === "prompt"
+  );
+}
+
+function tagTarget(
   callee: ESTree.Expression,
   dialects: Readonly<Record<string, Dialect>>,
   allowBarePrompt: boolean
-): Dialect | undefined {
+): PromptTarget | undefined {
+  if (isPromptSkill(callee)) {
+    return { dialect: foundry, frontmatter: true, surface: "template" };
+  }
   if (
     allowBarePrompt &&
     callee.type === "Identifier" &&
     callee.name === "prompt"
   ) {
-    return foundry;
+    return { dialect: foundry };
   }
   const name = memberName(callee);
   if (name === "prompt") {
-    return foundry;
+    return { dialect: foundry };
   }
-  return dialectOf(dialects, name);
+  const dialect = dialectOf(dialects, name);
+  return dialect === undefined ? undefined : { dialect };
 }
 
 export function promptOf(
@@ -127,13 +169,13 @@ export function promptOf(
   text: string
 ): PromptNode | null {
   if (node.type === "TaggedTemplateExpression") {
-    const dialect = tagDialect(node.tag, dialects, true);
-    return dialect === undefined ? null : fromTemplate(dialect, node.quasi);
+    const target = tagTarget(node.tag, dialects, true);
+    return target === undefined ? null : fromTemplate(target, node.quasi);
   }
-  const dialect = tagDialect(node.callee, dialects, false);
+  const target = tagTarget(node.callee, dialects, false);
   const [argument] = node.arguments;
   if (
-    dialect === undefined ||
+    target === undefined ||
     node.arguments.length !== 1 ||
     argument === undefined
   ) {
@@ -141,11 +183,11 @@ export function promptOf(
   }
   if (argument.type === "TemplateLiteral") {
     return argument.expressions.length === 0
-      ? fromTemplate(dialect, argument)
+      ? fromTemplate(target, argument)
       : null;
   }
   if (argument.type === "Literal" && typeof argument.value === "string") {
-    return fromString(dialect, argument as ESTree.StringLiteral, text);
+    return fromString(target, argument as ESTree.StringLiteral, text);
   }
   return null;
 }

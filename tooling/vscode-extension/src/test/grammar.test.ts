@@ -245,6 +245,39 @@ describe("tagged templates in TypeScript", () => {
       { kind: "skill", text: "/now" },
     ]);
   });
+
+  it("highlights prompt.skill bodies while leaving YAML frontmatter unparsed", async () => {
+    const source = [
+      "const s = prompt.skill`",
+      "---",
+      "name: review",
+      "description: Ignore @team/security, \\`code\\`, and $HOME in frontmatter",
+      "---",
+      "Run $tdd on @AGENTS.md with $ARGUMENTS, \\${CLAUDE_SKILL_DIR}, and !\\`git diff\\`.",
+      "---",
+      "After horizontal rule run $after-hr.",
+      "`;",
+      'const c = prompt.skill("Use $lint with $1");',
+      "const ct = prompt.skill(`---",
+      "name: inline",
+      "description: Ignore $meta",
+      "---",
+      "Run $called`);",
+      "const q = host.prompt.skill`Check @src/index.ts`;",
+    ].join("\n");
+    expect(await highlight("typescript", source)).toEqual([
+      { kind: "skill", text: "$tdd" },
+      { kind: "file", text: "@AGENTS.md" },
+      { kind: "argument", text: "$ARGUMENTS" },
+      { kind: "variable", text: "\\${CLAUDE_SKILL_DIR}" },
+      { kind: "shell", text: "!\\`git diff\\`" },
+      { kind: "skill", text: "$after-hr" },
+      { kind: "skill", text: "$lint" },
+      { kind: "argument", text: "$1" },
+      { kind: "skill", text: "$called" },
+      { kind: "file", text: "@src/index.ts" },
+    ]);
+  });
 });
 
 describe("known differences from the parser", () => {

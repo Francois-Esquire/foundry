@@ -2,6 +2,7 @@ import type { Diagnostic } from "./diagnose";
 import { diagnose } from "./diagnose";
 import type { Dialect } from "./dialect";
 import { foundry } from "./dialect";
+import { frontmatterInChunks, frontmatterLength } from "./frontmatter";
 import type { Interpolated, Interpolation, PromptSegment } from "./interpolate";
 import { renderSegments } from "./interpolate";
 import type { Surface } from "./notation";
@@ -31,6 +32,7 @@ export interface RenderOptions {
 
 interface RenderedPromptFields {
   readonly authoring?: readonly Diagnostic[];
+  readonly bodyOffset?: number;
   readonly dialect: Dialect;
   readonly fallbacks?: readonly Interpolated[];
   readonly hostSources?: PromptSource;
@@ -49,6 +51,7 @@ export class RenderedPrompt {
   readonly text: string;
   readonly tokens: readonly Token[];
   private readonly authoring: readonly Diagnostic[];
+  private readonly bodyOffset: number;
   private readonly fallbacks: readonly Interpolated[];
   private readonly hostSources: PromptSource | undefined;
   private readonly siblings: readonly Dialect[];
@@ -57,6 +60,7 @@ export class RenderedPrompt {
 
   constructor(fields: RenderedPromptFields) {
     const symbols = fields.symbols ?? [];
+    this.bodyOffset = fields.bodyOffset ?? 0;
     this.dialect = fields.dialect;
     this.fallbacks = fields.fallbacks ?? [];
     this.hostSources = fields.hostSources;
@@ -95,22 +99,28 @@ export class RenderedPrompt {
   }
 
   private siblingReadings(): ReadonlyMap<Dialect, readonly Token[]> {
+    const scanText =
+      this.bodyOffset > 0 ? this.text.slice(this.bodyOffset) : this.text;
+    const shiftTokens = (tokens: readonly Token[]): readonly Token[] =>
+      this.bodyOffset > 0 ? offsetTokens(tokens, this.bodyOffset) : tokens;
     if (this.hostSources !== undefined) {
       const { hostSources } = this;
       return new Map(
         this.siblings.map((sibling) => [
           sibling,
-          new Parser(
-            sibling,
-            layered([sibling.builtins, hostSources])
-          ).tokenize(this.text),
+          shiftTokens(
+            new Parser(
+              sibling,
+              layered([sibling.builtins, hostSources])
+            ).tokenize(scanText)
+          ),
         ])
       );
     }
     this.readings ??= new Map(
       this.siblings.map((sibling) => [
         sibling,
-        new Parser(sibling).tokenize(this.text),
+        shiftTokens(new Parser(sibling).tokenize(scanText)),
       ])
     );
     return this.readings;
@@ -206,14 +216,23 @@ function normalizeSegments(
   return Object.freeze(normalized);
 }
 
+export interface PromptOptions {
+  readonly frontmatter?: string;
+  readonly surface?: Surface;
+}
+
 export class Prompt {
   readonly [PROMPT_BRAND] = true;
+  readonly frontmatter: string | undefined;
   readonly references: readonly PromptReference[];
   readonly segments: readonly PromptSegment[];
+  readonly surface: Surface;
   private cachedFingerprint: string | undefined;
   private cachedText: string | undefined;
 
-  constructor(segments: readonly PromptSegment[]) {
+  constructor(segments: readonly PromptSegment[], options: PromptOptions = {}) {
+    this.frontmatter = options.frontmatter;
+    this.surface = options.surface ?? "message";
     this.segments = normalizeSegments(segments);
     this.references = Object.freeze(
       this.segments.flatMap((segment) =>
@@ -223,7 +242,16 @@ export class Prompt {
   }
 
   get fingerprint(): string {
-    this.cachedFingerprint ??= JSON.stringify(this.segments);
+    this.cachedFingerprint ??=
+      this.surface === "message" && this.frontmatter === undefined
+        ? JSON.stringify(this.segments)
+        : JSON.stringify({
+            ...(this.frontmatter === undefined
+              ? {}
+              : { frontmatter: this.frontmatter }),
+            segments: this.segments,
+            surface: this.surface,
+          });
     return this.cachedFingerprint;
   }
 
@@ -240,7 +268,7 @@ export class Prompt {
     dialect: Dialect = foundry,
     options: RenderOptions = {}
   ): RenderedPrompt {
-    const surface = options.surface ?? "message";
+    const surface = options.surface ?? this.surface;
     let hostSources: PromptSource | undefined;
     if (options.sources !== undefined) {
       hostSources = isSource(options.sources)
@@ -252,24 +280,48 @@ export class Prompt {
         ? [dialect.builtins]
         : [dialect.builtins, hostSources]
     );
-    const { diagnostics, fallbacks, symbols, text } = renderSegments(
-      dialect,
-      this.segments
-    );
+    const {
+      diagnostics,
+      fallbacks,
+      symbols,
+      text: bodyText,
+    } = renderSegments(dialect, this.segments);
+    const prefix = this.frontmatter ?? "";
+    const bodyOffset = prefix.length;
+    const text = bodyOffset > 0 ? `${prefix}${bodyText}` : bodyText;
+    const bodyTokens = new Parser(dialect, sources).tokenize(bodyText);
+    const tokens =
+      bodyOffset > 0
+        ? [
+            {
+              kind: "text" as const,
+              span: { end: bodyOffset, start: 0 },
+              text: prefix,
+            },
+            ...offsetTokens(bodyTokens, bodyOffset),
+          ]
+        : bodyTokens;
+    const shiftedDiagnostics =
+      bodyOffset > 0 ? offsetDiagnostics(diagnostics, bodyOffset) : diagnostics;
+    const shiftedFallbacks =
+      bodyOffset > 0 ? offsetInterpolated(fallbacks, bodyOffset) : fallbacks;
+    const shiftedSymbols =
+      bodyOffset > 0 ? offsetInterpolated(symbols, bodyOffset) : symbols;
     const siblings = (options.siblings ?? []).filter(
       (item) => item !== dialect
     );
     const rendered = new RenderedPrompt({
-      authoring: diagnostics,
+      authoring: shiftedDiagnostics,
+      ...(bodyOffset > 0 ? { bodyOffset } : {}),
       dialect,
-      fallbacks,
+      fallbacks: shiftedFallbacks,
       ...(hostSources === undefined ? {} : { hostSources }),
       siblings,
       sources,
       surface,
-      symbols,
+      symbols: shiftedSymbols,
       text,
-      tokens: new Parser(dialect, sources).tokenize(text),
+      tokens,
     });
     if (options.strict) {
       const found = rendered.diagnostics;
@@ -360,62 +412,162 @@ function appendInterpolation(
   return NON_BLANK.test(text);
 }
 
-function buildPrompt(
+function offsetTokens(tokens: readonly Token[], offset: number): Token[] {
+  return tokens.map((token) => ({
+    ...token,
+    span: { end: token.span.end + offset, start: token.span.start + offset },
+  }));
+}
+
+function offsetDiagnostics(
+  diagnostics: readonly Diagnostic[],
+  offset: number
+): Diagnostic[] {
+  return diagnostics.map((item) => ({
+    ...item,
+    span: { end: item.span.end + offset, start: item.span.start + offset },
+  }));
+}
+
+function offsetInterpolated(
+  items: readonly Interpolated[],
+  offset: number
+): Interpolated[] {
+  return items.map((item) => ({
+    ...item,
+    span: { end: item.span.end + offset, start: item.span.start + offset },
+  }));
+}
+
+interface BuildOptions {
+  readonly allowFrontmatter?: boolean;
+  readonly parseText: boolean;
+  readonly surface?: Surface;
+}
+
+function parseBodySegments(
+  body: string,
   parseText: boolean,
-  first: TemplateStringsArray | string,
-  values: readonly Interpolation[]
-): Prompt {
-  if (typeof first === "string") {
-    if (first.length === 0) {
-      return new Prompt([]);
-    }
-    return new Prompt(
-      parseText
-        ? parseFoundryChunk(first, true)
-        : [{ kind: "text", text: first }]
-    );
+  atStart: boolean
+): PromptSegment[] {
+  if (body.length === 0) {
+    return [];
   }
-  const segments: PromptSegment[] = [];
-  let seenNonBlank = false;
-  for (const [index, chunk] of first.entries()) {
+  return parseText
+    ? parseFoundryChunk(body, atStart)
+    : [{ kind: "text", text: body }];
+}
+
+function splitFrontmatter(
+  text: string,
+  allow: boolean
+): { readonly body: string; readonly frontmatter: string | undefined } {
+  const fmLen = allow ? frontmatterLength(text) : 0;
+  return fmLen > 0
+    ? { body: text.slice(fmLen), frontmatter: text.slice(0, fmLen) }
+    : { body: text, frontmatter: undefined };
+}
+
+function formatFrontmatterValue(value: Interpolation | undefined): string {
+  if (value === undefined || value === null) {
+    return "";
+  }
+  if (isPrompt(value)) {
+    return value.text;
+  }
+  const resolved = referenceOf(value);
+  if (resolved !== null) {
+    return foundry.fallbackFor(resolved, { atStart: false });
+  }
+  return String(value);
+}
+
+function assertValidChunks(first: TemplateStringsArray): readonly string[] {
+  for (const chunk of first) {
     if (typeof chunk !== "string") {
       throw new Error(
         "Prompt template contains an invalid escape sequence; write `\\${` for a literal `${`."
       );
     }
-    if (chunk.length > 0) {
-      segments.push(
-        ...(parseText
-          ? parseFoundryChunk(chunk, !seenNonBlank)
-          : [{ kind: "text" as const, text: chunk }])
-      );
-      seenNonBlank = seenNonBlank || NON_BLANK.test(chunk);
+  }
+  return first;
+}
+
+function buildPrompt(
+  options: BuildOptions,
+  first: TemplateStringsArray | string,
+  values: readonly Interpolation[]
+): Prompt {
+  const { allowFrontmatter = false, parseText, surface = "message" } = options;
+  if (typeof first === "string") {
+    const { body, frontmatter } = splitFrontmatter(first, allowFrontmatter);
+    return new Prompt(parseBodySegments(body, parseText, true), {
+      ...(frontmatter === undefined ? {} : { frontmatter }),
+      surface,
+    });
+  }
+  const chunks = assertValidChunks(first);
+  const fm = allowFrontmatter
+    ? frontmatterInChunks(chunks, (i) => formatFrontmatterValue(values[i]))
+    : null;
+  const startIndex = fm?.bodyChunkIndex ?? 0;
+  const startOffset = fm?.bodyOffsetInChunk ?? 0;
+  const segments: PromptSegment[] = [];
+  let seenNonBlank = false;
+  for (let index = startIndex; index < chunks.length; index += 1) {
+    const rawChunk = chunks[index] ?? "";
+    const body = index === startIndex ? rawChunk.slice(startOffset) : rawChunk;
+    if (body.length > 0) {
+      segments.push(...parseBodySegments(body, parseText, !seenNonBlank));
+      seenNonBlank = seenNonBlank || NON_BLANK.test(body);
     }
     if (appendInterpolation(segments, values[index])) {
       seenNonBlank = true;
     }
   }
-  return new Prompt(segments);
+  return new Prompt(segments, {
+    ...(fm === null ? {} : { frontmatter: fm.frontmatter }),
+    surface,
+  });
 }
 
 export function rawPrompt(
   first: TemplateStringsArray | string,
   ...values: Interpolation[]
 ): Prompt {
-  return buildPrompt(false, first, values);
+  return buildPrompt({ parseText: false }, first, values);
 }
 
-export function prompt(
-  strings: TemplateStringsArray,
-  ...values: Interpolation[]
-): Prompt;
-export function prompt(text: string): Prompt;
-export function prompt(
+export interface PromptBuilder {
+  (strings: TemplateStringsArray, ...values: Interpolation[]): Prompt;
+  (text: string): Prompt;
+}
+
+export interface PromptTag extends PromptBuilder {
+  readonly skill: PromptBuilder;
+}
+
+function basePrompt(
   first: TemplateStringsArray | string,
   ...values: Interpolation[]
 ): Prompt {
-  return buildPrompt(true, first, values);
+  return buildPrompt({ parseText: true }, first, values);
 }
+
+function skillPrompt(
+  first: TemplateStringsArray | string,
+  ...values: Interpolation[]
+): Prompt {
+  return buildPrompt(
+    { allowFrontmatter: true, parseText: true, surface: "template" },
+    first,
+    values
+  );
+}
+
+export const prompt: PromptTag = Object.assign(basePrompt as PromptBuilder, {
+  skill: skillPrompt as PromptBuilder,
+});
 
 function locate(
   tokens: readonly Token[],
