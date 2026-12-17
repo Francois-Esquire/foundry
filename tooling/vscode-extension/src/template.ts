@@ -2,6 +2,7 @@ import {
   check,
   type Diagnostic,
   type Dialect,
+  frontmatterLength,
   layered,
   namesSource,
   Parser,
@@ -13,7 +14,6 @@ import {
   templateDialectForPath,
 } from "@foundry/prompts/providers";
 
-const FRONTMATTER = /^---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*(?:\r?\n|$)/;
 const FENCE_OPEN = /^[ \t]*(`{3,}|~{3,})/;
 const NON_BLANK = /\S/;
 
@@ -153,18 +153,12 @@ export function checkTemplate(
   text: string,
   sources: PromptNames | undefined
 ): Diagnostic[] {
-  const bodyStart = FRONTMATTER.exec(text)?.[0].length ?? 0;
-  return check(dialect, [text.slice(bodyStart)], {
+  return check(dialect, [text], {
+    frontmatter: true,
     siblings: STOCK_DIALECT_LIST,
     sources,
     surface: "template",
-  }).map((found) => ({
-    ...found,
-    span: {
-      end: found.span.end + bodyStart,
-      start: found.span.start + bodyStart,
-    },
-  }));
+  });
 }
 
 export function tokenizeTemplate(
@@ -172,7 +166,7 @@ export function tokenizeTemplate(
   text: string,
   sources: PromptNames | undefined
 ): Token[] {
-  const bodyStart = FRONTMATTER.exec(text)?.[0].length ?? 0;
+  const bodyStart = frontmatterLength(text);
   const masked = maskMarkdownCode(text.slice(bodyStart));
   const combined =
     sources === undefined

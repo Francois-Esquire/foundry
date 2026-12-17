@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import type { HarnessTurnDriver } from "@foundry/agents/harness";
 import { defineSkill } from "@foundry/agents/skills";
 import { MemorySessionStore } from "@foundry/agents/store/memory";
 import { Artifacts } from "@foundry/artifacts";
@@ -351,5 +352,179 @@ describe("workspace-scoped prompt resolution", () => {
     const session = await portable.agents.session(worker);
     const reply = await session.generate("Go.");
     expect(reply.text).toContain("Use /anything on @virtual/file.ts.");
+  });
+
+  it("compiles prompt.skill definitions in each session's target harness dialect", async () => {
+    const root = createDir("marbles-prompt-skill-dialect-", {
+      "AGENTS.md": "# Workspace",
+    });
+    const captured = new Map<string, Record<string, string>>();
+    const makeDriver = (id: string): HarnessTurnDriver => ({
+      capabilities: {
+        deferredApprovals: false,
+        interruption: false,
+        nativeAutoReview: false,
+        nativeCodingTools: true,
+        nativeQuestions: false,
+        resume: false,
+        steering: false,
+        supportedRuntimeModes: ["auto"],
+      },
+      id,
+      async run(run) {
+        const loadSkill = run.tools?.load_skill?.execute;
+        const loaded: Record<string, string> = {};
+        if (loadSkill) {
+          for (const name of ["review", "inline-skill"]) {
+            const out = await loadSkill(
+              { name },
+              { context: {}, messages: [], toolCallId: `load-${name}` }
+            );
+            loaded[name] = String(out);
+          }
+        }
+        captured.set(id, loaded);
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield { id: "t1", type: "text-start" as const };
+            yield { id: "t1", text: `ok:${id}`, type: "text-delta" as const };
+            yield { id: "t1", type: "text-end" as const };
+            yield {
+              finishReason: "stop" as const,
+              rawFinishReason: undefined,
+              totalUsage: {
+                inputTokenDetails: {
+                  cacheReadTokens: 0,
+                  cacheWriteTokens: 0,
+                  noCacheTokens: 1,
+                },
+                inputTokens: 1,
+                outputTokenDetails: {
+                  reasoningTokens: 0,
+                  textTokens: 1,
+                },
+                outputTokens: 1,
+                totalTokens: 2,
+              },
+              type: "finish" as const,
+            };
+          },
+        };
+      },
+    });
+
+    const echo = mockModels([CLAUDE_CODE, CODEX, PI], () => "ok");
+    const dialectById = new Map<string, Dialect>([
+      ["claude-code", claudeCodeDialect],
+      ["codex", codexDialect],
+      ["pi", piDialect],
+    ]);
+    const plugins: ProviderPlugin<Record<string, never>>[] = echo.providers.map(
+      (provider) => ({
+        catalog: () => provider.models,
+        create: () => ({
+          dialect: dialectById.get(provider.id) ?? claudeCodeDialect,
+          execution: {
+            env: {},
+            harness: provider.id,
+            localDriver: () => makeDriver(provider.id),
+          },
+          provider: provider as Provider,
+        }),
+        id: provider.id,
+        label: provider.id,
+        settings: z.object({}),
+      })
+    );
+    const models = new Models();
+    const providers = new ProviderConfiguration({
+      environment: {},
+      models,
+      plugins,
+      store: new MemoryProviderStore(),
+    });
+    await providers.initialize(
+      plugins.map((plugin) => ({
+        enabled: true,
+        id: plugin.id,
+        plugin: plugin.id,
+      }))
+    );
+
+    const engine = testEngine({
+      models,
+      print: () => undefined,
+      providers,
+      root,
+    });
+    engines.push(engine);
+    setHost(engine);
+
+    const helperSkill = skills.define(
+      prompt.skill`
+---
+name: helper
+description: Helper skill
+---
+Help with @AGENTS.md.
+`
+    );
+    const reviewSkill = skills.define({
+      manifest: prompt.skill`
+---
+name: review
+description: Review changes
+---
+${helperSkill} $ARGUMENTS
+Read @AGENTS.md and run !\`git diff\`.
+`,
+    });
+    const directEntrySkill = prompt.skill`
+---
+name: inline-skill
+description: Passed directly to skills array
+---
+Run ${helperSkill} with $ARGUMENTS.
+`;
+
+    for (const executor of [CLAUDE_CODE, CODEX, PI]) {
+      const worker = agent({
+        model: `${executor.provider}/${executor.model}`,
+        prompt: prompt`Use ${reviewSkill}.`,
+        skills: [helperSkill, reviewSkill, directEntrySkill],
+      });
+      await worker.generate("Go.");
+    }
+
+    expect(captured.get("claude-code")?.review).toContain(
+      "/helper $ARGUMENTS\nRead @AGENTS.md and run !`git diff`."
+    );
+    expect(captured.get("claude-code")?.["inline-skill"]).toContain(
+      "Run /helper with $ARGUMENTS."
+    );
+    expect(captured.get("codex")?.review).toContain(
+      "$helper $ARGUMENTS\nRead @AGENTS.md and run `git diff`."
+    );
+    expect(captured.get("pi")?.review).toContain(
+      "/skill:helper $@\nRead @AGENTS.md and run `git diff`."
+    );
+
+    const brokenSkill = skills.define(
+      prompt.skill`
+---
+name: broken
+description: Skill with unknown reference
+---
+Use $does-not-exist here.
+`
+    );
+    const brokenWorker = agent({
+      model: `${CLAUDE_CODE.provider}/${CLAUDE_CODE.model}`,
+      prompt: "Go.",
+      skills: [brokenSkill],
+    });
+    await expect(brokenWorker.generate("Go.")).rejects.toThrow(
+      'Skill "broken":'
+    );
   });
 });

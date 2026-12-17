@@ -21,6 +21,7 @@ export type {
   WriteContext,
 } from "./dialect";
 export { Dialect, direct, foundry, proseFallback } from "./dialect";
+export { frontmatterLength } from "./frontmatter";
 export { HIGHLIGHT_SCOPES } from "./highlight";
 export type { Interpolation, PromptSegment } from "./interpolate";
 export type {
@@ -42,7 +43,12 @@ export { notation } from "./notation";
 export { cookedToRaw } from "./offsets";
 export type { PlainToken, ReferenceToken, Token, TokenKind } from "./parser";
 export { Parser } from "./parser";
-export type { RenderOptions } from "./prompt";
+export type {
+  PromptBuilder,
+  PromptOptions,
+  PromptTag,
+  RenderOptions,
+} from "./prompt";
 export {
   isPrompt,
   Prompt,

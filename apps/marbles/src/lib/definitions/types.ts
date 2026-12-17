@@ -92,7 +92,7 @@ export interface SkillOp {
   readonly skill?: Skill;
 }
 
-export type SkillEntry = string | Skill | SkillSource;
+export type SkillEntry = string | Skill | SkillSource | Prompt;
 
 export type SkillsInput = SkillSet | readonly SkillEntry[];
 

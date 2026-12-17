@@ -566,7 +566,7 @@ Object.defineProperties(createArtifact, {
 export const artifact: ArtifactResource = createArtifact as ArtifactResource;
 
 export const skills = {
-  define(source: SkillSource) {
+  define(source: SkillSource | Prompt) {
     return defineSkill(source);
   },
   load(): SkillSet {
