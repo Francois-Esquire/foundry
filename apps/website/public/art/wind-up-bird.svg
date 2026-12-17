@@ -1,0 +1,202 @@
+<svg
+  fill="none"
+  height="640"
+  stroke="#241f1a"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+  stroke-width="2.25"
+  viewBox="0 0 640 426.667"
+  width="960"
+  xmlns="http://www.w3.org/2000/svg"
+>
+  <title>A clockwork tin bird taking a step toward a few grains of wheat</title>
+  <defs>
+    <pattern
+      height="15"
+      id="cut"
+      patternTransform="rotate(26)"
+      patternUnits="userSpaceOnUse"
+      width="5.4"
+    >
+      <path d="M1 0v15m2-12v4" stroke-width=".86" />
+    </pattern>
+    <pattern
+      height="13"
+      id="dark"
+      patternTransform="rotate(-28)"
+      patternUnits="userSpaceOnUse"
+      width="4.6"
+    >
+      <path d="M1 0v13m2-11v5" stroke-width="1.1" />
+    </pattern>
+    <g id="rivet" stroke-width="1.35">
+      <circle fill="#f4f1ea" r="3.1" />
+      <path d="M-1 1.5 1-.5" />
+    </g>
+    <g id="foot">
+      <path
+        d="M-17-7Q-35-8-80-4l-11 5q-3 4 2 6h73l34-2 1-8L3-9Z"
+        fill="#f4f1ea"
+      />
+      <path
+        d="M-92 3q40 1 80-2l31-4v7l-29 4h-78Z"
+        fill="url(#dark)"
+        stroke-width="1.45"
+      />
+      <path d="M-86 0l52-3m-33 4 31-2m22 0 24-3" stroke-width="1" />
+    </g>
+    <g id="grain" stroke-width="1.6">
+      <path d="M-7 1q3-8 14-2Q3 5-7 1Z" fill="#f4f1ea" />
+      <path d="M-5 1 2-1" stroke-width=".98" />
+    </g>
+  </defs>
+  <path d="M189 360l62-6 53 1 27 4-40 5-70 1Z" fill="url(#cut)" stroke="none" />
+  <path
+    d="M43 360l31-1m-2-11 23-1m-4 12 19 2m6-10 22-1m-20 21 18-1m19-17 26-1m6 4 53-1m-53 9 101 1m-79 3 21 1m20 0 70-2m-32-5 57-2m-30-4h50m-62-5 18-1"
+    stroke-width="1.17"
+  />
+  <use href="#grain" transform="rotate(17 61 356)" x="61" y="356" />
+  <use href="#grain" transform="rotate(-37 89 340)" x="89" y="340" />
+  <use href="#grain" x="102" y="354" />
+  <use href="#grain" transform="rotate(32 127 366)" x="127" y="366" />
+  <use href="#grain" transform="rotate(-23 134 347)" x="134" y="347" />
+  <g transform="translate(169 315) rotate(14)">
+    <use href="#foot" transform="scale(.78 1)" />
+    <path d="M-17-4 0-16l19-2 52-64 11 6-53 67-14 7-29 2Z" fill="#f4f1ea" />
+    <path
+      d="M-10-6 1-12l18-2 55-66 5 4-52 65L13-5Z"
+      fill="url(#dark)"
+      stroke-width="1.2"
+    />
+    <use href="#rivet" x="5" y="-9" />
+  </g>
+  <g transform="translate(294 355)">
+    <use href="#foot" />
+    <path d="M-22-4v-9l8-6-24-64 17-3 23 64 9 3v12Z" fill="#f4f1ea" />
+    <path
+      d="M-30-84l10-1 22 63 9 3v12L1-6l-3-11-6-3Z"
+      fill="url(#dark)"
+      stroke-width="1.3"
+    />
+    <path
+      d="M-30-72l17 46m-6 13 14-4 2 10m-20-50 10 28M3-20l-5 3"
+      stroke-width="1.2"
+    />
+    <use href="#rivet" x="-12" y="-11" />
+  </g>
+  <path
+    d="M358 187Q435 170 552 99l-9 24 34-10-17 28 29-5q-84 59-199 85Z"
+    fill="#f4f1ea"
+  />
+  <path
+    d="M397 190q64-19 139-63l-24 20-107 56Z"
+    fill="url(#cut)"
+    stroke="none"
+  />
+  <path
+    d="M543 123q-79 49-166 71m183-53q-104 53-163 68m54-36 53-29m-39 37 33-17m19-5 34-16m-4 15 18-10"
+    stroke-width="1.4"
+  />
+  <path
+    d="M400 205q123-27 189-69-68 48-118 59l-61 20Z"
+    fill="url(#dark)"
+    stroke-width="1.1"
+  />
+  <g transform="translate(320 158) rotate(18)">
+    <path d="M-7 0V-61H7V0Z" fill="#f4f1ea" />
+    <path
+      d="M1-59h6v57H1ZM-6-21H6v8H-6Z"
+      fill="url(#dark)"
+      stroke-width="1.1"
+    />
+    <path
+      d="M-11-61c-7-11-40 3-48-17C-69-106-31-121 0-99c30-22 68-5 59 20-7 21-41 8-48 18l-3 4H-8Z"
+      fill="#f4f1ea"
+    />
+    <path
+      d="M-11-60C-26-74-48-54-59-78q4 7 25 7 17-2 24-7l7-17 2 31q15-12 33-9c14 1 19-2 27-7Q55-66 35-66L19-65 8-57H-8Z"
+      fill="url(#cut)"
+      stroke="none"
+    />
+    <path
+      d="M-17-87c-4 14-34 14-31-2 3-14 35-11 31 2ZM17-87c4 14 34 14 31-2-3-14-35-11-31 2Z"
+      fill="#f4f1ea"
+    />
+    <path
+      d="M-48-86q10-15 30 0m36-1q22-13 30 1M-55-92q10-19 44-9m20 1q23-12 40-1M-4-52v23m-5-29H9"
+      stroke-width="1.2"
+    />
+    <path
+      d="M-47-86q7-19 27-4l3 5q-16-11-30-1M17-87q8-18 29-5l2 6q-10-9-31-1"
+      fill="url(#dark)"
+      stroke="none"
+    />
+  </g>
+  <path d="M293 155l6-14q17-5 45 12l-4 13Z" fill="url(#cut)" />
+  <path
+    d="M118 159C125 92 198 76 235 121c31 36 94 26 160 53l42 18q-49 65-116 90c-68 27-131 9-170-38-16-20-19-49-33-61Z"
+    fill="#f4f1ea"
+  />
+  <path
+    d="M151 244c39 47 102 65 170 38q67-25 116-90C387 248 320 280 263 283q-59 3-112-39Z"
+    fill="url(#cut)"
+    stroke="none"
+  />
+  <path
+    d="M185 267q14 11 33 16m71-8 17-5m11-4q29-13 48-30m-19 12 10-9"
+    stroke-width="1.14"
+  />
+  <path
+    d="M120 167q50-6 73-31 17-17 14-33M125 177q30 7 63-8m26-28q15-5 28-13M134 144q22-38 59-38m-39 11 8-5m19-10q14-3 30 6m-83 74 17 5m-11 2 9 3m-4 3 9 4m-1 13q4 10 15 19m-4-13 8 7m-8 12 17 15m10 7 9 5m8 9q34 19 78 13m6-1 22-5"
+    stroke-width="1.1"
+  />
+  <path d="M124 154 64 179l66-3Z" fill="#f4f1ea" />
+  <path d="m64 179 71 6-6-16Z" fill="url(#dark)" />
+  <path d="M75 175l48-16m3 1 2 7m-14-1 4-2" stroke-width="1.1" />
+  <path
+    d="M118 147q23 14 25 38M202 111q15 13 17 31l-26 30q-22 25-12 59m2 7q4 16 13 24"
+    stroke-width="1.55"
+  />
+  <path
+    d="M203 106q20 7 36 24l-18 10q-4-21-18-34Z"
+    fill="url(#cut)"
+    stroke="none"
+  />
+  <circle cx="166" cy="139" fill="#f4f1ea" r="10.7" stroke-width="1.7" />
+  <circle cx="166" cy="139" fill="#241f1a" r="6.8" />
+  <circle cx="163.5" cy="136.5" fill="#f4f1ea" r="2.3" stroke="none" />
+  <use href="#rivet" x="198" y="157" />
+  <path d="M230 237l21 38 18 5q17-2 18-21l-21-34Z" fill="#f4f1ea" />
+  <path
+    d="M267 279q15-11 5-25l-14-28 12-1 17 34q-2 21-20 20Z"
+    fill="url(#dark)"
+    stroke-width="1.1"
+  />
+  <circle cx="261" cy="264" fill="#f4f1ea" r="9" />
+  <path d="m257 269 9-10m-8 11 9-10" stroke-width="1.25" />
+  <path
+    d="M204 200q8 45 75 41 91-4 167-22l-14-17-123-36Z"
+    fill="url(#dark)"
+    stroke-width="1"
+  />
+  <path
+    d="M203 200c-3-29 27-53 61-49 57 7 90 30 146 34l48 4-14 10 9 7-14 6 7 6c-45 5-98 10-145 15-59 5-94-4-98-33Z"
+    fill="#f4f1ea"
+  />
+  <path
+    d="M223 222q26 12 78 5l118-13 21 4-138 15q-48 5-79-11Z"
+    fill="url(#cut)"
+    stroke="none"
+  />
+  <path
+    d="M276 159c10 20 35 29 61 32l107 8M276 177q19 16 48 23l115 12M262 190q16 18 53 23l67 5M249 199q15 20 48 24M219 190q18-25 40-24m-42 32 15-11m-7 18 10-6"
+    stroke-width="1.6"
+  />
+  <path
+    d="M311 177l26 7 55 5m-61 6 68 5m-107-11 19 9m2 7 47 6m13 1 35 4m-122-7 17 7m-40-54 10 10m-5 6 13 12m-49 26 20 8m14 3 34 1m-80-44q14-19 31-20m17-13 32 5m-15 0 43 11m22 5 26 9"
+    stroke-width="1"
+  />
+  <use href="#rivet" x="249" y="183" />
+  <use href="#rivet" x="410" y="203" />
+  <path d="M402 57q-7-11-23-15m34 13q-5-10-18-15" stroke-width="1.5" />
+</svg>

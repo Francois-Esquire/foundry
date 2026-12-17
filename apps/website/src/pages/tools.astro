@@ -1,50 +1,169 @@
 ---
 import Arrow from "../components/arrow.astro";
 import ExplodedStack from "../components/exploded-stack.astro";
+import Harnesses from "../components/harnesses.astro";
+import ModuleCabinet from "../components/module-cabinet.astro";
 import SiteLayout from "../layouts/site-layout.astro";
-import { libraries, site } from "../site";
+import { marblesLibraries } from "../libraries";
+import { site } from "../site";
+
+const packages = `${site.repository}/tree/main/packages`;
 ---
-<SiteLayout title="Tools and libraries — Foundry" description="Explore Foundry’s tools and the TypeScript libraries behind Marbles.">
+<SiteLayout title="Tools and libraries — Foundry" description="Take Marbles apart. Explore the TypeScript libraries and coding harnesses that run workflows, connect agents, and keep track of the work.">
   <article class="wrap product-page">
     <header class="product-heading">
       <div>
         <h1>Tools <em>&amp; libraries</em></h1>
-        <p class="product-page-intro">Take Marbles apart, follow a prompt through three different harnesses, or trace a file through the codebase.</p>
+        <p class="product-page-intro">What runs a workflow? Where does it wait for your approval? Take Marbles apart and follow the work from one library to the next.</p>
         <div class="actions">
-          <a href="/marbles/" class="text-link">Marbles <Arrow /></a>
-          <a href="/prompts/" class="text-link">Prompts <Arrow /></a>
+          <a href="#libraries" class="text-link down">Inside Marbles <Arrow /></a>
+          <a href="#package-modules" class="text-link down">Modules in Works <Arrow /></a>
+          <a href="#harnesses" class="text-link down">Supported harnesses <Arrow /></a>
+          <a href={packages} class="text-link">Browse the source <Arrow /></a>
         </div>
       </div>
-      <img src="/art/blocks.webp" alt="" width="1650" height="1100" />
+      <img src="/art/blocks.svg" alt="" width="960" height="640" />
     </header>
-    <section id="libraries">
-      <div>
-        <h2>Inside Marbles.</h2>
-        <ExplodedStack shortLabels />
+
+    <section id="libraries" aria-labelledby="inside-heading">
+      <div class="intro">
+        <h2 id="inside-heading">Inside <em>Marbles.</em></h2>
+        <p>These libraries make up the <a href="/marbles/">Marbles</a> engine. They’re private to the Foundry workspace for now.</p>
+        <p>Pick a layer to pull it out. Follow a dependency to see what’s underneath.</p>
       </div>
-      <div>
-        <p>Marbles builds on these six TypeScript libraries. They live in <a class="part-link" href={`${site.repository}/tree/main/packages`}><code>packages/</code></a> as private workspace packages.</p>
-        <table class="parts-list" aria-label="Core Foundry libraries">
-          <thead><tr><th scope="col">Package</th><th scope="col">What it does</th></tr></thead>
-          <tbody>
-            {libraries.map((library) => <tr><th scope="row"><a class="part-link" href={`${site.repository}/tree/main/packages/${library.path}`}>@foundry/{library.path}</a></th><td>{library.description}</td></tr>)}
-          </tbody>
-        </table>
+      <ExplodedStack />
+      <div class="notes">
+        {marblesLibraries.map(({ description, guide, name, path, title, uses, usedBy }) => (
+          <article id={`package-${path}`} aria-labelledby={`title-${path}`}>
+            <code>{name}</code>
+            <h3 id={`title-${path}`}>{title}</h3>
+            <p>{description}</p>
+            <div class="dependencies">
+              <span>Uses</span>
+              {uses.length ? uses.map((dependency) => (
+                <a href={`#package-${dependency}`}>{dependency}</a>
+              )) : "No other Foundry packages"}
+            </div>
+            {usedBy.length > 0 && (
+              <div class="dependencies">
+                <span>Used by</span>
+                {usedBy.map((consumer) => <a href={`#package-${consumer}`}>{consumer}</a>)}
+              </div>
+            )}
+            <div class="product-page-links">
+              <a class="text-link" href={`${packages}/${path}`}>View source <Arrow /></a>
+              {guide && <a class="text-link" href={`${site.docs}marbles/${guide}`}>Read the guide <Arrow /></a>}
+            </div>
+          </article>
+        ))}
       </div>
     </section>
-    <section>
-      <h2>Write a prompt once.</h2>
-      <div>
-        <p>The <code>prompt</code> tag in <code>@foundry.sh/marbles</code> lets you refer to a skill or file in a prompt. Marbles formats the reference for the provider you choose.</p>
-        <a class="text-link" href="/prompts/">Write portable prompts <Arrow /></a>
-      </div>
-    </section>
-    <section>
-      <h2>Follow <em>an import.</em></h2>
-      <div>
-        <p>Which parts of Marbles depend on the workflow engine? We built Spyglass to explore questions like this. Pick a file on the map and follow its imports from one library to the next.</p>
-        <a class="text-link" href="/research/#spyglass">Find Spyglass in Research <Arrow /></a>
-      </div>
-    </section>
+
+    <ModuleCabinet />
+
+    <Harnesses />
   </article>
 </SiteLayout>
+
+<script>
+  const stack = document.querySelector<HTMLElement>("#libraries");
+  if (stack) {
+    const layers = stack.querySelector<SVGGElement>(".layers")!;
+    const tabs = [...layers.querySelectorAll("a")].reverse();
+    const panels = [...stack.querySelectorAll<HTMLElement>(".notes article")];
+    layers.setAttribute("role", "tablist");
+    layers.setAttribute("aria-orientation", "vertical");
+
+    function select(index: number) {
+      tabs.forEach((tab, i) => {
+        tab.setAttribute("aria-selected", String(i === index));
+        tab.tabIndex = i === index ? 0 : -1;
+        panels[i].hidden = i !== index;
+      });
+    }
+
+    tabs.forEach((tab, i) => {
+      tab.setAttribute("role", "tab");
+      tab.setAttribute("aria-controls", panels[i].id);
+      panels[i].setAttribute("role", "tabpanel");
+      panels[i].setAttribute("aria-labelledby", tab.id);
+      panels[i].tabIndex = 0;
+      tab.addEventListener("keydown", (event) => {
+        const keys = new Map([
+          ["ArrowUp", (i + tabs.length - 1) % tabs.length],
+          ["ArrowDown", (i + 1) % tabs.length],
+          ["Home", 0],
+          ["End", tabs.length - 1],
+          [" ", i],
+        ]);
+        const next = keys.get(event.key);
+        if (next === undefined) return;
+        event.preventDefault();
+        select(next);
+        tabs[next].focus();
+      });
+    });
+
+    stack.addEventListener("click", (event) => {
+      if (!(event.target instanceof Element) || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      const link = event.target.closest('a[href^="#package-"]');
+      if (!link) return;
+      const hash = link.getAttribute("href");
+      const index = panels.findIndex((panel) => `#${panel.id}` === hash);
+      if (index === -1) return;
+      event.preventDefault();
+      select(index);
+      if (hash && location.hash !== hash) {
+        history.replaceState(null, "", hash);
+      }
+      if (link.closest(".dependencies")) panels[index].focus({preventScroll: true});
+      panels[index].scrollIntoView({block:"nearest"});
+    });
+    const syncHash = () => {
+      const match = panels.findIndex((panel) => `#${panel.id}` === location.hash);
+      if (match !== -1) select(match);
+    };
+    window.addEventListener("hashchange", syncHash);
+    const initial = panels.findIndex((panel) => `#${panel.id}` === location.hash);
+    select(Math.max(0, initial));
+  }
+</script>
+
+<style>
+  #libraries {
+    grid-template-areas: "drawing intro" "drawing notes";
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.07fr);
+    grid-template-rows: auto 1fr;
+    gap: 32px 8%;
+  }
+  .intro { grid-area: intro; }
+  #inside-heading em { display: inline; }
+  .notes { grid-area: notes; }
+  .notes article { scroll-margin-block: 32px; }
+  .notes article:focus-visible { outline: none; }
+  .notes article:focus-visible > code { text-decoration: underline; text-underline-offset: 0.3em; }
+  .notes article + article:not([role]) { margin-top: 28px; }
+  .notes article > code { font-size: clamp(15px, 1.2vw, 18px); }
+  .notes h3 {
+    margin: 14px 0;
+    font: italic clamp(29px, 2.5vw, 40px) / 1.15 var(--book);
+    letter-spacing: -.025em;
+  }
+  .dependencies {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 12px 18px;
+    margin: 24px 0 16px;
+    font: 14px var(--mono);
+  }
+  .dependencies + .dependencies { margin-top: 10px; }
+  .dependencies span { font: italic 22px var(--book); }
+  @media (max-width: 940px) {
+    #libraries {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-areas: "intro" "drawing" "notes";
+      gap: 22px;
+    }
+  }
+</style>

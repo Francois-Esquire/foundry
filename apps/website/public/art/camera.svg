@@ -10,17 +10,14 @@
 >
   <title>A little film camera with a looped wrist strap</title>
   <defs>
-    <pattern height="8" id="leather" patternUnits="userSpaceOnUse" width="9">
-      <path d="m0 4 4-4 5 4-5 4ZM2 3l4 2m-2-3L2 6" stroke-width="1.3" />
-    </pattern>
     <pattern
-      height="12"
+      height="14"
       id="metal"
-      patternTransform="rotate(17)"
+      patternTransform="rotate(22)"
       patternUnits="userSpaceOnUse"
-      width="4"
+      width="5.2"
     >
-      <path d="M1 0v12m2-3v3" stroke-width=".9" />
+      <path d="M1 0v14" stroke-width="1.15" />
     </pattern>
     <g id="wheel" stroke-width="2">
       <path d="M-34 0v20c0 12 68 13 68 0V0" fill="url(#metal)" />
@@ -30,12 +27,8 @@
     </g>
   </defs>
   <path
-    d="m16 330 305-48 273 37-112 6 19 5-176 28-224-6 27-8-105-3 81-7Z"
-    fill="url(#metal)"
-    stroke="none"
-  />
-  <path
-    d="m9 337 103-4m-34 14 135 1m-91 6 53 1m215-6 159-13m-45 0 74-11m-484 13 199 5"
+    d="M39 333l107-2m-79 6 66-2m-45 6 109-2m-45 4 181 1m-126 4 93 1m-47 4h56m-28-11 97-1m-40-4 27-1"
+    stroke-width="1.25"
   />
   <g
     stroke-width="2.3"
@@ -56,14 +49,33 @@
       stroke-width="2"
     />
     <rect fill="#f4f1ea" height="199" rx="23" width="401" x="73" y="114" />
-    <path d="M89 115q12-18 49-21h291q22 2 38 27Z" fill="url(#metal)" />
+    <path d="M89 115q12-18 49-21h291q22 2 38 22Z" fill="#f4f1ea" />
+    <path d="M93 113l15-10 344 1 12 10Z" fill="url(#metal)" stroke="none" />
     <use href="#wheel" x="150" y="84" />
     <use href="#wheel" x="404" y="83" />
     <use href="#wheel" transform="translate(345 100) scale(.5)" />
-    <path d="M74 169h400v118H74Z" fill="url(#leather)" />
+    <path d="M74 169h400v118H74Z" fill="#f4f1ea" />
     <path
-      d="M90 117v190m7-191v194m339-197v198m14-198v196m-374-20h396M80 296h384M82 301h383M77 165h394M90 122h348m-364 11h21m-21 7h20m-20 9h21m-18 7h18M443 127h24m-23 5 28 1m-29 8h31m-31 7h29m-31 6h31"
-      stroke-width="1"
+      d="M74 170h399v8q-225 2-364 2v107H74Z"
+      fill="url(#metal)"
+      stroke="none"
+    />
+    <path
+      d="M91 117v190m5-190v50m1 122v20M451 118v191m-376-18h396M83 303h50m7 0h22m210-2h49M77 164h394M94 121h90m-99 6H78m-3 7h10m-11 8h10m-10 9h9m-9 6h13M458 132h14m-13 7 14 1m-14 7h14m-15 8h15"
+      stroke-width="1.2"
+    />
+    <path
+      d="M81 183v51m4-41v26m10 33v25m18-2h40m254 5 34-1m-22-4h13m29-88v62m5-27v27"
+      stroke-width="1.2"
+    />
+    <path
+      d="M143 184h1m9 5h.5m-15 6h.1m19 2h.7m-13 9h.5m4 48h.1m-7 5h.7m9 2h.3M403 185h.4m7-3h.3m6 6h.2m-11 6h1m35 72h.2m-4-6h1m-5 6h.2m8-13h.2"
+      stroke-width="2"
+    />
+    <path
+      d="M176 287q-23-32-13-75 5-22 24-42l48 2-42 115Z"
+      fill="url(#metal)"
+      stroke="none"
     />
     <rect fill="url(#metal)" height="26" rx="5" width="65" x="117" y="128" />
     <rect fill="#201e1a" height="17" rx="3" width="45" x="130" y="132" />
@@ -76,16 +88,28 @@
     <rect fill="url(#metal)" height="25" rx="2" width="42" x="355" y="128" />
     <circle cx="419" cy="140" r="9" />
     <path
-      d="M414 143l9-6m-301 44q-29 47-5 99M131 182q-22 44-4 91m8-88q-18 40 0 88"
-      stroke-width="3"
+      d="M414 143l9-6M119 184q-22 43-4 87M128 184q-20 43-4 84"
+      stroke-width="2.6"
     />
     <g transform="translate(278 232)">
       <circle fill="#f4f1ea" r="109" />
-      <circle fill="url(#metal)" r="104" />
-      <circle r="94" stroke-dasharray="1 5" stroke-width="7" />
-      <circle fill="#f4f1ea" r="85" stroke-width="4" />
-      <circle r="78" />
-      <circle r="68" stroke-dasharray=".7 4.2" stroke-width="10" />
+      <circle r="103" />
+      <path
+        d="M-101 15a102 102 0 0 0 173 57M-100-22q9-41 50-66"
+        stroke-width="1.35"
+      />
+      <circle
+        r="94"
+        stroke-dasharray="1.8 5.58"
+        stroke-linecap="butt"
+        stroke-width="7"
+      />
+      <circle fill="#f4f1ea" r="85" stroke-width="3" />
+      <circle r="78" stroke-width="1.6" />
+      <path
+        d="M-70 18a72 72 0 0 0 53 52M-59 42l8 9M-20-69a72 72 0 0 1 68 15"
+        stroke-width="1.35"
+      />
       <circle fill="#231f1a" r="58" stroke-width="4" />
       <path
         d="M-41 4Q-33-53 21-39M-32-8Q-20-46 21-35M9 46q37-6 38-44M36 17q-2 11-10 14"

@@ -1,0 +1,51 @@
+import {
+  monitor,
+  observe,
+  run,
+  schedule,
+  step,
+  tasks,
+  workflow,
+} from "@foundry.sh/marbles";
+
+const openReview = step("open-review").do(async () => {
+  const task = await tasks.create({
+    title: "Review the release notes",
+  });
+  return task.id;
+});
+
+export const review = workflow("review-notes")
+  .next(openReview)
+  .do(async (id) => {
+    const answer = await run.ask.approval({
+      title: "Are the release notes ready?",
+    });
+    if (answer.approved) {
+      await tasks.complete(id);
+    }
+    return answer;
+  });
+
+export const morning = schedule(review).at({ hour: 9 });
+
+export const changelog = monitor("CHANGELOG.md")
+  .name("changelog")
+  .every("1m")
+  .do(({ files }) => {
+    if (files?.modified.length) {
+      return review();
+    }
+  });
+
+export const onDraft = observe(tasks, async (event) => {
+  const finished = event.data.tasks.some(
+    ({ before, after }) =>
+      after?.tags.includes("draft") &&
+      before?.status !== "completed" &&
+      after.status === "completed"
+  );
+  if (finished) {
+    await run.enqueue(review, {}, { key: event.id });
+  }
+});

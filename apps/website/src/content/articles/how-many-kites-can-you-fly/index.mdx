@@ -67,7 +67,7 @@ Save this as `.foundry/marbles/dispatch.ts`. Have everyone claim work through `m
 
 The `dispatch` pool lets one run at a time count the pins and claim a ticket. If two people ask for the last pin, the second run sees four active tickets and returns `waiting`. Starting a ticket outside this dispatcher bypasses the count. The `expectedRevision` and `requireReady` checks protect only the ticket you picked.
 
-Pair that cap with Git **[worktree](https://francois-esquire.github.io/foundry/marbles/core/environments/workspaces#git-worktrees)** isolation (`workflow().config({ worktree: true })` or `workspace.current.git.withWorktree(...)`) so the agents that *are* in flight never step on each other's branch or working tree.
+Pair that cap with Git **[worktree](https://francois-esquire.github.io/foundry/marbles/core/environments/workspaces#git-worktrees-worktree)** isolation (`workflow().config({ worktree: true })` or `workspace.current.git.withWorktree(...)`) so the agents that *are* in flight never step on each other's branch or working tree.
 
 ## Count the hands
 

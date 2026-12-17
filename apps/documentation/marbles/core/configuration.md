@@ -70,9 +70,9 @@ export default defineConfig({ pool: "review" });
 
 ## Opt-in providers
 
-Installed Claude Code, Codex, and Pi CLIs are detected automatically when their
-adapter packages are installed. Enable opt-in API providers (`vercel`,
-`gateway`) or custom plugins explicitly via `providers`:
+Marbles detects [built-in harnesses](/marbles/core/agents/providers#built-in-providers)
+once you install their prerequisites. Register API gateways (`vercel`, `gateway`)
+and custom plugins explicitly with `providers`.
 
 ```ts
 import { defineConfig } from "@foundry.sh/marbles";

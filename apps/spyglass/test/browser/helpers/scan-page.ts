@@ -205,7 +205,7 @@ const pageFiles = new Set([
   SCAN_PATH,
   "/apple-touch-icon.png",
   "/art/paper.png",
-  "/art/spyglass.webp",
+  "/art/spyglass.svg",
   "/favicon.svg",
   "/foundry.svg",
 ]);

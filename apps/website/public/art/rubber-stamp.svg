@@ -1,0 +1,326 @@
+<svg
+  fill="none"
+  height="640"
+  stroke="#241f1a"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+  stroke-width="2.25"
+  viewBox="0 0 640 426.667"
+  width="960"
+  xmlns="http://www.w3.org/2000/svg"
+>
+  <title>
+    A schoolteacher’s rubber stamp, its open ink pad and a pair of stamped check
+    marks
+  </title>
+  <defs>
+    <pattern
+      height="15"
+      id="cut"
+      patternTransform="rotate(26)"
+      patternUnits="userSpaceOnUse"
+      width="4.4"
+    >
+      <path d="M.8 0v15m2-10v7" stroke-width=".86" />
+    </pattern>
+    <pattern
+      height="13"
+      id="dark"
+      patternTransform="rotate(-28)"
+      patternUnits="userSpaceOnUse"
+      width="3.8"
+    >
+      <path d="M.8 0v13m1.9-12v9" stroke-width="1.35" />
+    </pattern>
+    <pattern
+      height="11"
+      id="laid"
+      patternTransform="rotate(-2)"
+      patternUnits="userSpaceOnUse"
+      width="54"
+    >
+      <path d="M0 1h54M2 4h37m5 0h8M0 7h23m2 0h29M13 9h34" stroke-width=".86" />
+    </pattern>
+    <pattern
+      height="7"
+      id="shadow"
+      patternTransform="rotate(63)"
+      patternUnits="userSpaceOnUse"
+      width="9"
+    >
+      <path d="M1 0v7M3 1v5" stroke-width="1.25" />
+    </pattern>
+    <pattern
+      height="6"
+      id="felt"
+      patternTransform="rotate(31)"
+      patternUnits="userSpaceOnUse"
+      width="6"
+    >
+      <path d="M1 0v6m3-6v6M0 1h6M0 4h6" stroke-width="1.75" />
+    </pattern>
+    <g id="hinge">
+      <rect fill="#f4f1ea" height="9" rx="3" width="36" x="-18" y="-4.5" />
+      <path d="M-15 2h29m-21-5v6M6-4v7" stroke-width="1.45" />
+    </g>
+    <path
+      d="M-28 1q10 1 16 10Q6-8 29-16l4 2Q7-1-10 21l-5-1Q-20 9-31 5Z"
+      fill="#241f1a"
+      id="tick"
+      stroke-width="1.3"
+    />
+    <g id="checked">
+      <path
+        d="M-57-5C-52-25-28-33 4-32c37-1 56 13 54 33-1 19-26 33-61 32-34 0-60-14-54-38Z"
+        stroke-width="4"
+      />
+      <path
+        d="M-45-13q28-22 67-11M-50-1q-1 23 41 27m10 1q11 0 17-2m8-2q25-7 26-23m0-5q-1-8-17-15M-63-3q1 7 4 9m23 22q12 9 36 9m5-73q29-1 40 12"
+        stroke-width="1.45"
+      />
+      <use href="#tick" />
+      <g fill="#f4f1ea" stroke="none">
+        <path
+          d="M-42-24h3v4h-3zM12 29h5v4h-4zM50-8h8v2h-8zm-64 19 5 2-4 1Zm12-6 6-4-1 3Z"
+        />
+      </g>
+    </g>
+  </defs>
+  <g transform="translate(118 40) scale(.816)">
+    <path
+      d="M284 212 287 196 390 169 585 188 622 217 584 221 595 226 412 274l-40-2-35-42Z"
+      fill="url(#shadow)"
+      stroke="none"
+    />
+    <path
+      d="M423 268l110-25m-51 19 95-24m-10-3 36-7m-54 21 33-8"
+      stroke-width="1.1"
+    />
+    <g transform="matrix(1 -.21 .47 .88 300 168)">
+      <path d="M-1-1 -4-90q0-14 13-14h183q10 0 11 12V0Z" fill="#f4f1ea" />
+      <path
+        d="M-1-1 -3-91q0-11 11-11h185q9 1 10 12h-3q0-8-10-8H11q-9 0-9 10L4-1Z"
+        fill="url(#dark)"
+        stroke-width="1.3"
+      />
+      <rect height="96" rx="10" stroke-width="1.6" width="196" x="4" y="-97" />
+      <rect height="77" rx="6" stroke-width="1.5" width="177" x="13" y="-88" />
+      <path
+        d="M14-14v-65q0-8 8-8h164l3 4L31-82q-10 0-10 9l1 61Z"
+        fill="url(#cut)"
+        stroke="none"
+      />
+      <path
+        d="M23-16Q69-13 141-16m11 0h27m7-5v-48m-155-12 60-1m12-1h49M7-76v62m188-61v23M42-60l32-5m-21 9 51-9m16 23 37-6m-10 9 20-4"
+        stroke-width=".87"
+      />
+      <path
+        d="M81-103q6 5 20 5 11 0 16-5l-1 9q-16 8-33 0Z"
+        fill="url(#cut)"
+        stroke-width="1.6"
+      />
+    </g>
+    <path
+      d="M301 168 502 127l96 68q4 3 4 10l-1 10q0 8-9 11l-176 38q-10 2-21-3l-91-67Z"
+      fill="#f4f1ea"
+    />
+    <path
+      d="M400 247q9 3 20-1l179-39-2 13-184 41-9-1Z"
+      fill="url(#cut)"
+      stroke="none"
+    />
+    <path
+      d="M412 260l180-39q9-3 9-9m-177 39 164-37m-114 36 52-11m39-9 16-4"
+      stroke-width="1.3"
+    />
+    <g transform="matrix(1 -.21 .86 .62 300 168)">
+      <rect
+        fill="#f4f1ea"
+        height="121"
+        rx="13"
+        stroke-width="2.6"
+        width="206"
+      />
+      <rect height="111" rx="12" stroke-width="1.3" width="197" x="4" y="5" />
+      <rect fill="url(#felt)" height="99" rx="6" width="182" x="11" y="11" />
+      <path
+        d="M11 25Q8 10 20 11h167l6 4-166 2q-7 0-7 7v80l-9 4Z"
+        fill="#241f1a"
+        stroke-width="1.2"
+      />
+      <path d="M18 109h165q10 0 10-9V22" stroke-width="3" />
+      <path
+        d="M62 30q27-4 42-2m-17-5h58m-24 2 25-1M31 78q-2-34 1-46m3 27 2-11m76 46 38 1m-20-5 41 1M55 76h23"
+        stroke="#f4f1ea"
+        stroke-width=".82"
+      />
+      <path
+        d="M70 46q18-2 21-2m20 30 36-2M42 97h39M159 39l19 1"
+        stroke-width="3"
+      />
+    </g>
+    <g transform="matrix(1 -.21 0 1 300 168)">
+      <use href="#hinge" x="42" y="-1" />
+      <use href="#hinge" x="158" y="-1" />
+    </g>
+    <path
+      d="m478 233 37-8q9 1 8 9l-38 9q-5 0-7-10Z"
+      fill="#f4f1ea"
+      stroke-width="2"
+    />
+    <path d="m481 236 37-8" stroke-width=".96" />
+  </g>
+  <path
+    d="M9 293l73-29 190-31 98 36-24 20-18 9 6 3-80 39-61-6 11-3-79-5 12-4-114-17 15-3Z"
+    fill="url(#laid)"
+    stroke="none"
+  />
+  <path
+    d="m24 302 39 2m-7 5 67 4m-29 6 99 10m-19 3 42 3m-7 5 52 2m-223-49-28-1"
+    stroke-width="1.35"
+  />
+  <path
+    d="m51 268 303-13-1 17-88 52-214-39Z"
+    fill="#241f1a"
+    stroke-width="2.4"
+  />
+  <path
+    d="m55 278 210 37 83-46m-84 47v5M74 284l142 25m51 11 47-26"
+    stroke="#f4f1ea"
+    stroke-width="1.1"
+  />
+  <path
+    d="M40 231 132 180l225 40v34q0 4-4 6l-87 50q-2 1-8 0L44 272q-5-1-5-6Z"
+    fill="#f4f1ea"
+    stroke-width="2.75"
+  />
+  <path d="m265 272 91-51v35l-91 52Z" fill="url(#cut)" />
+  <path
+    d="M267 295l88-49v9l-89 51ZM42 267l222 39v5L41 271Z"
+    fill="#241f1a"
+    stroke-width=".91"
+  />
+  <path
+    d="m270 275 77-44m-72 51 42-24m20-10 14-9m-77 61 77-43m-47 20 25-13M48 240l88 15m12 2 101 19m-197-11 192 35m-184-46 35 6m-49 0 45 8m115 15 49 8m-82-3 39 7"
+    stroke-width="1.12"
+  />
+  <path
+    d="M46 234q-12-3-3-8l82-45q6-3 12-1l214 38q12 3 3 8l-83 46q-8 3-14 1Z"
+    fill="#f4f1ea"
+  />
+  <path d="M53 228l78-44 214 39-81 45Z" stroke-width="1.25" />
+  <path d="m68 227 63-36 197 34-64 36Z" stroke-width="1" />
+  <path
+    d="M82 225l158 29m-138-30 30 6m-24-19 53-11m68 58-64-12m71-4 36 8m-30-15 48 8m-5-14 35 4M117 208l22 4m130 18 28 6M64 231l39 6"
+    stroke-width="1.1"
+  />
+  <path
+    d="M104 219q21-20 89-19c76 0 104 17 86 31q-69 31-175-12Z"
+    fill="url(#cut)"
+    stroke="none"
+  />
+  <g transform="matrix(1 .177 0 1 150 270)">
+    <rect
+      fill="#f4f1ea"
+      height="28"
+      rx="3"
+      stroke-width="1.8"
+      width="90"
+      x="-45"
+      y="-13"
+    />
+    <circle cx="-38" fill="#241f1a" r="1.4" stroke-width="1" />
+    <circle cx="38" fill="#241f1a" r="1.4" stroke-width="1" />
+    <use href="#checked" transform="translate(0 1) scale(.39 .31)" />
+  </g>
+  <g transform="translate(199 -5)">
+    <path d="M-62 217v12c0 26 123 28 124 0v-12Z" fill="#f4f1ea" />
+    <path d="M-61 218v9q2 15 55 17l4-14Z" fill="url(#cut)" stroke-width="1" />
+    <path d="M0 233q55 0 61-16v13q-6 15-61 16Z" fill="url(#dark)" />
+    <path d="M-60 233q16 13 59 13 33 0 50-7" stroke-width="2.65" />
+    <ellipse cy="217" fill="#f4f1ea" rx="62" ry="18.5" />
+    <ellipse cy="215" fill="url(#cut)" rx="54" ry="15" stroke-width="1.35" />
+    <path
+      d="M-46 208q0-5 7-9l77-1q10 5 9 10v7c-3 19-90 20-93 0Z"
+      fill="#f4f1ea"
+    />
+    <path
+      d="M-44 208c14 14 83 16 89-2v9c-10 15-75 15-88 0Z"
+      fill="url(#cut)"
+      stroke-width="1.5"
+    />
+    <path d="M-29 215q31 9 66-2m-34 12q31-1 41-10" stroke-width="1.2" />
+    <path
+      d="M0 31c41-1 71 22 71 55 0 43-44 62-44 91 0 9 5 17 13 23 7 6-12 14-40 14-31 0-46-8-40-14q14-13 13-24c-1-32-44-47-44-90C-71 54-42 31 0 31Z"
+      fill="#f4f1ea"
+      stroke-width="2.95"
+    />
+    <path
+      d="M-64 62c-20 51 31 72 39 104 3 13 0 24-15 34q-3 10 32 12c-16-25-8-54-27-84q-26-36-12-71Z"
+      fill="url(#cut)"
+      stroke="none"
+    />
+    <path
+      d="M6 32c45 14 48 43 28 71-10 14-23 25-27 54q-6 38-3 56c27-1 41-7 36-13q-24-19-7-45c10-20 37-39 37-70 0-29-25-50-64-53Z"
+      fill="url(#cut)"
+      stroke="none"
+    />
+    <path
+      d="M28 40c31 23 35 41 8 79-20 29-30 53-19 93q27-5 22-11c-16-16-16-29-5-46 25-34 38-42 36-76q-6-29-42-39Z"
+      fill="url(#dark)"
+      stroke="none"
+    />
+    <path
+      d="M-58 56Q-81 96-44 128q-21-25-19-41t5-31M38 44q52 45-3 101Q7 174 26 210l12-5c-18-23-13-40 3-59q51-59 16-93Z"
+      fill="#241f1a"
+      stroke="none"
+    />
+    <g stroke-width="1.25">
+      <path
+        d="M-55 52q13-12 34-15m-9 7q19-9 42-3m-32 5q14-5 25-2m-15 4 11-1M-41 60q16-13 47-9m12 2q24 6 28 17M-51 72q2-5 7-7M-47 96q3 9 10 18m-14-10q6 18 19 28m-25-33c2 19 26 40 31 50M-18 203q-3-13-1-26-1-18-7-25m12 22q-1-7-4-15m8 33q1 6 5 10"
+      />
+      <path
+        d="M-54 113q12 22 55 22t55-24M-43 121q27 16 73 6M-34 132q22 12 61 4m-58 1q22 13 58 5M-27 147q16 7 44 3M-37 98q5 12 14 16m-10-18 5 8M11 117q17-7 25-31M30 89q3-9 2-17M4 124q15-3 23-22m-4-2q5-8 3-16M-26 198q-3 7 27 9m-34-3q4 5 31 6"
+      />
+    </g>
+    <path
+      d="M-64 72q12-36 58-37M-50 107q7 12 29 15m-18-13q24 21 54 10M0 55q20 3 24 10m-7 4q6 14-5 26m14-41q10 4 15 13M-22 193q14 7 34 4"
+      stroke-width=".86"
+    />
+    <path d="M-33 151q41 10 64-2M-25 187q19 8 50 0" stroke-width="2" />
+    <path
+      d="M48 55q28 36-9 80m21-51q1 16-7 24m-27 50q-9 24 3 37M38 97q7-12 4-25M51 95l-7 17M14 164q-2 13-2 19"
+      stroke="#f4f1ea"
+      stroke-width="1.25"
+    />
+    <path
+      d="M-55 77q13-31 55-26m-25 3q-19 7-21 20"
+      stroke="#f4f1ea"
+      stroke-width="3"
+    />
+  </g>
+  <g transform="translate(512 315) rotate(-14) scale(1.27 .85)">
+    <use href="#checked" />
+    <path
+      d="m-42 18 6 8m72-57-3 9m-40 33 3 4m-48-8 1 3"
+      stroke="#f4f1ea"
+      stroke-width="2.3"
+    />
+  </g>
+  <g transform="translate(357 369) rotate(9) scale(1.28 .86)">
+    <use href="#checked" />
+    <path
+      d="m-7-36 1 8m27 52 2 9m-9-40 1 4m35 11 6 3m-79-10 3 4m-30-28 2 8m-8 9 4 4"
+      stroke="#f4f1ea"
+      stroke-width="2.6"
+    />
+    <path
+      d="m-34-29-5 3m-25 22 2-4m59 44 2 .1m26-63 2 .5m15 11 2 .5m20 16-.5 2"
+      stroke-width="1.3"
+    />
+  </g>
+  <path
+    d="M437 328v4m-4-15 2 1m49-30h6m92 7 2 4m-113 45 3 1"
+    stroke-width="1.8"
+  />
+</svg>
