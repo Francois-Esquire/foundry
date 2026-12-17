@@ -1,0 +1,175 @@
+<svg
+  fill="none"
+  height="640"
+  stroke="#241f1a"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+  stroke-width="2.25"
+  viewBox="0 0 640 426.667"
+  width="960"
+  xmlns="http://www.w3.org/2000/svg"
+>
+  <title>Building blocks and three glass marbles</title>
+  <defs>
+    <pattern
+      height="15"
+      id="recess"
+      patternTransform="rotate(28)"
+      patternUnits="userSpaceOnUse"
+      width="5.4"
+    >
+      <path d="M1 0v15m2-13v5" stroke-width=".95" />
+    </pattern>
+    <g id="stripe">
+      <path
+        d="M-32-9C-15-26 8 13 29-17 30-10 26 4 12 10-10 19-23-7-32-9Z"
+        fill="#241f1a"
+        stroke-width="1.35"
+      />
+      <path
+        d="M-32-8C-15-7 3 33 28-2M-21-18C-5-15 12 4 27-18"
+        stroke-width="1.3"
+      />
+      <path d="M-12-9Q10 7 22-6" stroke="#f4f1ea" stroke-width="1.2" />
+    </g>
+    <g id="glass">
+      <circle fill="#f4f1ea" r="34" />
+      <path
+        d="M-28-12Q-22-27-6-29M3-30l6 1M-24 17Q-9 35 12 27M16 25Q27 19 30 4"
+        stroke-width="1.2"
+      />
+      <path
+        d="M-28 5q2 9 9 14m-3-9 7 10m-2-1 6 6m-1-4 3 4m3-2 2 6m4-6 2 4m4-6 1 6m6-8-1 5m6-7 4-9m-4 12 9-17"
+        stroke-width=".97"
+      />
+    </g>
+    <g fill="#f4f1ea" id="glint" stroke="none">
+      <path d="M-25-9q3-11 14-15l2 5q-8 3-11 12Z" />
+      <circle cx="-24" cy="-3" r="1.6" />
+    </g>
+    <g id="wood-side">
+      <path d="M0 0 58-42V54L0 96Z" fill="#f4f1ea" />
+      <path
+        d="M5 2l48-35M7 7l19-14m3-2 12-9M35-8l18-13M8 29q16-14 45-33M5 36l17-12m11-8 7-5M14 50l7-5m2-2 18-14M42 33l11-8M8 72l32-23M13 73l18-13M24 72l29-21M3 89l27-20"
+        stroke-width=".88"
+      />
+    </g>
+  </defs>
+  <g stroke-width="1">
+    <path
+      d="M33 351l42 1m-32 2 45 2m-29 2 62 4m-40 0 43 4m-20 3 45 2m-12 3 37-5m-9-4 29-5m-14-3 24-5m-8-11 14-1m-42 21 44-15M196 330l32-1m-34 5h51m-35 5 53-2m-34 5 17-1M251 331l32-13m-22 5 39-19m-18 10 17-7M347 350l46 4m-33-1 81 10m-44-2 44 7m-59-6 95 11m-73-3 41 6m-8-1 54 1m-22 4 27-4m-11-6 27-9m-3-19 31-7m-31 13 34-6"
+    />
+    <path
+      d="M38 353h25m65 16 24-1m-6-2 45-18m-9 6 32-14m6-12 26 5m-21-3 28 3M374 355l91 17m-51-7 53 10m16-4 37-17m-15 2 23-12"
+      stroke-width="1.36"
+    />
+  </g>
+  <g transform="translate(219 229) skewY(10)">
+    <path d="M29 96l56-42V34q0-8 2-14a55 55 0 0 0-58 55Z" fill="#f4f1ea" />
+    <path d="M29 96V75a55 55 0 0 1 58-55q-2 7-2 14v20Z" fill="url(#recess)" />
+    <path d="M34 72q5-39 41-47M38 81l24-17m-7 11 21-15" stroke-width="1.12" />
+    <path d="M0 0h168v96h-29V75a55 55 0 0 0-110 0v21H0Z" fill="#f4f1ea" />
+    <path d="M0 0h168v6H0Z" fill="url(#recess)" stroke="none" />
+    <path
+      d="M8 11h29m18 0q33-2 63-1m12 9h29M10 26h16m-12 3h19M6 89h11M145 79h17m-9 4h6M25 72q1-20 14-35m90-1q12 14 13 36"
+      stroke-width=".92"
+    />
+    <use href="#wood-side" x="260" />
+    <path d="M260 0l58-42v5L260 5Z" fill="url(#recess)" stroke="none" />
+    <path d="M265 57l24-18m-6 22 30-22m-42-21 11-8" stroke-width=".87" />
+    <path d="M168 0H260V96L168 96Z" fill="#f4f1ea" />
+    <path d="M168 0h92v6h-92Z" fill="url(#recess)" stroke="none" />
+    <path
+      d="M174 15h25m-14 3h13m21-5 32 1m-10 26h13M178 78h24m-6 6q30-2 56-1m-28 4h16"
+      stroke-width=".88"
+    />
+    <path d="M214 24l25 45h-50Z" />
+    <path d="M214 24l1 6-21 38-5 1Z" fill="url(#recess)" stroke-width="1.25" />
+    <path d="M-7-27l65-47h274l-65 47Z" fill="#f4f1ea" />
+    <path d="M267-27l65-47v27L267 0Z" fill="#f4f1ea" />
+    <path
+      d="M272-26l55-40m-50 41 24-18m10-7 17-12m-42 36 40-29m-54 42 19-14"
+      stroke-width="1"
+    />
+    <path
+      d="M19-31h57m-5-35h58m-72 9h19m-43 12 45 1M239-63l65 1m-41 4h21m-75 18h23"
+      stroke-width=".88"
+    />
+    <path d="M-7-27H267V0H-7Z" fill="#f4f1ea" />
+    <path
+      d="M1-21l91 1M6-7q27-4 46-1t49 1M29-9q10-9 27-2m-22 1q6-4 13 1M71-12h49m32 5 37-1m-10-12q40 1 80-1m-15 4h14m-69 9h35M272-7l54-39"
+      stroke-width=".93"
+    />
+    <path d="M91-27l23-17 88-7-16 24Z" fill="url(#recess)" stroke="none" />
+    <use href="#wood-side" x="186" y="-123" />
+    <path d="M94-123h92v96H94Z" fill="#f4f1ea" />
+    <path
+      d="M94-123h92v7H94Zm92 0 58-42v9l-58 41Z"
+      fill="url(#recess)"
+      stroke="none"
+    />
+    <path
+      d="M99-110l40 1m-31 4h16m44 23h12m-10 3h5m-74 37q18 2 30 1m-20 4h47m5-7h15"
+      stroke-width=".88"
+    />
+    <path d="M119-95h42v42h-42Z" />
+    <path
+      d="M119-53v-42h42l-5 4h-32v34Z"
+      fill="url(#recess)"
+      stroke-width="1.2"
+    />
+    <path
+      d="M186-123l58-42 9 2-55 40Z"
+      fill="url(#recess)"
+      stroke-width="1.4"
+    />
+    <path d="M78-123l60-70 60 70Z" fill="#f4f1ea" />
+    <path d="M138-193l63-46 60 70-63 46Z" fill="#f4f1ea" />
+    <path
+      d="M145-189l53-38m-44 36 20-14m-15 16 25-18m-17 18 19-13m-12 22 43-31m-21 22 16-11m-36 27q18-11 35-24m-25 35 9-6m12-9 20-15m-8 11 12-9m-34 39 43-31m-45 37 16-11m8-2 26-19M197-131l52-38M91-130h11m57 0h20M108-153l10-12"
+      stroke-width=".91"
+    />
+    <circle cx="138" cy="-148" fill="#241f1a" r="10.5" />
+    <path d="M131-141q-3-14 14-14" stroke="#f4f1ea" stroke-width="1.1" />
+  </g>
+  <g transform="translate(48 254) skewY(10)">
+    <use href="#wood-side" x="92" />
+    <path d="M0 0l58-42h92L92 0Z" fill="#f4f1ea" />
+    <path d="M13-5h28m-10-3h14m55-5h-8m18-21h22" stroke-width="1.05" />
+    <path d="M0 0h92v96H0Z" fill="#f4f1ea" />
+    <path
+      d="M8 9q18-1 43 0m-37 5h21m22-1h27M8 68h10m43 9h15M26 85l47 1m-48 3h15"
+      stroke-width=".9"
+    />
+    <ellipse cx="46" cy="48" rx="22" ry="23" />
+    <path
+      d="M31 65q-14-14-2-32 12-14 31-3-16-6-26 6-12 15-3 29Z"
+      fill="url(#recess)"
+      stroke-width="1.15"
+    />
+  </g>
+  <path
+    d="M96 246l30-3 34 1-15 6-29 1ZM282 370l26-4 29 3-13 5-32 1ZM553 366l29-3 26 3-11 5h-30Z"
+    fill="url(#recess)"
+    stroke="none"
+  />
+  <path
+    d="M96 245l48-2m-39 5 36 1m-13 3 19-1M269 369l58-2m-54 5 46 1m-23 3 41-2m-7-4h16M550 365l46-1m-44 5h51m-28 4 26-1"
+    stroke-width="1.05"
+  />
+  <g transform="translate(123 212)">
+    <use href="#glass" />
+    <use href="#stripe" transform="rotate(-9)" />
+    <use href="#glint" />
+  </g>
+  <g transform="translate(306 341) scale(.82)">
+    <use href="#glass" />
+    <use href="#stripe" transform="rotate(54)" />
+    <use href="#glint" />
+  </g>
+  <g transform="translate(578 342) scale(.73)">
+    <use href="#glass" />
+    <use href="#stripe" transform="rotate(-65)" />
+    <use href="#glint" />
+  </g>
+</svg>

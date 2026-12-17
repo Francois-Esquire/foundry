@@ -108,11 +108,11 @@
 }
 .handbook {
   align-items: start;
-  padding-block: clamp(48px, 6vw, 100px);
+  padding-block: calc(var(--page-top) + var(--eyebrow-space))
+    clamp(48px, 6vw, 100px);
 }
 .masthead h1 {
-  font-size: clamp(76px, 9vw, 138px);
-  white-space: nowrap;
+  font-size: clamp(72px, 8.6vw, 136px);
 }
 .deck,
 .masthead p {
@@ -254,8 +254,14 @@
   .masthead p {
     margin-bottom: 0;
   }
+  .stage-jumps {
+    margin-top: 18px;
+  }
 }
 @media (max-width: 740px) {
+  .handbook {
+    padding-top: 32px;
+  }
   .cover:not(.panoramic) .wrap {
     display: flex;
     flex-direction: column;

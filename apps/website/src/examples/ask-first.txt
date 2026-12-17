@@ -1,0 +1,14 @@
+import { run, step, workflow } from "@foundry.sh/marbles";
+
+const build = step("build").exec("bun run build");
+const changes = step("changes").exec("git log -5 --oneline");
+
+export const askFirst = workflow("ask-first")
+  .parallel({ build, changes })
+  .do(async ({ changes }) => {
+    const decision = await run.ask.approval({
+      body: `The build passed. Recent commits:\n\n${changes.stdout}`,
+      title: "Ready to release?",
+    });
+    return { approved: decision.approved, note: decision.note ?? "" };
+  });

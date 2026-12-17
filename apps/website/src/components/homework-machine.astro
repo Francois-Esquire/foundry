@@ -1,0 +1,312 @@
+---
+const spokeAngles = [0, 60, 120, 180, 240, 300];
+---
+<svg
+  role="img"
+  aria-labelledby="machine-title"
+  aria-describedby="machine-description"
+  fill="none"
+  height="640"
+  stroke="#241f1a"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+  stroke-width="2.25"
+  viewBox="0 0 640 426.667"
+  width="960"
+  xmlns="http://www.w3.org/2000/svg"
+>
+  <title id="machine-title">A child’s homework machine</title>
+  <desc id="machine-description">
+    A handwritten page goes into a wooden box. Turning the crank produces a
+    three-line summary.
+  </desc>
+  <defs>
+    <pattern
+      height="15"
+      id="machine-cut"
+      patternTransform="rotate(26)"
+      patternUnits="userSpaceOnUse"
+      width="5.4"
+    >
+      <path d="M1 0v15m2-12v4" stroke-width=".86" />
+    </pattern>
+    <pattern
+      height="13"
+      id="machine-dark"
+      patternTransform="rotate(-28)"
+      patternUnits="userSpaceOnUse"
+      width="4.6"
+    >
+      <path d="M1 0v13m2-11v5" stroke-width="1.1" />
+    </pattern>
+    <g id="machine-screw" stroke-width="1.4">
+      <circle r="3.4" fill="#f4f1ea" />
+      <path d="M-1.6 1.8 1.5-1.5" />
+    </g>
+    <g id="machine-foot" stroke-width="2">
+      <path d="M0 0v10l28 5 16-7V-4Z" fill="#f4f1ea" />
+      <path d="M28 15v-8l16-9V8Z" fill="url(#machine-dark)" />
+      <path d="M1 5l27 5M4 9l18 3" stroke-width="1" />
+    </g>
+    <g id="machine-socket">
+      <path d="M-26 7l5-31C-18-48 13-50 19-27l8 43Z" fill="#f4f1ea" />
+      <path
+        d="M-7-42Q15-46 19-27l8 43-10-2-5-40Q10-37-7-42Z"
+        fill="url(#machine-cut)"
+        stroke="none"
+      />
+      <path d="M-21 2l35 6m-31-21 2-12m28 5 3 22" stroke-width="1.1" />
+      <circle cx="-2" cy="-22" r="10" fill="url(#machine-cut)" />
+      <circle cx="-2" cy="-22" r="5.5" fill="#f4f1ea" />
+      <path d="M-4-20l5-4" stroke-width="1.45" />
+      <use href="#machine-screw" x="-14" y="-3" />
+      <use href="#machine-screw" x="9" y="1" />
+    </g>
+    <path
+      id="machine-spoke"
+      d="M-6-8-4-42Q1-44 5-42L6-8Z"
+      fill="#f4f1ea"
+      stroke-width="1.8"
+    />
+    <path
+      id="machine-script-a"
+      d="M0 0q3-5 1 0l4-1 1 1 3-4q-1 7 6 2l2 1 3-1m4 2 3-2 2 1 2-3v4l4-1q1 3 5-2l1 2 5-1m5 1 3-3-1 4q4-5 5-1l5-2q0 4 3 1l6 1m4-1 4-2q0 4 4 2"
+      stroke-width="1.68"
+    />
+    <path
+      id="machine-script-b"
+      d="M0-1q7-6 4 1l6-2 1 2 5-3q0 6 5 2m3 1 5-3 1 2 4-1 2 2 5-4-1 4 6-1m4 1 4-2 2 2 4-2q1 4 5-2v3l4 1 4-3m4 2 3-1 3 1"
+      stroke-width="1.6"
+    />
+  </defs>
+  <path
+    d="M154 334l42-11 45 8-38 14ZM322 371l158-70 25 9-38 17-95 50Z"
+    fill="url(#machine-cut)"
+    stroke="none"
+  />
+  <path
+    d="M95 342l71-1m-59 5h43m-27 4 13-1M152 337l73 11m-35-1 53 9m-23-9 63 12m-33-3 54 11m-13 1 90 11m-64 0 55 5m-31-1 18 4m-1-12 59-14m-27 12 38-9m-22-4 66-26m-20 2 54-18m-31 20 61-4m-33 8 60-6m-28-6 50-9m-17-1 38-6"
+    stroke-width="1.12"
+  />
+  <use href="#machine-foot" x="167" y="326" />
+  <use href="#machine-foot" x="337" y="358" />
+  <use href="#machine-foot" x="451" y="311" />
+  <path d="M156 193 288 134 504 175v133l-132 59-216-41Z" fill="#f4f1ea" />
+  <path d="M372 234l132-59v133l-132 59Z" />
+  <path
+    d="M387 247l43-19m8-4 44-20m-82 41 16-7m-23 47 21-10m-24 17 30-14m-31 34 31-15m-22 9 14-7m-20 36 45-21m-14 12 28-13m-8-7 13-6m17-12 14-6"
+    stroke-width="1.1"
+  />
+  <path
+    d="M372 245l132-59v8l-132 59Z"
+    fill="url(#machine-cut)"
+    stroke="none"
+  />
+  <path d="M156 193l216 41v133l-216-41Z" fill="#f4f1ea" />
+  <path
+    d="M157 201l215 41 132-59M156 315l216 41 132-59M156 217l216 41"
+    stroke-width="1.4"
+  />
+  <path d="M155 192l217 41 134-59-216-42Z" fill="#f4f1ea" />
+  <path d="M155 192l217 41 134-59v12l-134 59-217-41Z" fill="#f4f1ea" />
+  <path
+    d="M372 233l134-59v12l-134 59Z"
+    fill="#f4f1ea"
+    stroke-width="1.8"
+  />
+  <path
+    d="M162 199l63 12m15 3 79 15m4-36 76-34m-64 40 28-12m-51 13 35-16m37 29 68-31m-39 24 18-8M385 163l28 5m-86 46 46 9m-29-16 37 7M165 213l86 16m-38-2 39 8m-90 3 41 8m-28 0 31 6m-8 9 21 4m-56 17 38 7m-35 7 57 11m-40 1 12 2m-13 10 62 12m-28-1 91 18m-22-8 62 12m-37-17 40 7m-11-8 21 4m-39-28 34 6m-17-12 23 4m-36-38 32 6m-25-14 29 6M170 208v109m181-68v44m1 20v35m14-102v109m12-107v97m115-150v36m1 45v19M163 322l169 31m55-1 74-33"
+    stroke-width="1"
+  />
+  <path
+    d="M176 210l-1 107m183-71v106M384 242v103m111-151v101"
+    stroke-width="1.35"
+  />
+  <use href="#machine-screw" x="165" y="225" />
+  <use href="#machine-screw" x="166" y="304" />
+  <use href="#machine-screw" x="365" y="261" />
+  <use href="#machine-screw" x="365" y="347" />
+  <use href="#machine-screw" x="390" y="326" />
+  <use href="#machine-screw" x="493" y="281" />
+  <path d="M181 194l120-54 94 17-120 54Z" fill="#f4f1ea" />
+  <path d="M184 194l117-53 28 5-120 53Z" fill="url(#machine-dark)" stroke="none"/>
+  <path d="M222 201l119-54 54 10-120 54Z" fill="url(#machine-cut)" stroke="none" />
+  <path d="M260 205l116-52 9 2-115 52Z" fill="#241f1a" stroke="none" />
+  <path d="M389 258l103-46v19l-103 46Z" fill="url(#machine-dark)" />
+  <path d="M389 258l103-46v9l-103 46Z" fill="#241f1a" stroke="none" />
+  <path d="M389 257l103-46 4 2-103 46v16m-4 5 102-46" stroke-width="1.5" />
+  <path
+    d="M176 205v-9m102 28 1-8m170-27 22-10m-70 21 18-9"
+    stroke-width="1.15"
+  />
+  <g transform="matrix(1 -.448 0 1 201 193)">
+    <path d="M-105-164Q-138-165-116-132H-9l-5-32Z" fill="#f4f1ea" />
+    <path
+      d="M-115-133q-14-23 6-28-9 11 8 22l46 4v2Z"
+      fill="url(#machine-cut)"
+      stroke="none"
+    />
+    <path
+      d="M-108-164C-40-164-39-53 0 1H111C72-53 71-164 3-164Z"
+      fill="#f4f1ea"
+    />
+    <path
+      d="M-6-10H104L110 0H0Z"
+      fill="url(#machine-cut)"
+      stroke="none"
+    />
+    <path d="M-91-159q18 8 30 32M38-141l8 12m9 14 13 34" stroke-width="1.06" />
+    <g>
+      <path
+        d="M-61-144q7-10 10 1l4-3 2 2 5-4v4l8-2m6 1 3-4 2 4 6-2q0 4 7-2l3 4 9-1"
+        stroke-width="2.15"
+      />
+      <path d="M-56-138h64" stroke-width="1.15" />
+      <use href="#machine-script-a" x="-51" y="-126" />
+      <use href="#machine-script-b" x="-45" y="-115" />
+      <use
+        href="#machine-script-a"
+        transform="translate(-40 -104) scale(.72 1)"
+      />
+      <use href="#machine-script-b" x="-32" y="-87" />
+      <use href="#machine-script-a" x="-28" y="-76" />
+      <use
+        href="#machine-script-b"
+        transform="translate(-23 -65) scale(.87 1)"
+      />
+      <use href="#machine-script-a" x="-18" y="-54" />
+      <use
+        href="#machine-script-b"
+        transform="translate(-13 -43) scale(.6 1)"
+      />
+      <use href="#machine-script-b" x="-5" y="-26" />
+      <use href="#machine-script-a" x="0" y="-15" />
+    </g>
+  </g>
+  <path
+    d="M343 117q-2-24 19-20c17 2 23 21 26 44l4 17-17 8-32-8Z"
+    fill="#f4f1ea"
+  />
+  <path
+    d="M375 165q-1-53-20-67 13-6 27 19l10 41Z"
+    fill="url(#machine-cut)"
+    stroke-width="1.6"
+  />
+  <path d="M380 126l6 25m-6 6 8-4" stroke-width="1.1" />
+  <path d="M246 149l107-48c19-7 37 23 24 40l-111 51Z" fill="#f4f1ea" />
+  <path
+    d="M268 179l111-50q1 7-3 12l-109 50Z"
+    fill="url(#machine-cut)"
+    stroke="none"
+  />
+  <path
+    d="M252 153l105-47m-82 42 28-13m9-4 35-16m-76 49 14-6m32-8 41-18m-91 45 104-47m-66 35 48-21"
+    stroke-width="1.2"
+  />
+  <use href="#machine-socket" x="248" y="172" />
+  <path
+    d="M223 179l52 10-1 6-53-10Z"
+    fill="url(#machine-cut)"
+    stroke-width="1.55"
+  />
+  <g transform="matrix(1 -.447 0 1 397 266)">
+    <path
+      d="M114 127l1-7h83l5 11-53 4Z"
+      fill="url(#machine-dark)"
+      stroke-width="1.4"
+    />
+    <path
+      d="M0 0C63-4 63 141 122 136L204 136C145 141 145-4 82 0Z"
+      fill="#f4f1ea"
+    />
+    <path
+      d="M0 0Q10 0 19 8H101Q89 0 82 0Z"
+      fill="url(#machine-cut)"
+      stroke="none"
+    />
+    <path
+      d="M116 135q-14-1-27-20 17 14 44 4l-3 13Z"
+      fill="url(#machine-cut)"
+      stroke="none"
+    />
+    <path d="M120 136q14-2 11-16h82q4 12-9 16Z" fill="#f4f1ea" />
+    <path
+      d="M129 133h56m-49-8h67m-190-123h60m-46 7H86M25 17Q45 27 56 65M117 40l10 24"
+      stroke-width="1.12"
+    />
+    <g class="summary">
+      <use
+        href="#machine-script-b"
+        transform="translate(58 47) scale(.7 1.2)"
+      />
+      <use
+        href="#machine-script-a"
+        transform="translate(67 64) scale(.7 1.2)"
+      />
+      <use
+        href="#machine-script-b"
+        transform="translate(76 81) scale(.44 1.2)"
+      />
+    </g>
+  </g>
+  <g transform="matrix(1 .19 0 1 265 277)">
+    <circle r="55" cx="-5" cy="4" fill="url(#machine-dark)" />
+    <circle r="55" fill="#f4f1ea" />
+    <circle r="44" />
+    <path d="M-41 16a44 44 0 0 1 78-40C6-50-39-31-41 16Z" fill="url(#machine-cut)" stroke-width="1.2"/>
+    <path d="M-34 19q12 21 39 20m10-3q13-5 19-16" stroke-width="1.05" />
+    <path
+      d="M-50 3a50 50 0 0 0 81 36M-44-25q15-23 41-25m18 2q22 9 30 25"
+      stroke-width="1.25"
+    />
+    <g class="wheel">
+      {spokeAngles.map((angle) => (
+        <use href="#machine-spoke" transform={`rotate(${angle})`} />
+      ))}
+    </g>
+    <path
+      d="M-11-9C-6-18 12-14 13-3Q16 7 8 12L-14 25-27 1Z"
+      fill="url(#machine-cut)"
+    />
+    <circle cx="-17" cy="12" r="13" fill="#f4f1ea" />
+    <g transform="translate(-17 12)">
+      <g class="crank">
+        <path
+          d="M-72 36l68-45q13-4 13 10l-5 6-71 44q-16-4-5-15Z"
+          fill="#f4f1ea"
+        />
+        <path
+          d="M-72 43 6-3l-2 10-73 44Z"
+          fill="url(#machine-cut)"
+          stroke-width="1.05"
+        />
+        <path d="m-60 32 43-27m-32 28 28-17" stroke-width="1.2" />
+        <circle r="6.3" fill="#f4f1ea" />
+        <path d="M-3 2l6-4" stroke-width="1.65" />
+        <g transform="translate(-68 43)">
+          <g class="grip">
+            <path d="M-59 22-8-10C2-15 13-2 6 7l-50 34Z" fill="#f4f1ea" />
+            <path
+              d="M-50 35 8-1l-2 8-50 34Z"
+              fill="url(#machine-dark)"
+              stroke-width="1.25"
+            />
+            <path
+              d="M-51 24-7-5m-34 27L-8 1M-15-5q8 6 8 19"
+              stroke-width="1.15"
+            />
+            <ellipse
+              cx="-52"
+              cy="32"
+              rx="10"
+              ry="12"
+              transform="rotate(-33 -52 32)"
+              fill="#f4f1ea"
+            />
+            <use href="#machine-screw" x="-52" y="32" />
+          </g>
+        </g>
+      </g>
+    </g>
+  </g>
+</svg>

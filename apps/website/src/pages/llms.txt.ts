@@ -1,6 +1,7 @@
 import type { APIRoute } from "astro";
+import { allLibraries } from "../libraries";
 import { headline, noteUrl, publishedNotes } from "../notes";
-import { libraries, site } from "../site";
+import { site } from "../site";
 
 const TRAILING_SLASH = /\/$/;
 
@@ -9,10 +10,11 @@ export const GET: APIRoute = async ({ site: siteOrigin }) => {
     ? siteOrigin.toString().replace(TRAILING_SLASH, "")
     : "https://foundry.sh";
 
-  const libraryLines = libraries
+  const libraryLines = allLibraries
+    .filter(({ inMarbles, path }) => inMarbles || path === "modules")
     .map(
       (lib) =>
-        `- [@foundry/${lib.path}](${site.repository}/tree/main/packages/${lib.path}): ${lib.description}`
+        `- [${lib.name}](${site.repository}/tree/main/packages/${lib.path}): ${lib.description}`
     )
     .join("\n");
 
@@ -30,10 +32,12 @@ Write workflows in \`.foundry/marbles/\` with \`@foundry.sh/marbles\`. The CLI r
 - [Home](${origin}/): Foundry's open-source tools.
 - [Field Notes](${origin}/field-notes/): A practical guide to personal automation and agent husbandry.
 ${(await publishedNotes()).map((note) => `  - [${headline(note)}](${origin}${noteUrl(note)}): ${note.data.description}`).join("\n")}
-- [Prompts](${origin}/prompts/): Write a portable prompt for Claude Code, Codex, and Pi.
-- [Marbles](${origin}/marbles/): Local TypeScript workflows, approvals, and outer loops.
-- [Tools](${origin}/tools/): Marbles and the shared TypeScript libraries.
-- [Research](${origin}/research/): Foundry Research projects — Works and Spyglass.
+- [Prompts](${origin}/prompts/): Write one portable prompt and compare how harnesses read skills, files, and agents.
+- [Marbles](${origin}/marbles/): Durable TypeScript workflows, ambient runtime, terminal dashboard, sandboxed work, approvals, and MCP.
+- [Tools](${origin}/tools/): The libraries and supported coding harnesses behind Marbles, plus the sandboxed apps in Works.
+- [Research](${origin}/research/): Foundry Research projects, Works and Spyglass.
+- [Works](${origin}/works/): Playground for building and adapting sandboxed desktop apps with AI.
+- [Spyglass](${origin}/spyglass/): Interactive map of packages, files, and imports in a TypeScript workspace.
 
 ## Documentation for coding agents
 
@@ -51,7 +55,7 @@ ${(await publishedNotes()).map((note) => `  - [${headline(note)}](${origin}${not
 - [Explore Foundry's map](${site.docs}research/spyglass/try-it-out): Browse the saved map from the docs build.
 - [Scan a public GitHub repository](${origin}/spyglass/scan/): Analyze a public TypeScript repository in the browser.
 
-## Libraries in the repository
+## Libraries behind Marbles and Works
 
 These are private MIT-licensed workspace packages.
 

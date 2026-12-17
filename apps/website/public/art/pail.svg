@@ -4,73 +4,80 @@
   stroke="#221f1a"
   stroke-linecap="round"
   stroke-linejoin="round"
+  stroke-width="2.6"
   viewBox="0 0 600 410"
   width="600"
   xmlns="http://www.w3.org/2000/svg"
 >
   <title>An old wooden pail with a wire handle</title>
-  <defs>
-    <pattern
-      height="8"
-      id="h"
-      patternTransform="rotate(29)"
-      patternUnits="userSpaceOnUse"
-      width="5"
-    >
-      <path d="M1 0v8M3 1v4" stroke-width="1.2" />
-    </pattern>
-    <pattern
-      height="7"
-      id="s"
-      patternTransform="rotate(63)"
-      patternUnits="userSpaceOnUse"
-      width="9"
-    >
-      <path d="M1 0v7M3 1v5" />
-    </pattern>
-  </defs>
-  <path d="M109 343q163-17 402 11-145 40-398-2Z" fill="url(#s)" stroke="none" />
-  <g stroke-width="2.6">
+  <path
+    d="M137 352l68 2m-45 3 107 2m-72 3 78 1m-52 4 107 1m-84 4 63 1m-15-10 122-2m-81 6 57-2m-9-8 64-3m-26 4 18-1"
+    stroke-width="1.25"
+  />
+  <g id="pail">
+    <defs>
+      <pattern
+        height="14"
+        id="pail-shade"
+        patternTransform="rotate(27)"
+        patternUnits="userSpaceOnUse"
+        width="5.4"
+      >
+        <path d="M1 0v14m2-13v4" stroke-width=".95" />
+      </pattern>
+    </defs>
     <path d="M144 149l38 184c36 42 211 41 235-2l40-183Z" fill="#f4f1ea" />
-    <path d="M144 149l38 184q23 26 107 29l-2-184Z" fill="url(#h)" />
+    <path
+      d="M144 149l38 184q10 11 40 18l-25-183Z"
+      fill="url(#pail-shade)"
+      stroke="none"
+    />
     <ellipse cx="300" cy="147" fill="#f4f1ea" rx="157" ry="39" />
-    <ellipse cx="300" cy="147" fill="url(#h)" rx="145" ry="32" />
+    <ellipse cx="300" cy="147" fill="url(#pail-shade)" rx="145" ry="32" />
     <path
-      d="M165 159q27-32 270 1-123 39-270-1Z"
+      d="M161 155c54-22 225-21 278 1-41 31-237 30-278-1Z"
       fill="#f4f1ea"
-      stroke-width="1"
+      stroke-width="1.5"
     />
     <path
-      d="M192 154q48 4 90 1m31 10 74-2m-170 2q37-3 74 1m-29 6 56-1m4-13 39 3"
-      stroke-width="1"
-    />
-    <path d="M156 162.6l36 175m-3 -11l-32 -158m5 16l16 91" stroke-width="1.4" />
-    <path d="M192 172.4l27 175m-3 -11l-24 -158m5 16l12 91" stroke-width="1.4" />
-    <path d="M228 179.4l18 175m-3 -11l-16 -158m5 16l8 91" stroke-width="1.4" />
-    <path d="M264 183.6l9 175m-3 -11l-8 -158m5 16l4 91" stroke-width="1.4" />
-    <path d="M300 185l0 175m-3 -11l0 -158m5 16l0 91" stroke-width="1.4" />
-    <path d="M336 183.6l-9 175m-3 -11l8 -158m5 16l-4 91" stroke-width="1.4" />
-    <path d="M372 179.4l-18 175m-3 -11l16 -158m5 16l-8 91" stroke-width="1.4" />
-    <path
-      d="M408 172.4l-27 175m-3 -11l24 -158m5 16l-12 91"
-      stroke-width="1.4"
+      d="M192 154q48 4 90 1m31 10 74-2m-170 2q37-3 74 1m-29 6 56-1m4-13 39 3M158 145c11-21 105-30 182-25"
+      stroke-width="1.1"
     />
     <path
-      d="M444 162.6l-36 175m-3 -11l32 -158m5 16l-16 91"
-      stroke-width="1.4"
+      d="M157 164l35 174M192 175l27 173M228 182l18 173M264 185l9 174M300 186v173M336 185l-9 174M372 182l-18 174M408 175l-27 174M444 164l-36 176"
+      stroke-width="1.9"
+    />
+    <path
+      d="M194 184l7 45m4 6 10 60M232 191l7 67m3 11 3 32m-10-96 2 16m-10 42 3 27M267 192l2 21m1 54 2 46m5-9 1 12M304 198v64m0 7v18m-8-28v35M332 211l-3 45m21 25 5-38m-42 64v-31M368 192l-9 88m18-90-3 20m16 56-6 38m14-90 5-33m34-6-13 63m-5 6-8 42M227 331l2 14m5-12 1 8m16-10 2 16m77-12-1 18m22-20-1 7m49-15-4 15"
+      stroke-width="1.1"
+    />
+    <path
+      d="M155 203q121 68 292 0l-2 8q-171 67-288 1ZM177 311q112 53 246 2l-2 6q-130 52-242-1Z"
+      fill="url(#pail-shade)"
+      stroke="none"
     />
     <path
       d="M152 186q113 70 298 2l-3 15q-167 68-292-1ZM174 298q117 55 252-1l-3 16q-134 51-246-2Z"
       fill="#f4f1ea"
     />
     <path
-      d="M155 190q70 38 152 30l-1 15q-82 1-148-33Zm22 111q54 26 95 24v14q-62-9-91-27Z"
-      fill="url(#h)"
+      d="M153 187q30 18 79 27l1 15q-48-9-78-27ZM175 299q29 13 70 21l1 13q-43-6-69-22Z"
+      fill="url(#pail-shade)"
+      stroke="none"
+    />
+    <path
+      d="M202 212q28 14 74 17m76-5 31-5M192 314q28 12 58 16m93 4 43-8"
+      stroke-width="1.25"
     />
     <path d="M161 185C130-26 473-20 438 187M166 186C141-21 464-13 433 183" />
-    <rect fill="url(#h)" height="19" rx="7" width="109" x="246" y="22" />
-    <path d="M261 24h76m-71 11h59M254 29h69" stroke-width="1.1" />
-    <circle cx="161" cy="185" fill="url(#h)" r="6" />
-    <circle cx="436" cy="185" fill="url(#h)" r="6" />
+    <rect fill="#f4f1ea" height="19" rx="7" width="109" x="246" y="22" />
+    <path
+      d="M247 33h107q0 8-6 8h-95q-6 0-6-8Z"
+      fill="url(#pail-shade)"
+      stroke-width="1.1"
+    />
+    <path d="M257 27h28m6 0h8m16 2h30" stroke-width="1.15" />
+    <circle cx="163" cy="185" fill="#221f1a" r="5" />
+    <circle cx="436" cy="185" fill="#221f1a" r="5" />
   </g>
 </svg>

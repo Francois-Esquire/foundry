@@ -1,63 +1,48 @@
 ---
 title: Marbles
-description: Write TypeScript workflows in Marbles to run shell commands alongside coding agents, inspect the results, and pause a step for human approval.
+description: Build durable TypeScript workflows with commands and coding agents. Isolate edits in a sandbox and pause a run for approval.
 sidebar:
   label: Introduction
 ---
 
-You already run an agent harness by hand. You ask Claude Code or Codex to read
-a diff, run the tests in another terminal, check how much of this week's quota
-is left, and wait for someone to say "ship it". Marbles gives each of those
-parts a name in TypeScript. You write a short script, and the `marbles` CLI
-runs it, keeps its history, and shows you what it is doing.
+Before you push, you run lint and tests, ask an agent to read the diff,
+and check its findings. Write those steps once in TypeScript. Marbles can run
+them together, record the results on your machine, and wait for you to decide
+what happens next.
 
-## Your rituals, as scripts
+## Before you push
 
-Each habit maps to one or two lines of code:
+Save this file as `.foundry/marbles/pre-push.ts`.
 
-| What you do by hand | In Marbles |
-| --- | --- |
-| Run lint and tests, and ask an agent to read the diff | `workflow("pre-push").parallel({ lint, review, tests }).next(verdict)` |
-| Try a change in a clean checkout | `workflow().config({ worktree: true })` or `workspace.current.git.withWorktree(...)` |
-| Switch to Codex when Claude's weekly quota runs low | `usage.share("claude-code")` and `reviewer.extend({ provider })` |
-| Wait for a person to approve before pushing | `await run.ask.approval({ title })` |
-| Pick a long conversation back up where it stopped | `await reviewer.session({ session: ref })` |
+<include>/_shared/marbles/pre-push.ts</include>
 
-Here is the first ritual as `.foundry/marbles/pre-push.ts`:
+Use your project's lint and test commands. Set up a
+[review harness](/marbles/core/agents/providers#built-in-providers) with
+read-only permissions, then run the workflow from your project root.
 
-```ts
-import { agent, step, workflow } from "@foundry.sh/marbles";
-import { z } from "zod";
-
-const command = z.object({ exitCode: z.number() });
-const lint = step("lint").exec("bun run lint", { throwOnError: false });
-const tests = step("tests").exec("bun run test", { throwOnError: false });
-
-export const reviewer = agent({
-  prompt: "Review the uncommitted changes. Do not edit files.",
-});
-const review = step("review").do(
-  async () => (await reviewer.generate("Review `git diff HEAD`.")).text
-);
-
-const verdict = step("verdict")
-  .input(z.object({ lint: command, review: z.string(), tests: command }))
-  .do((input) => input);
-
-export const prePush = workflow("pre-push")
-  .parallel({ lint, review, tests })
-  .next(verdict);
+```sh
+marbles trigger pre-push
 ```
 
-`marbles trigger pre-push` runs lint, tests, and the review at the same time,
-then prints all three results. History stays local so you can inspect every
-step later in the dashboard. [First automation](/marbles/get-started/quickstart)
-builds this file one piece at a time, starting with a version that needs no
-model account.
+Each branch of `.parallel()` has a name. On success, `lint` and `tests` hold
+the command results and `review` holds the agent's reply. A nonzero exit from
+either command fails the workflow. Only the review needs a model.
+
+[First automation](/marbles/get-started/quickstart) builds this example one
+step at a time. Once it works in your project, you can change how the review
+runs without rewriting the checks.
+
+| What you want to do | Where to start |
+| --- | --- |
+| Ask OpenCode for the review | Set [`provider: "opencode"`](/marbles/core/agents/providers#built-in-providers) on the reviewer. |
+| Reuse the team's review checklist across harnesses | Write a [portable prompt](/marbles/core/agents/prompts-and-skills) with a skill reference. |
+| Try a fix without editing your checkout | Give a [sandbox](/marbles/core/environments/sandboxes) a copy-on-write mount. |
+| Switch to Codex when Claude's weekly quota runs low | Read [`usage.share("claude-code")`](/marbles/core/agents/models-and-usage) and call `reviewer.extend({ provider })`. |
+| Wait for a human before pushing | Start a separate step with [`run.ask.approval`](/marbles/core/runtime/approvals). |
 
 ## From scripts to continuous loops
 
-Once a ritual has a name, you can trigger it on a clock (`schedule`), on file
+You can start the same workflow on a clock (`schedule`), on file
 or HTTP changes (`monitor`), through your coding agent (`marbles mcp`), or
 reactively from a workspace `tasks` backlog (`observe` + keyed `run.enqueue`):
 

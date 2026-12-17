@@ -1,56 +1,48 @@
 ---
 import Arrow from "../components/arrow.astro";
-import Dialects from "../components/dialects.astro";
-import Snippet from "../components/marbles-snippet.astro";
+import ProductHeader from "../components/product-header.astro";
+import PromptComparison from "../components/prompt-comparison.astro";
+import PromptEditor from "../components/prompt-editor.astro";
 import SiteLayout from "../layouts/site-layout.astro";
 import { site } from "../site";
-
-const docs = `${site.docs}prompts`;
-const source = `import { prompt } from "@foundry.sh/marbles";
-
-export const review = prompt\`$review-checklist @src/cart.ts and ask @"reviewer (agent)".\`;`;
+import "../styles/prompts.css";
 ---
-<SiteLayout title="Prompts — Foundry" description="Write one portable prompt in TypeScript and see how Claude Code, Codex, and Pi read your skills, files, and agents.">
+<SiteLayout title="Prompts — Foundry" description="Write a prompt once in TypeScript. See how Claude Code, Codex and Pi read the same skills, files and agents, and check your references in VS Code.">
   <article class="wrap product-page">
-    <header class="product-heading">
+    <ProductHeader slug="prompts" intro="Claude Code calls a skill with a slash. Codex uses a dollar sign. Write your prompt once in TypeScript and Marbles translates the references to skills, files, and agents.">
+      <span slot="tagline">One prompt. <em>Many dialects.</em></span>
+      <a class="button down" href="#dialects">Try a prompt <Arrow /></a>
+      <a class="text-link down" href="#editor">Get the VS Code extension <Arrow /></a>
+    </ProductHeader>
+
+    <PromptComparison />
+
+    <section id="skills" aria-labelledby="skills-heading">
+      <img src="/art/pencil-box.svg" width="960" height="640" alt="A wooden pencil box with its lid slid open to reveal pencils and a ruler. An eraser and a sharpened pencil lie beside it." loading="lazy" />
       <div>
-        <h1>Prompts</h1>
-        <p class="product-page-intro">A skill, a file, and a second pair of eyes. Write the request once in TypeScript and let Marbles put it in the language of the harness you choose.</p>
-        <div class="actions">
-          <a class="button" href={docs}>Read the docs <Arrow /></a>
-          <a class="text-link" href={`${docs}/editor#install`}>Get the VS Code extension <Arrow /></a>
-        </div>
-      </div>
-      <img src="/art/telephone.svg" width="640" height="460" alt="" />
-    </header>
-    <section>
-      <div>
-        <h2>On one end <em>of the line.</em></h2>
-        <p>Use the <code>prompt</code> tag to mark a skill with <code>$</code>, a file with <code>@</code>, and an agent by name. Here we’re asking a reviewer to check a shopping cart.</p>
-      </div>
-      <div>
-        <Snippet download="review.ts" source={source} />
-        <p>Use your own skill, file, and agent names. You’ll need to make those available to the harness that runs the review.</p>
-      </div>
-    </section>
-    <section>
-      <h2>On the <em>other end.</em></h2>
-      <div>
-        <p>Switch harnesses. Watch the skill at the beginning and the reviewer at the end. The file reference stays put.</p>
-        <Dialects withAgent />
-        <p>Marbles renders the prompt when it opens a session. Where a harness has no special notation for a reference, the name comes through in plain language.</p>
-        <a class="text-link" href={`${site.docs}marbles/core/agents/prompts-and-skills`}>Use a prompt in Marbles <Arrow /></a>
-      </div>
-    </section>
-    <section>
-      <h2>At your <em>desk.</em></h2>
-      <div>
-        <p>Foundry Prompts for VS Code highlights references as you write. Spot the skill, agent, and file in a long instruction without having to read it from the top.</p>
+        <h2 id="skills-heading">A style guide <em>in one word.</em></h2>
+        <p>If you find yourself typing “leave the code samples alone” every time you ask for a review, put that rule in a skill.</p>
+        <p>Keep your team’s editing rules in <code>skills/proofread/SKILL.md</code>. Give your Marbles agent the skill and you can use <code>$proofread</code> on anything from a release note to a whole guide.</p>
         <div class="product-page-links">
-          <a class="text-link" href={`${docs}/editor`}>See the editor examples <Arrow /></a>
-          <a class="text-link" href={`${docs}/lint`}>Check your prompts <Arrow /></a>
+          <a class="text-link" href={`${site.docs}marbles/core/agents/prompts-and-skills`}>Use skills in Marbles <Arrow /></a>
+          <a class="text-link" href={`${site.docs}prompts`}>Read the Prompts guide <Arrow /></a>
         </div>
       </div>
     </section>
+
+    <PromptEditor />
   </article>
 </SiteLayout>
+
+<script>
+  import "../components/prompt-page";
+</script>
+
+<style>
+  #skills { align-items: center; grid-template-columns: minmax(0,1fr) minmax(0,1.15fr); }
+  #skills img { width: 100%; max-width: 485px; height: auto; justify-self: center; }
+  @media (max-width: 940px) {
+    #skills { grid-template-columns: minmax(0,1fr); }
+    #skills img { width: min(84%, 360px); }
+  }
+</style>

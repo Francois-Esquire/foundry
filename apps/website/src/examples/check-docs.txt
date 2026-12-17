@@ -1,0 +1,23 @@
+import { agent, artifact, feed, step } from "@foundry.sh/marbles";
+import { z } from "zod";
+
+const editor = agent({
+  prompt: "Flag outdated claims and suggest fixes. Do not edit files.",
+});
+const report = artifact({ name: "Docs review", type: "application/json" });
+const finding = z.object({
+  claim: z.string(),
+  file: z.string(),
+  fix: z.string(),
+});
+export const checkDocs = step("check-docs").do(async () => {
+  const { output } = await editor.generate(
+    "Compare `git diff HEAD` with the README and docs/.",
+    { output: z.object({ findings: z.array(finding) }) }
+  );
+  const version = await report.write({
+    "docs.json": JSON.stringify(output, null, 2),
+  });
+  await feed.post({ artifact: version, title: "Docs review" });
+  return output.findings;
+});

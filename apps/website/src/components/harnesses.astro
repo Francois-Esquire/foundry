@@ -1,0 +1,157 @@
+---
+import { site } from "../site";
+import Arrow from "./arrow.astro";
+
+const harnesses = [
+  {
+    id: "claude-code",
+    name: "Claude Code",
+    setup:
+      "Requires the claude CLI on your PATH plus @anthropic-ai/claude-agent-sdk and @anthropic-ai/sdk (uses your login or ANTHROPIC_API_KEY).",
+  },
+  {
+    id: "codex",
+    name: "Codex",
+    setup:
+      "Requires the codex CLI on your PATH, using your Codex login or OPENAI_API_KEY.",
+  },
+  {
+    id: "pi",
+    name: "Pi",
+    setup: "Uses the pi CLI on your PATH with a model configured.",
+  },
+  {
+    id: "opencode",
+    name: "OpenCode",
+    setup: "Uses the opencode CLI connected to whichever model you choose.",
+  },
+  {
+    id: "antigravity",
+    name: "Antigravity",
+    setup: "Uses the Antigravity CLI (agy) on your PATH.",
+  },
+  {
+    id: "hermes",
+    name: "Hermes",
+    setup: "Uses hermes-acp or the Hermes Agent CLI on your PATH.",
+  },
+  {
+    id: "cursor",
+    name: "Grok Build (Cursor)",
+    setup:
+      "Install @cursor/sdk with a Grok Build login or API key. The Cursor SDK gives this provider its ID.",
+  },
+];
+---
+<section id="harnesses" aria-labelledby="harnesses-heading">
+  <div>
+    <h2 id="harnesses-heading">What we <em>support.</em></h2>
+    <p><a href={`${site.repository}/tree/main/packages/models`}><code>@foundry/models</code></a> connects Foundry tools to seven coding harnesses, opt-in API gateways, and your own custom providers.</p>
+    <p>Every harness is opt-in. Install its optional SDK in your workspace or keep its CLI on your <code>PATH</code>, and Marbles detects it automatically without bundling vendor SDKs you don’t use.</p>
+    <div class="product-page-links">
+      <a class="text-link" href={`${site.docs}marbles/core/agents/providers#built-in-providers`}>Provider setup <Arrow /></a>
+      <a class="text-link" href={`${site.docs}marbles/core/agents/providers#write-a-custom-provider-plugin`}>Custom plugins <Arrow /></a>
+    </div>
+  </div>
+  <div class="roster">
+    <ul role="list" class="harness-grid">
+      {harnesses.map(({ id, name, setup }) => (
+        <li data-provider={id}>
+          <div class="harness-title">
+            <span class="harness-name">
+              <svg aria-hidden="true" width="22" height="22"><use href={`/art/harnesses.svg#${id}`} /></svg>
+              <span>{name}</span>
+            </span>
+            <code>{id}</code>
+          </div>
+          <p>{setup}</p>
+        </li>
+      ))}
+      <li class="custom-provider">
+        <div class="harness-title">
+          <span class="harness-name">
+            <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M12 8v8M8 12h8" />
+            </svg>
+            <span>Custom provider</span>
+          </span>
+          <code>defineProvider</code>
+        </div>
+        <p>Wrap your own model, internal endpoint, or agent runtime with <code>defineProvider</code> and register it in <code>.foundry/marbles/index.ts</code>.</p>
+      </li>
+    </ul>
+    <p class="gateways">Need direct HTTP routing? Enable opt-in plugins for <strong>Vercel AI Gateway</strong> (<code>vercel</code>) or any <strong>OpenAI-compatible gateway</strong> (<code>gateway</code>). Runs stay on disk locally.</p>
+  </div>
+</section>
+
+<style>
+  #harnesses {
+    align-items: start;
+  }
+  .harness-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 24px 6%;
+    padding: 0;
+    margin: 0;
+    list-style: none;
+  }
+  .harness-grid li {
+    padding-top: 16px;
+    border-top: 1px solid #1c1a1726;
+  }
+  .harness-title {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .harness-name {
+    display: inline-flex;
+    gap: 0.45em;
+    align-items: center;
+    font: italic clamp(21px, 1.8vw, 28px) / 1.15 var(--book);
+    color: var(--ink);
+    letter-spacing: -0.02em;
+  }
+  .harness-name svg {
+    flex: none;
+    fill: currentColor;
+  }
+  .custom-provider .harness-name svg {
+    fill: none;
+  }
+  .harness-grid li[data-provider="claude-code"] svg {
+    transform: scale(1.16);
+  }
+  .harness-grid li[data-provider="pi"] svg {
+    padding: 2px;
+  }
+  .harness-title code {
+    flex: none;
+    font: 12px / 1.4 var(--mono);
+    color: var(--muted);
+  }
+  .harness-grid p {
+    margin: 10px 0 0;
+    font-size: clamp(14px, 1.05vw, 16px);
+    line-height: 1.55;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+  }
+  .gateways {
+    margin: 28px 0 0;
+    padding-top: 16px;
+    font-size: clamp(14px, 1.05vw, 16px);
+    line-height: 1.6;
+    color: var(--muted);
+    border-top: 1px solid #1c1a1726;
+  }
+  @media (max-width: 740px) {
+    .harness-grid {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 20px;
+    }
+  }
+</style>

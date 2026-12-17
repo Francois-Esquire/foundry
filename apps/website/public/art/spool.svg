@@ -8,7 +8,7 @@
   width="720"
   xmlns="http://www.w3.org/2000/svg"
 >
-  <title>A paper kite trailing three bows above a wooden spool</title>
+  <title>A paper kite trailing four bows above a wooden spool</title>
   <defs>
     <pattern
       height="9"
@@ -17,10 +17,7 @@
       patternUnits="userSpaceOnUse"
       width="5"
     >
-      <path d="M1 0v9m2-3v3" stroke-width=".65" />
-    </pattern>
-    <pattern height="5" id="thread" patternUnits="userSpaceOnUse" width="90">
-      <path d="M-3 1Q34 4 91 1M0 3q42 3 95-.3" stroke-width=".8" />
+      <path d="M1 0v9m2-3v3" stroke-width=".95" />
     </pattern>
     <g fill="#f4f1ea" id="bow" stroke-width="1.4">
       <path d="M0 1Q-3-7-6-13q6 2 13-1L2 0 9 13q-7-3-14 1Z" />
@@ -33,19 +30,14 @@
       <path d="M-65 0v9c1 14 30 23 66 23S65 21 65 9V0" fill="url(#hatch)" />
       <ellipse fill="#f4f1ea" rx="65" ry="23" />
       <path
-        d="M-60-4C-77 20 42 34 61 4M-50 3Q-41 15 6 16M39-13q-35-14-83 0M-64 10q11 19 71 18M15 24q44-5 48-17"
-        stroke-width="1"
+        d="M-60-4C-77 20 42 34 61 4M-50 3Q-41 15 3 16M34-14q-32-10-71-1M-63 10q11 15 46 18M15 24q34-3 44-13"
+        stroke-width="1.25"
       />
     </g>
   </defs>
   <path
-    d="M50 426q35-14 113-20l-32 6 83-6-37 8 130-6-62 8 99 3-80 4 22 4-97-1-52 10 30-9-89 7 41-10Z"
-    fill="url(#hatch)"
-    stroke="none"
-  />
-  <path
-    d="m32 433 134-13m-97 4 78-5m-48 12 90-8m47 4 95-6m-127 13 59-5m19-13 55-2m-234 27 41-4m-84-27 45 1"
-    stroke-width="1.1"
+    d="M66 423l59 1m-41 5 113 1m-94 4 103 1m-82 4 91 1m-74 4h38m4-15 35-1"
+    stroke-width="1.4"
   />
   <path d="M197 335C102 149 293 190 463.44 107.9" stroke-width="1.7" />
   <path
@@ -60,20 +52,31 @@
       stroke-width="2"
     />
     <path
-      d="M-46-57q5 33-7 108c0 21 104 26 106 0Q42-6 47-57Z"
-      fill="url(#thread)"
-      stroke-width="1.6"
+      d="M-45-57q2 36-8 108 3 15 52 17 48 0 54-17Q42-6 47-57Z"
+      fill="#f4f1ea"
+      stroke-width="2.2"
     />
     <path
-      d="M-44-47q45 25 91 4m-92 2q45 20 90 6m-90 3q43 19 89 8m-90-2q45 16 90 10m-91-4q25 23 92 9M-46-6q63 35 92 2M-47 3Q9 28 45 3m-93 8q37 26 94 4m-94 0q28 27 95 4m-96 7q57 23 97-1m-99 12q59 25 100 0m-97 8q46 21 97-1m-99 3q43 25 100 3M-43-21l91 45M-49 35l94-58M-51 43 43-8M-43-4l92 56M-41-9l91 57M-43 17 43-24"
-    />
-    <path
-      d="M-44-53q31 15 54 11L-21 65l-21-4-9-6Q-39 1-44-53"
+      d="M-45-56q54 27 91 4v8q-42 27-81 6l-4 51-4 49-10-9q10-74 8-109Z"
       fill="url(#hatch)"
+      stroke="none"
     />
     <path
-      d="M-48 61q38 20 93 4M-47 58q32 21 92 3m-86-1q43 17 88-1"
+      d="M-45-42q38 25 90 5M-44-32q35 23 89 5M-44-23q36 22 89 3M-45-15q31 24 91 2M-46-5q32 23 92 2M-47 4q40 19 94 0M-48 14q48 19 96-1M-49 23q36 19 99-1M-50 30q39 24 101 0M-51 39q41 22 103 1M-52 46q50 27 104 1"
       stroke-width="1.4"
+    />
+    <path
+      d="M-44-28q13 8 25 10M-46-2q9 7 17 8M24 7l22-6M-48 18q8 7 23 7m49 27 27-8M-47 58q37 20 90 4"
+      stroke-width="1.15"
+    />
+    <path
+      d="M-45-36q52 47 97 69M-45-30q44 40 97 70M-49 30q55-12 95-51"
+      stroke="#f4f1ea"
+      stroke-width="5"
+    />
+    <path
+      d="M-45-36q52 47 97 69M-45-30q44 40 97 70M-49 30q55-12 95-51"
+      stroke-width="1.7"
     />
     <use href="#lip" y="-72" />
     <ellipse cy="-72" fill="#28241e" rx="20" ry="7" />
@@ -84,12 +87,12 @@
     />
   </g>
   <path
-    d="M413 138Q395 182 365 145C312 77 288 164 234 106Q206 74 177 93"
+    d="M410 146Q392 176 369 150C314 78 286 161 234 106Q206 74 177 93"
     stroke-width="1.8"
   />
   <use href="#bow" transform="translate(376 157) rotate(32)" />
-  <use href="#bow" transform="translate(324 119) rotate(10) scale(.95)" />
-  <use href="#bow" transform="translate(263 123) rotate(20) scale(.88)" />
+  <use href="#bow" transform="translate(324 118) rotate(10) scale(.95)" />
+  <use href="#bow" transform="translate(263 124) rotate(20) scale(.88)" />
   <use href="#bow" transform="translate(215 90) rotate(23) scale(.7)" />
   <g transform="translate(515 95) rotate(64)">
     <path
@@ -97,7 +100,11 @@
       fill="#f4f1ea"
       stroke-width="2.4"
     />
-    <path d="M0-82V115L-85-14Q-34-39 0-82" fill="url(#hatch)" opacity=".42" />
+    <path
+      d="M-84-16Q-33-39 0-82L-34-39ZM-84-14-1 116-16 76Z"
+      fill="url(#hatch)"
+      stroke="none"
+    />
     <path
       d="M0-83 1 119M-86-15Q-3-48 87-15M-86-15Q-6-44 87-15M-3-83l2 202"
       stroke-width="1.55"

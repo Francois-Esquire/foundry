@@ -1,19 +1,22 @@
 ---
 title: Editor support
-description: Highlight skills, agents, files, commands, and variables referenced in Claude Code, Codex, and Pi prompts inside VS Code with Foundry Prompts.
+description: Highlight skills, agents, files, commands, and variables across Marbles harnesses in VS Code with Foundry Prompts.
 ---
 
-The Foundry Prompts extension for VS Code colours each thing a prompt
-references: skills, agents, files, commands, templates, arguments, harness
-variables, and shell. It reads each harness's own notation, so `/code-review`
-in a Claude Code prompt, `$code-review` in a Codex prompt, and
-`/skill:code-review` in a Pi prompt are all marked as the same skill. The
-rest of the prompt stays a plain string.
+Foundry Prompts for VS Code highlights references inside the text of a
+prompt. A skill keeps the same colour whether you write `/code-review` for
+Claude Code, `$code-review` for Codex, or `/skill:code-review` for Pi.
+The extension also reads the prompt dialects for OpenCode, Antigravity,
+Hermes, and Grok Build.
+
+In prompt templates, the extension can also tell you when a skill or agent
+is missing. For harness-specific tags in TypeScript and JavaScript,
+[configure linting](/prompts/lint) to check names as you type.
 
 <Tabs syncKey="theme">
   <Tab title="Dark">
 
-<Frame caption="One review written for each harness, in the default **2026 Dark** theme.">
+<Frame caption="One review written for three harnesses, in the default **2026 Dark** theme.">
 
 ![Claude Code, Codex, and Pi prompts in a TypeScript file, with skills, files, agents, commands, and shell each in their own colour](../_shared/prompts/harnesses-dark.png)
 
@@ -33,8 +36,18 @@ rest of the prompt stays a plain string.
 
 ## In TypeScript and JavaScript
 
-The extension highlights prompts inside the `prompts` tags, as tagged
-templates and as plain-string calls:
+Use the `prompt` tag from Marbles to write a portable prompt. VS Code
+highlights the skill, file, and agent inside the string.
+
+```typescript
+import { prompt } from "@foundry.sh/marbles";
+
+const notes = prompt`$release-notes @changes.md
+Ask @"editor (agent)" to check the draft.`;
+```
+
+If you’re writing for a particular harness, the extension also recognises
+its dialect in tagged templates and plain-string calls.
 
 ```typescript
 prompts.claude`/code-review @src/auth`;
@@ -103,6 +116,24 @@ markdown, such as a README, is not highlighted at all.
   </Tab>
 </Tabs>
 
+## Check a name in a template
+
+Suppose your project has an agent at `.claude/agents/editor.md`. If you
+type `@"edtor (agent)"` in the body of a `SKILL.md` file, the extension
+flags the unknown agent. Restore the missing letter and the error clears.
+
+By default the extension reads skills from `.claude/skills` and agents
+from `.claude/agents`. If a directory is missing, it skips checks for
+that kind of name. To use another directory or list names explicitly,
+set these options in your workspace settings.
+
+```json
+{
+  "foundry.prompts.skills": [".claude/skills", "release-notes"],
+  "foundry.prompts.agents": [".claude/agents"]
+}
+```
+
 ## What each harness reads
 
 | Reference | Claude Code | Codex | Pi |
@@ -143,12 +174,13 @@ cursor.
 
 ## Install
 
-The extension is **Foundry Prompts**, `foundry-sh.prompts`. Each release
-attaches `prompts.vsix` to a
-[`vscode-extension-v…` GitHub release](https://github.com/Francois-Esquire/foundry/releases);
-install it with **Extensions: Install from VSIX…** or
-`code --install-extension ./prompts.vsix`. Once it is on the Visual Studio
-Marketplace, `code --install-extension foundry-sh.prompts` installs it by name.
+Download [Foundry Prompts for VS Code](https://github.com/Francois-Esquire/foundry/releases/download/vscode-extension-v0.0.1/prompts.vsix).
+Version 0.0.1 includes highlighting for portable prompts, Claude Code,
+Codex, and Pi.
+
+In the Command Palette, run **Extensions: Install from VSIX…** and select
+`prompts.vsix`. From a terminal in the download directory, you can run
+`code --install-extension ./prompts.vsix` instead.
 
 To build and install it from a Foundry checkout:
 
@@ -167,9 +199,9 @@ newer take the same file through their own CLI.
 
 ## Limits
 
-- **Highlighting only.** A skill or agent looks the same whether or not it
-  exists. [Linting](/prompts/lint) checks them, through the ESLint, Oxc, or
-  Biome extension.
+- **Prompts in code.** The extension highlights references in TypeScript
+  and JavaScript. To check skill and agent names in harness-specific tags,
+  use the [ESLint or Oxlint rules](/prompts/lint).
 - **Custom dialect keys.** `mine.house` from `assemble` is not highlighted,
   because nothing in the source says which harness it is.
 - **Command files.** VS Code opens `.claude/commands/*.md` as plain markdown,

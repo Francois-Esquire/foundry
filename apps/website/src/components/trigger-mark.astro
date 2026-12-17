@@ -1,0 +1,22 @@
+---
+interface Props {
+  kind: "schedule" | "monitor" | "observe";
+}
+const { kind } = Astro.props;
+---
+{kind === "schedule" && (
+  <g>
+    <circle r="12"/>
+    <path d="M0-8v8h-8m7-10h2M0 9v1m9-10h1"/>
+  </g>
+)}
+{kind === "monitor" && (
+  <path d="M-9-12H2l7 7v17H-9Zm11 0v7h7M-5 0h9m-9 4h10m-10 4h6"/>
+)}
+{kind === "observe" && (
+  <g>
+    <path d="M-16 0Q0-19 16 0 0 19-16 0Z"/>
+    <circle r="6"/><circle r="2" fill="currentColor"/>
+    <path d="M0-13v-3m-10 6-2-3m22 3 2-3"/>
+  </g>
+)}

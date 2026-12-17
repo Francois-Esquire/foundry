@@ -1,39 +1,186 @@
 ---
-import schema from "../../../../modules/template/template/packages/database/src/schema.ts?raw";
 import Arrow from "../components/arrow.astro";
-import Snippet from "../components/marbles-snippet.astro";
 import ProductHeader from "../components/product-header.astro";
+import WorksBrief from "../components/works-brief.astro";
 import SiteLayout from "../layouts/site-layout.astro";
 import { site } from "../site";
 ---
-<SiteLayout title="Works — Foundry" description="Build and run sandboxed desktop apps called Modules in Works, a Foundry research project.">
-  <article class="wrap product-page">
-    <ProductHeader slug="works" intro="A playground for building desktop apps. Open an app’s source, change the way it works, and try the next version in a sandbox.">
-      <a class="button" href={`${site.docs}research/works`}>Run Works locally <Arrow /></a>
-      <a class="text-link" href={`${site.repository}/tree/main/apps/works`}>Browse source <Arrow /></a>
+<SiteLayout
+  title="Works — Software your team can change — Foundry"
+  description="Build desktop apps with AI and adapt them to the way your team works. Try an example and see how Works keeps each app in its own sandbox."
+  ogImage="/works/cover.png"
+  ogImageAlt="Works by Foundry. Software your team can change. An ink drawing of a wooden sandbox with a pail and spade."
+>
+  <article class="wrap works">
+    <ProductHeader slug="works" status="In development" intro="Build a desktop app with AI or customize one you already use in Works. Describe what you need in plain language, try the result, and decide what to keep.">
+      <span slot="tagline">Software your team <em>can change.</em></span>
+      <a class="button down" href="#example">Try an example <Arrow /></a>
+      <a class="text-link down" href="#teams">For organizations <Arrow /></a>
     </ProductHeader>
-    <section>
+
+    <section class="spread reverse" id="example" aria-labelledby="example-heading">
       <div>
-        <h2>Give a note <em>a star.</em></h2>
-        <p>Each app in Works is a Module. The starter opens with a simple counter. Dig into its database and you’ll find a table for notes, too.</p>
-        <p>Say you want to mark your favorites. Where would you put the star in this table?</p>
+        <h2 id="example-heading">Could we add <em>a button for that?</em></h2>
+        <p>Each app in Works is a <strong>Module</strong>. Say you use the Documents Module to take notes during customer interviews. After the fifth call, you ask Works for a shortcut.</p>
+        <blockquote>“Add a button that turns my notes into a brief. Pull out the customer’s goal, what got in the way, and what they asked for.”</blockquote>
       </div>
+      <WorksBrief />
+      <p>AI makes the change in a draft. Try the button, ask for adjustments, and save a new version when you’re happy with it. The previous version stays intact.</p>
+    </section>
+
+    <section class="spread" id="connections" aria-labelledby="connections-heading">
       <div>
-        <Snippet source={schema} path="modules/template/template/packages/database/src/schema.ts" />
-        <a class="text-link" href={`${site.repository}/tree/main/modules/template/template`}>Open the starter code <Arrow /></a>
+        <h2 id="connections-heading">AI built into <em>the app itself.</em></h2>
+        <p>Connect an AI model to Works once and choose which Modules can use it. Documents can summarize an interview. Sheets can suggest a formula.</p>
+        <p>Your new button can use that same connection. <a href="/marbles/">Marbles</a>, the engine inside Works, runs the task. Anyone using your version can draft a brief without remembering a prompt or opening a separate chat.</p>
+      </div>
+      <img src="/art/wind-up-bird.svg" width="960" height="640" loading="lazy" alt="A tin bird with a winding key in its back steps toward a few grains of wheat." />
+    </section>
+
+    <section class="spread reverse" id="teams" aria-labelledby="teams-heading">
+      <div>
+        <p class="status">For enterprise teams <em>In development</em></p>
+        <h2 id="teams-heading">One Module. <em>Many versions.</em></h2>
+        <p>Product wants a brief after a customer call. Sales wants a follow-up email. Both teams could start with Documents and make a version of their own.</p>
+        <p>We’re building a way to share a specific version with colleagues. They’ll get the Module. Your interview notes and private drafts stay with you.</p>
+        <h3>Ready for a wider rollout?</h3>
+        <p>Your IT team will be able to set up connections and policies in advance, review new versions, and distribute approved Modules through a company catalog.</p>
+      </div>
+      <img src="/art/traveling-theater.svg" width="960" height="640" loading="lazy" alt="A toy theater folds open to reveal a sailboat at sea and a windmill on a hill." />
+    </section>
+
+    <section class="spread" id="security" aria-labelledby="security-heading">
+      <h2 id="security-heading">Change the app. <em>Keep the rules.</em></h2>
+      <div>
+        <p>Every Module runs in its own sandbox, even after someone customizes it. You decide which files it can open and which services it can reach. You can revoke access at any time.</p>
+        <p>Suppose someone adds a “Send to Sales” button. The new version still needs permission to send the brief to your customer database. Works keeps your sign-in details outside the Module.</p>
       </div>
     </section>
-    <section>
-      <h2>Try it in a sandbox.</h2>
+
+    <section class="spread" id="modules" aria-labelledby="modules-heading">
       <div>
-        <p>Edit a draft and review the diff before you build. Your last release stays intact while you experiment. Works builds the next release in a sandbox without access to your vault credentials.</p>
-        <p>Works is a research project. You’ll need a Foundry checkout, Bun, and Microsandbox. Two larger examples are included in the repository.</p>
-        <div class="product-page-links">
-          <a class="text-link" href={`${site.repository}/tree/main/modules/documents`}>Documents <Arrow /></a>
-          <a class="text-link" href={`${site.repository}/tree/main/modules/sheets`}>Sheets <Arrow /></a>
-          <a class="text-link" href={`${site.docs}research/works/modules`}>How Modules work <Arrow /></a>
-        </div>
+        <h2 id="modules-heading">Little worlds <em>of their own.</em></h2>
+        <p>Choose the Modules you need and install them individually.</p>
+        <h3>Documents</h3>
+        <p>Write up an interview, ask for a summary, or have AI revise a passage you’ve selected.</p>
+        <h3>Sheets</h3>
+        <p>Keep expenses on one sheet and a budget on another. Change a train fare and watch the trip total update.</p>
+        <h3>Swiss Army Knife <small>In development</small></h3>
+        <p>Pull text from a PDF or turn a PNG into a JPEG on your computer, without uploading your file to a website.</p>
+      </div>
+      <figure>
+        <img src="/art/house-of-little-worlds.svg" width="960" height="640" loading="lazy" alt="The windmill room sits beside its empty slot in a wooden house. A printing press and a music box have rooms of their own." />
+        <figcaption>
+          <em>Music</em> is up next.
+          <svg aria-hidden="true" viewBox="0 0 80 64" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 58C36 60 63 45 69 19m-12 9L69 18l5 15" />
+          </svg>
+        </figcaption>
+      </figure>
+    </section>
+
+    <section id="participate" aria-labelledby="participate-heading">
+      <img src="/art/envelope.svg" alt="" width="600" height="410" loading="lazy" />
+      <h2 id="participate-heading">Help us <em>shape Works.</em></h2>
+      <p>Works is open source and still in development. Try the early build, or tell us about a task your team keeps doing by hand. What would you put behind a button?</p>
+      <div class="actions">
+        <a class="button" href={`${site.repository}/issues/new?template=change.md&title=An+idea+for+Works`}>Share an idea on GitHub <Arrow /></a>
+        <a class="text-link" href={`${site.docs}research/works#run-works-from-a-checkout`}>Try the development build <Arrow /></a>
       </div>
     </section>
   </article>
 </SiteLayout>
+
+<style>
+  .works {
+    font-size: clamp(16px, 1.29vw, 20px);
+  }
+  .spread {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: center;
+    gap: 8%;
+  }
+  .reverse > div:first-child { grid-area: 1 / 2; }
+  .status em, small {
+    font: italic clamp(18px, 1.5vw, 23px) var(--book);
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  section {
+    padding-block: clamp(50px, 6.1vw, 98px);
+    scroll-margin-top: 18px;
+  }
+  h2 {
+    margin-bottom: 22px;
+    font-size: clamp(42px, 4.15vw, 68px);
+    line-height: 1.02;
+  }
+  .spread h2 em { display: block; }
+  #security h2 { margin: 0; }
+  #example { row-gap: 18px; }
+  @media (min-width: 841px) {
+    #example > :global(figure) { grid-area: 1 / 1 / 3; }
+    #example > div { align-self: end; }
+    #example > p { align-self: start; }
+  }
+  h3 {
+    margin-block: 24px 6px;
+    font: clamp(26px, 2.25vw, 36px) / 1.15 var(--book);
+    letter-spacing: -.025em;
+  }
+  small { display: inline-block; margin-left: .25em; letter-spacing: 0; }
+  strong { color: var(--ink); }
+  section p + p { margin-top: 16px; }
+  blockquote {
+    margin: 18px 0 0;
+    font: italic clamp(23px, 2vw, 31px) / 1.28 var(--book);
+    letter-spacing: -.018em;
+    text-wrap: pretty;
+  }
+  .status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 14px;
+    margin-bottom: 16px;
+    color: var(--ink);
+    font-size: 15px;
+    font-weight: 600;
+  }
+  .actions { margin-top: 26px; gap: 6px 24px; }
+  img { display: block; width: 100%; height: auto; }
+  .spread > img, figure { justify-self: center; width: 110%; }
+  figcaption {
+    position: relative;
+    width: 55%;
+    padding-right: .4em;
+    text-align: right;
+    font: clamp(20px, 1.7vw, 27px) / 1.25 var(--book);
+  }
+  figcaption svg {
+    position: absolute;
+    width: 18%;
+    bottom: .55em;
+    left: 100%;
+  }
+  #participate {
+    max-width: 660px;
+    margin: auto;
+    text-align: center;
+    text-wrap: balance;
+    padding-bottom: 40px;
+  }
+  #participate img { width: 152px; margin: 0 auto 18px; }
+  #participate p { text-wrap: balance; }
+  #participate .actions { justify-content: center; }
+  @media (max-width: 840px) {
+    .spread { grid-template-columns: minmax(0, 1fr); gap: 28px; }
+    .reverse > div:first-child { grid-area: auto; }
+    .spread > img, figure { width: min(100%, 460px); }
+    .spread > div { width: min(100%, 550px); justify-self: center; }
+    h2 { font-size: clamp(38px, 7.8vw, 52px); }
+    .actions { gap: 4px 18px; }
+    section { padding-block: 36px; }
+  }
+</style>

@@ -1,0 +1,89 @@
+---
+import Arrow from "./arrow.astro";
+---
+<figure aria-label="An example of a custom button in Documents">
+  <div class="sheet">
+    <svg class="clip" viewBox="0 0 42 91" fill="none" aria-hidden="true">
+      <path d="M10 38V19C10 1 34 1 34 18v53c0 21-30 21-30 0V25c0-14 21-14 21 0v42c0 8-11 8-11 0V32" stroke="currentColor" stroke-width="4.5" stroke-linecap="round" />
+      <path d="M10 38V19C10 1 34 1 34 18v53c0 21-30 21-30 0V25c0-14 21-14 21 0v42c0 8-11 8-11 0V32" stroke="var(--paper)" stroke-width="1.6" stroke-linecap="round" />
+    </svg>
+    <input id="draft-brief" type="checkbox" aria-controls="interview brief" />
+    <div id="interview">
+      <h3>Interview notes</h3>
+      <p>“I needed to invite twelve people to the pilot. I had to copy and paste each email address separately. Could I just paste the whole list at once?”</p>
+    </div>
+    <div id="brief">
+      <h3>Product brief</h3>
+      <p><strong>Goal</strong> Invite twelve people to a pilot.</p>
+      <p><strong>Obstacle</strong> Only one address at a time.</p>
+      <p><strong>Request</strong> Let people paste a list of email addresses.</p>
+    </div>
+    <label for="draft-brief">
+      <span>Draft a brief <Arrow /></span>
+      <span><Arrow /> Back to notes</span>
+    </label>
+  </div>
+</figure>
+
+<style>
+  figure {
+    width: min(92%, 490px);
+    margin: 24px auto;
+    font: clamp(16px, 1.27vw, 19px) / 1.5 Inter, sans-serif;
+  }
+  .sheet {
+    position: relative;
+    isolation: isolate;
+    display: grid;
+    padding: clamp(24px, 3vw, 48px);
+    padding-top: clamp(38px, 3vw, 48px);
+  }
+  .sheet::before, .sheet::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: var(--paper);
+    border: 1.5px solid;
+    border-radius: 2px 4px 1px 3px;
+  }
+  .sheet::before {
+    transform: rotate(-4deg) translate(-2%, 1%);
+    background: repeating-linear-gradient(118deg, transparent 0 4px, #1c1a1755 4px 5px), var(--paper);
+  }
+  .sheet::after { transform: rotate(1.3deg); }
+  .clip {
+    position: absolute;
+    top: -20px;
+    right: 8%;
+    width: clamp(27px, 3vw, 42px);
+    transform: rotate(11deg);
+  }
+  .sheet div { grid-area: 1 / 1; }
+  h3 {
+    margin-bottom: .4em;
+    font: 400 clamp(30px, 2.9vw, 48px) / 1.08 var(--book);
+    letter-spacing: -.03em;
+  }
+  p { line-height: 1.55; }
+  p + p { margin-top: .4em; }
+  strong { color: var(--ink); margin-right: .22em; }
+  input { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+  input:checked ~ #interview, input:not(:checked) ~ #brief { visibility: hidden; }
+  label {
+    justify-self: start;
+    margin-top: 1.25em;
+    cursor: pointer;
+    border: 1.5px solid var(--ink);
+    border-radius: 7px;
+    padding: 10px 16px;
+    font-weight: 600;
+    font-size: 15px;
+  }
+  label:hover { background: var(--ink); color: var(--paper); }
+  label span { display: flex; gap: 12px; align-items: center; }
+  label span:last-child :global(svg) { transform: rotate(180deg); }
+  input:checked ~ label span:first-child,
+  input:not(:checked) ~ label span:last-child { display: none; }
+  input:focus-visible ~ label { outline: 2px solid; outline-offset: 4px; }
+</style>

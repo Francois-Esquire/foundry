@@ -21,6 +21,10 @@
   --plate-left: #e2ddd1;
   --plate-right: #cbc4b4;
   --header: clamp(82px, 7.2vw, 112px);
+  --page-top: clamp(48px, 6vw, 112px);
+  --eyebrow-size: clamp(22px, 2vw, 32px);
+  --eyebrow-gap: clamp(4px, 0.45vw, 8px);
+  --eyebrow-space: calc(var(--eyebrow-size) * 1.1 + var(--eyebrow-gap));
   --mono: ui-monospace, "SF Mono", Menlo, monospace;
   color: var(--ink);
   background: var(--paper);
