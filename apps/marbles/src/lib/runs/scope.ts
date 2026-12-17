@@ -395,7 +395,7 @@ export class RunScope {
   worktreeRoots(): readonly string[] {
     const roots: string[] = [];
     for (const environment of this.#environments) {
-      if (environment.worktree !== null) {
+      if (environment.worktreeOwned && environment.worktree !== null) {
         roots.push(environment.worktree.root);
       }
     }

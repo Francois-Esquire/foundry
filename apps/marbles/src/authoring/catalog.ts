@@ -53,6 +53,7 @@ const DEFAULT_PROVIDER_IDS: ReadonlySet<string> = new Set([
   "antigravity",
   "hermes",
   "cursor",
+  "opencode",
 ]);
 
 export class Catalog {

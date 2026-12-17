@@ -1,0 +1,198 @@
+<svg
+  fill="none"
+  height="640"
+  stroke="#241f1a"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+  stroke-width="2.4"
+  viewBox="0 0 640 426.667"
+  width="960"
+  xmlns="http://www.w3.org/2000/svg"
+>
+  <title>A glass jar on its side with striped marbles rolling out</title>
+  <defs>
+    <pattern
+      height="14"
+      id="shade"
+      patternTransform="rotate(28)"
+      patternUnits="userSpaceOnUse"
+      width="5.4"
+    >
+      <path d="M1 0v14m2-12v5" stroke-width="1" />
+    </pattern>
+    <g id="ball">
+      <circle fill="#f4f1ea" r="31" />
+      <path
+        d="M-26-9q4-13 17-17m7-1 7 1M-24 13q13 19 33 13m7-4q9-6 11-20"
+        stroke-width="1.2"
+      />
+      <path
+        d="M-27 5l5 11m-2-12 6 13m-2-4 7 9m-3-9 5 7m1-2 4 6m4-4 2 6m4-5 1 5m5-6-1 5m6-10-2 7m5-5 5-11"
+        stroke-width="1"
+      />
+    </g>
+    <g id="ribbon">
+      <path
+        d="M-29-8C-12-25 5 13 27-15 27-2 14 17-3 12-15 10-23 3-29-8Z"
+        fill="#241f1a"
+        stroke-width="1.4"
+      />
+      <path d="M-29-7Q-4 34 24 0M-20-16C-6-19 7 6 22-15" stroke-width="1.45" />
+      <path d="M-14-8Q5 9 20-5" stroke="#f4f1ea" stroke-width="1.3" />
+    </g>
+    <g fill="#f4f1ea" id="gleam" stroke="none">
+      <path d="M-23-8q1-10 13-14l2 4q-9 3-12 12Z" />
+      <circle cx="-22" cy="-2" r="1.75" />
+    </g>
+    <g id="catseye">
+      <use href="#ball" />
+      <use href="#ribbon" transform="rotate(56)" />
+      <use href="#gleam" />
+    </g>
+    <g id="wave">
+      <use href="#ball" />
+      <use href="#ribbon" transform="rotate(-12)" />
+      <use href="#gleam" />
+    </g>
+    <g id="twist">
+      <use href="#ball" />
+      <use href="#ribbon" transform="rotate(-64)" />
+      <use href="#gleam" />
+    </g>
+    <g id="curl">
+      <use href="#ball" />
+      <path
+        d="M-16 26C-10 15 8 13 6-3 5-13-7-16-9-29q13 13 20 15c22 11 9 32-27 40Z"
+        fill="#241f1a"
+        stroke-width="1.3"
+      />
+      <path d="M-15-25c4 13 29 23 1 39M-7 26q20-4 28-18" stroke-width="1.5" />
+      <path d="M-4 20Q23 5 9-8" stroke="#f4f1ea" stroke-width="1.3" />
+      <use href="#gleam" />
+    </g>
+    <g id="footprint" stroke-width="1.15">
+      <path d="M-25 30q22-6 50 0l-8 4-29 1Z" fill="url(#shade)" stroke="none" />
+      <path d="M-39 31l54-1m-34 4 59-1m-49 4 31-1m-12-7h23m-12 3h23" />
+    </g>
+    <g id="thread">
+      <path
+        d="M0-78C26-77 39 72 5 80l8-1C47 71 33-80 9-79Z"
+        fill="#f4f1ea"
+        stroke-width="2.2"
+      />
+      <path d="M4-75q15 6 20 53M28 5q2 50-13 68" stroke-width="1.05" />
+    </g>
+  </defs>
+  <g stroke-width="1.2">
+    <path
+      d="M241 303l238-38 88 12-87 10-150 34-47 3 12-10-45-1Z"
+      fill="url(#shade)"
+      stroke="none"
+    />
+    <path
+      d="M211 306l59-4m-35 8 62-3m-48 11 93-6m-62 16 129-27m-72 22 81-18m-53 16 61-13m-14-6 80-13m-45 11 90-13m-64 6 132-20m-82 20 44-6m-7-8 38-2m-69 8 49-3m-106 19 19-3"
+    />
+  </g>
+  <g transform="translate(225 223) rotate(-12)">
+    <path
+      d="M2-80h40c20 0 24-13 36-27q12-15 40-15h168q26 0 38 24c19 39 21 148 1 196q-10 24-38 24H116q-28 0-41-17C63 90 59 80 40 80H2Z"
+      fill="#f4f1ea"
+      stroke-width="2.9"
+    />
+    <path
+      d="M88-115q13-7 31-7h165q29 0 40 24 18 40 13 125-2-131-51-140l-138-3Z"
+      fill="url(#shade)"
+      stroke="none"
+    />
+    <path
+      d="M43 76Q66 77 83 95q13 14 36 15h177q18-1 31-21-9 34-44 33H116q-28 0-41-17Q61 84 43 80Z"
+      fill="url(#shade)"
+      stroke="none"
+    />
+    <path
+      d="M289-121c42 3 53 238-1 242M300-119c40 14 44 224 1 237M316-71c7 35 9 68 6 104M89-113c17 16 28 62 28 111"
+      stroke-width="1.65"
+    />
+    <path
+      d="M48-76c33 6 35 142 6 152M55-80q17 6 24 50M105-111c19 27 19 63 20 85m3-81 62-2m13 0h19m36 6h36m-172 10 21-1m102 6 42-2m-28 7h13m-171 15 27-2m-37 13h13m56-19 13-1m9-6 34-2M111 114l62 2m37-2h70"
+      stroke-width="1.2"
+    />
+    <path
+      d="M128-60l24-2m48 5 13-1m-5-8 7-1m52-5h21M79-25l10-2"
+      stroke-width="1.1"
+    />
+    <path d="M79 47q20 64 43 64h167q21 0 29-28" stroke-width="1.5" />
+    <g stroke-width="2.25">
+      <use href="#wave" transform="translate(167 -24) scale(.89)" />
+      <use href="#curl" transform="translate(224 -23) scale(.91)" />
+      <use href="#wave" transform="translate(86 23) scale(.88)" />
+      <use href="#twist" transform="translate(140 28) scale(.91)" />
+      <use href="#wave" transform="translate(255 25) scale(.99)" />
+      <use href="#catseye" transform="translate(196 27) scale(.92)" />
+      <use href="#twist" transform="translate(285 78) scale(.94)" />
+      <use href="#wave" transform="translate(225 79) scale(.93)" />
+      <use href="#curl" transform="translate(165 77) scale(1.02)" />
+      <use href="#twist" transform="translate(107 77) scale(.95)" />
+      <use href="#wave" transform="translate(55 48) scale(.89)" />
+    </g>
+    <path
+      d="M92-109q34 48 27 156M298-91q23 61 15 129m-2 14q-2 23-10 42"
+      stroke="#f4f1ea"
+      stroke-width="6"
+    />
+    <path
+      d="M93-108q36 45 27 159m-3 14-4 12M301-85q19 56 14 117m-2 26-4 17"
+      stroke-width="1.35"
+    />
+    <g stroke="#f4f1ea">
+      <path d="M146-31q13-5 32-5m34-2 22-1" stroke-width="3.2" />
+      <path
+        d="M152-30l25-2m38-2h15M82 25l53-3m100-6 41-2m-39 6h19"
+        stroke-width="1.7"
+      />
+    </g>
+    <use href="#thread" x="35" />
+    <use href="#thread" x="17" />
+    <path d="M0-83h10c39 1 40 165 1 166H0Z" fill="url(#shade)" />
+    <ellipse fill="#f4f1ea" rx="33" ry="83" stroke-width="3" />
+    <ellipse fill="url(#shade)" rx="27" ry="75" />
+    <path
+      d="M-25 10Q-19-58 1-62C18-63 29-6 22 42Q12 77-1 75-23 69-25 10Z"
+      fill="#f4f1ea"
+      stroke-width="1.7"
+    />
+    <path
+      d="M-26 2C-21-72 7-97 24-26Q6-93-15-27l-5 32Z"
+      fill="#241f1a"
+      stroke="none"
+    />
+    <path
+      d="M-18-12q5-28 17-39M-13 4q4-22 12-30m10-14q8 12 8 31"
+      stroke-width="1.35"
+    />
+  </g>
+  <g transform="translate(104 261) scale(.76)">
+    <use href="#footprint" />
+    <use href="#wave" />
+  </g>
+  <g transform="translate(223 273) scale(.94)">
+    <use href="#footprint" />
+    <use href="#curl" />
+  </g>
+  <g transform="translate(165 308) scale(1.08)">
+    <use href="#footprint" />
+    <use href="#wave" />
+  </g>
+  <g transform="translate(68 351) scale(.86)">
+    <use href="#footprint" />
+    <use href="#twist" />
+  </g>
+  <g transform="translate(295 318) scale(1.04)">
+    <use href="#footprint" />
+    <use href="#catseye" />
+  </g>
+  <g transform="translate(396 365) scale(.8)">
+    <use href="#footprint" />
+    <use href="#wave" />
+  </g>
+</svg>

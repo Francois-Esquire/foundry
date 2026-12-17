@@ -1,0 +1,246 @@
+<svg
+  fill="none"
+  height="640"
+  stroke="#241f1a"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+  stroke-width="2.25"
+  viewBox="0 0 640 426.667"
+  width="960"
+  xmlns="http://www.w3.org/2000/svg"
+>
+  <title>
+    A wooden school pencil box with a sliding lid, pencils, a ruler and an
+    eraser
+  </title>
+  <defs>
+    <pattern
+      height="15"
+      id="cut"
+      patternTransform="rotate(26)"
+      patternUnits="userSpaceOnUse"
+      width="5.6"
+    >
+      <path d="M.8 0v15m2-10v4" stroke-width=".86" />
+    </pattern>
+    <pattern
+      height="13"
+      id="dark"
+      patternTransform="rotate(-28)"
+      patternUnits="userSpaceOnUse"
+      width="3.8"
+    >
+      <path d="M.8 0v13m1.9-12v6" stroke-width="1.35" />
+    </pattern>
+    <pattern
+      height="7"
+      id="shadow"
+      patternTransform="rotate(63)"
+      patternUnits="userSpaceOnUse"
+      width="9"
+    >
+      <path d="M1 0v7" stroke-width="1.25" />
+    </pattern>
+    <pattern height="22" id="measure" patternUnits="userSpaceOnUse" width="40">
+      <path d="M1 0v14m10-14v6m10-6v9m10-9v6" stroke-width="1.65" />
+    </pattern>
+    <g id="pencil">
+      <path d="M0 0 39-11 285-11Q301-10 302 0T286 11L40 11Z" fill="#f4f1ea" />
+      <path
+        d="M39-10Q45-8 43-4T46 4Q49 9 40 11M43-4L263-5M46 4l216 1"
+        stroke-width="1.48"
+      />
+      <path d="M44 4l229 1v6H38q10-1 6-7Z" fill="url(#cut)" stroke="none" />
+      <path d="m0 0 14-4 3 2-1 6Z" fill="#241f1a" stroke-width="1" />
+      <path
+        d="m24-3 14-3M18 1l22-2m-9 5 9 3M46-8l111-1m43 1h52M86-1h67m12 8 90 1"
+        stroke-width=".85"
+      />
+      <path
+        d="M263-11q4 11 1 22h21q2-12-1-22Z"
+        fill="url(#cut)"
+        stroke-width="1.65"
+      />
+      <path
+        d="M267-10q3 7 1 20m12-20q3 10 1 20m-6-18 1 11m11-11q3 5 1 14"
+        stroke-width="1.3"
+      />
+      <path
+        d="M262 4h23v5h-22Zm24 0q13 1 15-4 0 10-15 11Z"
+        fill="#241f1a"
+        stroke="none"
+      />
+    </g>
+  </defs>
+  <path
+    d="M23 286l18-13 409-45 13 18-311 129Z"
+    fill="url(#shadow)"
+    stroke="none"
+  />
+  <path
+    d="M24 291l62 40m-39-13 45 26m-16-19 43 23m-24 12 33 9m-15-17 33 14m-26 7 22 6m9-6 58-21m-16 15 60-28m-35 10 66-31"
+    stroke-width="1"
+  />
+  <g transform="matrix(1 -.398 .78 .52 30 216)">
+    <path d="M0 0Q131 1 308 0V160L0 160Z" fill="#f4f1ea" />
+    <path d="M11 12H297V148H11Z" fill="#f4f1ea" />
+    <path d="M11 12h286l-13 21H11Z" fill="url(#cut)" />
+    <path
+      d="M11 17h88m12 0h26M15 27h26m12 0h16M6 5l144 1M24 154h134M5 139l-1-87m5-18v39"
+      stroke-width="1.35"
+    />
+    <path d="M11 33h241l-29 115H11Z" fill="#f4f1ea" stroke-width="1.5" />
+    <path d="M14 37h46m25 1h46M16 79h11m-8 13h14" stroke-width="1.15" />
+    <path
+      d="M22 55l42 3 95 3v14L48 69ZM36 90l135-2v14H43Z"
+      fill="url(#dark)"
+      stroke="none"
+    />
+    <use
+      href="#pencil"
+      transform="translate(17 52) rotate(1) scale(1.02 1.35)"
+    />
+    <use
+      href="#pencil"
+      transform="translate(316 86) rotate(-1) scale(-.98 1.26)"
+    />
+    <path d="M12 102h191v8H12Z" fill="#f4f1ea" />
+    <path d="M21 107h131" stroke-width="1.2" />
+    <g transform="translate(17 114) rotate(-1)">
+      <rect fill="#f4f1ea" height="31" rx="2" width="190" />
+      <path d="M5 0h166v17H5Z" fill="url(#measure)" stroke="none" />
+      <path d="M3 24h135m-91 4h63" stroke-width="1" />
+      <circle cx="14" cy="17" fill="#241f1a" r="3" />
+    </g>
+    <path d="m153 12-8 20 2 43-5 44v29h58V12Z" fill="url(#cut)" stroke="none" />
+    <path d="m151 12 1 134M65 148h102" stroke-width="2.3" />
+  </g>
+  <path d="M30 216v65l124 84 309-122-1-66-307 122Z" fill="#f4f1ea" />
+  <path d="M30 216q72 46 125 83v20L30 236Z" fill="url(#cut)" stroke="none" />
+  <path
+    d="M30 218v9l125 83v-11Zm0 59 122 82v6L30 281Z"
+    fill="url(#dark)"
+    stroke-width=".92"
+  />
+  <g stroke-width="1.05">
+    <path
+      d="M35 235q38 21 85 57m-51-17q32 23 52 34m-83-42 62 41M87 288l42 27m-26 4 29 19M36 266l-1-19"
+    />
+    <path
+      d="M171 308q122-44 284-112M293 267l66-26m7-3 83-34m-284 151q130-49 287-116M178 342l80-30m43-17 42-15m20-10 81-28M186 337l32-14"
+    />
+    <path
+      d="M160 317q63-20 102-40m50-18 22-9M180 332q90-41 153-60m59-17 48-22"
+    />
+    <path
+      d="M324 278q24-5 53-22m-113 50 20-8m64-32c17-14 30-11 49-22M432 225l11-4"
+    />
+    <path
+      d="M159 303l103-40m7-3 65-25m-144 75 42-15m90-45 91-34M157 354l1-43m301-77v-45"
+      stroke-width="1.22"
+    />
+  </g>
+  <path d="M155 299 462 177v10L155 309Z" fill="url(#cut)" stroke-width="1.7" />
+  <path d="M155 362 461 239v5L156 366Z" fill="#241f1a" stroke-width=".9" />
+  <path
+    d="m155 313-12-9v11l12 9 12-5v11l-12 5-12-9v11l12 9 12-5v10l-12 5-12-8v9M462 196l-10 5v10l10-5v10l-10 5v11l10-5"
+    stroke-width="1.65"
+  />
+  <path d="M155 297v68m-4-52v8m1 14v6m-4-9-1 5m-8 14v-33" stroke-width="1.25" />
+  <g fill="#241f1a" stroke="none">
+    <ellipse cx="175" cy="319" rx="2.1" ry="2.5" />
+    <ellipse cx="175" cy="341" rx="2" ry="2.5" />
+    <ellipse cx="443" cy="212" rx="2.2" ry="2.6" />
+    <ellipse cx="443" cy="234" rx="2" ry="2.5" />
+  </g>
+  <path
+    d="M183 159.3 302 236.5 607 115.1 607 124 302 246 183 166Z"
+    fill="#f4f1ea"
+  />
+  <path d="M302 236.5 607 115.1v9L302 246Z" fill="url(#cut)" />
+  <path d="M183 159.3 302 236.5v9.5l-119-80Z" fill="url(#dark)" />
+  <path
+    d="m306 242 90-36m18-7 39-15m16-7 133-54M215 185l74 49"
+    stroke-width="1"
+  />
+  <g transform="matrix(1 -.398 .78 .52 30 216)">
+    <path d="M149 5q150 1 306 0l1 150-305 0Z" fill="#f4f1ea" />
+    <path
+      d="m151 6 5 6 294 0 5-6m-302 147 5-6h291l7 7m-7-7V12m-293 0 2 135"
+      stroke-width="1.2"
+    />
+    <path d="M162 20q155-2 280-1l.5 120-279 1Z" stroke-width="1.7" />
+    <path
+      d="M165 22q134-1 255 .5m19 0v24m-113 89h106m-263 0 68-1"
+      stroke-width="1"
+    />
+    <path
+      d="M178 31q100 4 156-2m22 0h30m9 1 26-1M164 43q75-7 128-3m17 1c43 4 93-9 132-5m-207 9q33-1 98 1m59-2 27-3m-69 1 13-1M205 113l48-2q55-3 95 1t89-1m-213 8 37-3m-98 9q77-3 132-5m52 1 80-2m-238 13 43-2m36-1h95"
+      stroke-width="1.12"
+    />
+    <path
+      d="M224 69c51-7 78-5 110-12 27-6 70-7 98-5m-221 24c37-7 97-3 134-12 30-6 75-7 95-4m-213 39 101-5c39-1 67-12 114-9m-163 16 50-2q52-6 85-6m-12 10 31-4"
+      stroke-width="1.05"
+    />
+    <path
+      d="M238 86c27-3 52-2 79-9 37-9 76-10 108-9m-90 15q15-4 37-4m-78-5 16-2m14 6c15-3 23-3 27-4q-15 7-27 4Z"
+      stroke-width="1.18"
+    />
+    <path
+      d="M186 49q-10 19-4 51c4 20 17 18 21-6 6-41-7-63-17-45Z"
+      fill="url(#cut)"
+    />
+    <path
+      d="M195 43c13 3 14 67-2 70 9-12 6-63-3-68Z"
+      fill="#241f1a"
+      stroke-width="1.1"
+    />
+    <path
+      d="M187 55q-4 20 0 38m-14-9q-2-23 6-34m28 56q8-17 3-45"
+      stroke-width="1.2"
+    />
+  </g>
+  <g transform="translate(258 372) rotate(-18)">
+    <path
+      d="m-4 4 40-11h250l19 10-4 10-116 3-144-1Z"
+      fill="url(#shadow)"
+      stroke="none"
+    />
+    <path d="m26 12 64 5m30 3 65-2m-12 6 48-1" stroke-width="1" />
+    <use href="#pencil" />
+  </g>
+  <g transform="translate(485 229) rotate(-9)">
+    <path
+      d="M-7 11 76-29l38 6-5 24-25 15-41 16Z"
+      fill="url(#shadow)"
+      stroke="none"
+    />
+    <path
+      d="M3-6 66-31q5-2 10-1l24 5q6 1 4 8l-2 12q-1 4-6 6L44 22q-7 3-15 1L6 18Q-3 14 0 5Z"
+      fill="#f4f1ea"
+    />
+    <path
+      d="M1 1c0 7 7 10 17 12l13 3c6 1 10-1 11-7l-1 12q-4 5-16 1L6 18q-9-3-5-17Z"
+      fill="url(#cut)"
+      stroke="none"
+    />
+    <path
+      d="M4-6Q1 1 13 4l19 4q9 1 9 7l-2 6M34 8l64-29q7-4 2-6"
+      stroke-width="1.6"
+    />
+    <path
+      d="M20-13l28-11 34 6-3 25-28 12 2-25Z"
+      fill="url(#cut)"
+      stroke-width="1.5"
+    />
+    <path
+      d="m21-13 30 5 29-11m-55 4 27 4 23-10m-20 36 1-21m18 13 2-22"
+      stroke-width="1.15"
+    />
+    <path
+      d="M9-4q-3 4 16 7m-18 9 17 5m68-40-13 5m7 7-2 10"
+      stroke-width="1.1"
+    />
+    <path d="M-7 21q3 3 6 0m-12-6 2 2m12 6 3 1M-8 28l3 1" stroke-width="1.8" />
+  </g>
+</svg>

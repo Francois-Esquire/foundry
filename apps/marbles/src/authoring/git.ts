@@ -1,19 +1,38 @@
 import type {
   GitSnapshot,
+  OpenWorktreeOptions,
   WorkspaceGit,
   WorkspaceWorktree,
   WorktreeOptions,
 } from "@foundry/workspaces";
 import { workspace } from "~/authoring/resources";
+import { activeHost } from "~/authoring/runtime";
 import type { CommandResult, Exec, ExecOptions } from "~/lib/commands";
 import {
+  activeRunId,
   activeRunSandboxConfigured,
   activeRunWorktree,
+  activeWorktreeEventEmitter,
   borrowedWorktree,
+  connectActiveRunWorktree,
+  emitActiveWorktreeEvent,
   execInRun,
   isInActiveRun,
+  withConnectedWorktree,
 } from "~/lib/definitions/context";
-import type { LoadedWorkspace, WorkspaceHandle } from "~/lib/definitions/types";
+import type {
+  LoadedWorkspace,
+  WorkspaceHandle,
+  WorktreeConnectTarget,
+} from "~/lib/definitions/types";
+import {
+  type DomainEvent,
+  type Observable,
+  observable,
+  WORKTREES,
+  type WorktreeEvent,
+  worktreeEvent,
+} from "~/lib/events/source";
 import {
   bindWorkspaceMethods,
   DISPOSE_EPHEMERAL_WORKSPACE,
@@ -52,7 +71,23 @@ export type WorktreeHandle = Pick<
   [Symbol.asyncDispose](): Promise<void>;
 };
 
-export interface WorktreeResource {
+export type WorktreeConnectOptions = OpenWorktreeOptions;
+
+export interface WorktreeResource
+  extends Observable<DomainEvent<WorktreeEvent>> {
+  connect(
+    target: WorktreeConnectTarget,
+    options?: WorktreeConnectOptions
+  ): Promise<WorkspaceWorktree>;
+  connect<T>(
+    target: WorktreeConnectTarget,
+    body: (worktree: WorkspaceWorktree) => Promise<T> | T
+  ): Promise<T>;
+  connect<T>(
+    target: WorktreeConnectTarget,
+    options: WorktreeConnectOptions,
+    body: (worktree: WorkspaceWorktree) => Promise<T> | T
+  ): Promise<T>;
   create(options?: WorktreeOptions): Promise<WorktreeHandle>;
   readonly current: WorkspaceWorktree | null;
   list(): Promise<readonly WorkspaceWorktree[]>;
@@ -73,9 +108,57 @@ async function disposeLoadedWorkspace(
   }
 }
 
-function createWorktreeHandle(created: WorkspaceWorktree): WorktreeHandle {
+type WorktreeEventEmitter = (event: WorktreeEvent) => Promise<void>;
+
+function currentWorktreeEmitter(): WorktreeEventEmitter | undefined {
+  const fromRun = activeWorktreeEventEmitter();
+  if (fromRun !== undefined) {
+    return fromRun;
+  }
+  try {
+    return activeHost()?.bindings.emitWorktreeEvent;
+  } catch {
+    return undefined;
+  }
+}
+
+async function emitWorktreeLifecycle(
+  event:
+    | { readonly owned: true; readonly type: "worktree.created" }
+    | { readonly owned: boolean; readonly type: "worktree.removed" },
+  target: WorkspaceWorktree,
+  fallbackEmitter?: WorktreeEventEmitter
+): Promise<void> {
+  const runId = activeRunId();
+  const payload = worktreeEvent({
+    branch: target.branch,
+    repository: target.repository,
+    root: target.root,
+    ...(runId === null ? {} : { runId }),
+    ...event,
+  });
+  if (await emitActiveWorktreeEvent(payload)) {
+    return;
+  }
+  try {
+    const hostEmitter = activeHost()?.bindings.emitWorktreeEvent;
+    if (hostEmitter !== undefined) {
+      await hostEmitter(payload);
+      return;
+    }
+  } catch {
+    // Fall back to emitter captured at creation time when host routing is ambiguous/outside a run.
+  }
+  await fallbackEmitter?.(payload);
+}
+
+function createWorktreeHandle(
+  created: WorkspaceWorktree,
+  capturedEmitter?: WorktreeEventEmitter
+): WorktreeHandle {
   let loaded: Promise<LoadedWorkspace> | undefined;
   let removal: Promise<void> | undefined;
+  let emittedRemoval = false;
 
   const workspaceOf = (): Promise<LoadedWorkspace> => {
     if (removal !== undefined) {
@@ -108,6 +191,14 @@ function createWorktreeHandle(created: WorkspaceWorktree): WorktreeHandle {
         await disposeLoadedWorkspace(currentLoaded);
       }
       await created.remove();
+      if (!emittedRemoval) {
+        emittedRemoval = true;
+        await emitWorktreeLifecycle(
+          { owned: true, type: "worktree.removed" },
+          created,
+          capturedEmitter
+        );
+      }
     })().catch((error: unknown) => {
       if (removal === pending) {
         removal = undefined;
@@ -187,15 +278,43 @@ export const git: GitResource = Object.freeze({
   },
 });
 
-export const worktree: WorktreeResource = Object.freeze({
-  async create(options?: WorktreeOptions): Promise<WorktreeHandle> {
-    const created = await workspace.current.git.worktree(options);
-    return createWorktreeHandle(created);
-  },
-  get current(): WorkspaceWorktree | null {
-    return activeRunWorktree();
-  },
-  async list(): Promise<readonly WorkspaceWorktree[]> {
-    return (await workspace.current.git.worktrees()).map(borrowedWorktree);
-  },
-});
+function connectWorktree(
+  target: WorktreeConnectTarget,
+  optionsOrBody?:
+    | WorktreeConnectOptions
+    | ((worktree: WorkspaceWorktree) => Promise<unknown> | unknown),
+  maybeBody?: (worktree: WorkspaceWorktree) => Promise<unknown> | unknown
+): Promise<unknown> {
+  if (typeof optionsOrBody === "function") {
+    return withConnectedWorktree(target, undefined, optionsOrBody);
+  }
+  if (typeof maybeBody === "function") {
+    return withConnectedWorktree(target, optionsOrBody, maybeBody);
+  }
+  return connectActiveRunWorktree(target, optionsOrBody);
+}
+
+export const worktree: WorktreeResource = Object.freeze(
+  observable(
+    {
+      connect: connectWorktree as WorktreeResource["connect"],
+      async create(options?: WorktreeOptions): Promise<WorktreeHandle> {
+        const created = await workspace.current.git.worktree(options);
+        const capturedEmitter = currentWorktreeEmitter();
+        await emitWorktreeLifecycle(
+          { owned: true, type: "worktree.created" },
+          created,
+          capturedEmitter
+        );
+        return createWorktreeHandle(created, capturedEmitter);
+      },
+      get current(): WorkspaceWorktree | null {
+        return activeRunWorktree();
+      },
+      async list(): Promise<readonly WorkspaceWorktree[]> {
+        return (await workspace.current.git.worktrees()).map(borrowedWorktree);
+      },
+    },
+    WORKTREES
+  ) as WorktreeResource
+);

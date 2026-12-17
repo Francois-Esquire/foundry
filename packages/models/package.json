@@ -51,6 +51,11 @@
       "import": "./src/providers/hermes.ts",
       "default": "./src/providers/hermes.ts"
     },
+    "./providers/opencode": {
+      "types": "./dist/src/providers/opencode.d.ts",
+      "import": "./src/providers/opencode.ts",
+      "default": "./src/providers/opencode.ts"
+    },
     "./providers/pi": {
       "types": "./dist/src/providers/pi.d.ts",
       "import": "./src/providers/pi.ts",
@@ -86,6 +91,11 @@
       "import": "./src/drivers/hermes.ts",
       "default": "./src/drivers/hermes.ts"
     },
+    "./drivers/opencode": {
+      "types": "./dist/src/drivers/opencode.d.ts",
+      "import": "./src/drivers/opencode.ts",
+      "default": "./src/drivers/opencode.ts"
+    },
     "./drivers/pi": {
       "types": "./dist/src/drivers/pi.d.ts",
       "import": "./src/drivers/pi.ts",
@@ -106,6 +116,7 @@
     "clean": "rm -rf dist .cache .turbo coverage",
     "test": "vitest run --project unit",
     "test:coverage": "vitest run --project unit --coverage",
+    "test:integration": "vitest run --project integration",
     "test:pi": "vitest run --project pi",
     "test:watch": "vitest --project unit",
     "typecheck": "tsc --noEmit"

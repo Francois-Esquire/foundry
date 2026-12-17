@@ -1,0 +1,242 @@
+---
+import { site } from "../../site";
+import Arrow from "../arrow.astro";
+import Snippet from "../marbles-snippet.astro";
+import source from "./review-notes.txt?raw";
+import Track from "./track.astro";
+
+const triggers = [
+  {
+    body: "This schedule starts a review every morning at nine. Marbles uses the local time on your machine.",
+    end: "export const morning",
+    guide: "triggers/schedules",
+    label: "Schedule",
+    message: "It’s 9 a.m. Time to review the release notes.",
+    start: "export const morning",
+    x: 127,
+  },
+  {
+    body: "A monitor checks CHANGELOG.md once a minute. If the file has changed since the last check, Marbles starts a review.",
+    end: "  });",
+    guide: "triggers/monitors",
+    label: "Monitor",
+    message: "Someone edited CHANGELOG.md.",
+    start: "export const changelog",
+    x: 277,
+  },
+  {
+    body: "An observer queues a review when someone completes a task with the “draft” tag. The event ID keeps retries from starting a second review.",
+    end: "});",
+    guide: "triggers/observers",
+    label: "Observe",
+    message: "The writer finished a task tagged “draft”.",
+    start: "export const onDraft",
+    x: 427,
+  },
+];
+const phases = [
+  {
+    body: "Whichever trigger you choose, the first step adds “Review the release notes” to your task list. It passes the task ID to the next step.",
+    end: "});",
+    guide: "tasks",
+    label: "Task",
+    start: "const openReview",
+  },
+  {
+    body: "The workflow waits for your answer in the Marbles Feed. Here, you can lift the gate to approve the notes and complete the task. Declining leaves the task open.",
+    end: "  });",
+    guide: "runtime/approvals",
+    label: "Approval",
+    start: "export const review =",
+  },
+];
+---
+<section id="release-run" aria-labelledby="release-heading">
+  <div class="invitation">
+    <h2 id="release-heading">Who opens <em>the gate?</em></h2>
+    <p>Pick a trigger to start a review of the release notes. Follow the marble as the workflow opens a task and waits for your approval.</p>
+  </div>
+  <div class="toy">
+    <div class="board">
+      <Track holes={triggers.map(({x}) => x)} />
+      <div class="inlets" role="group" aria-label="Start the review">
+        {triggers.map(({label, message, x}) => (
+          <a href={`#release-${label.toLowerCase()}`} data-inlet={x} data-message={message} style={`left: ${100*x/640}%`}>
+            <span>{label}</span>
+          </a>
+        ))}
+      </div>
+      <button class="handle" type="button" aria-label="Lift the gate and approve" title="Lift the gate and approve" hidden></button>
+    </div>
+    <div class="console" hidden>
+      <div class="controls">
+        <button class="text-link" type="button" data-advance><span></span> <Arrow /></button>
+        <button type="button" data-decline hidden>Decline</button>
+        <button type="button" data-reset hidden>Reset</button>
+      </div>
+      <p role="status"></p>
+    </div>
+  </div>
+  <div class="lesson">
+    <div class="stages" role="group" aria-label="Explore the stages of a review">
+      {["Trigger", "Task", "Approval"].map((label, i)=> (
+        <>
+          {i > 0 && <svg width="36" height="13" viewBox="0 0 36 13" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M1 7Q13 5 34 7m-8-5 8 5-9 4"/></svg>}
+          <button type="button" data-phase={label.toLowerCase()}>{label}</button>
+        </>
+      ))}
+    </div>
+    {[...triggers, ...phases].map(({body, label, guide, start, end})=> (
+      <article id={`release-${label.toLowerCase()}`}>
+        <h3>{label}</h3>
+        <p>{body}</p>
+        <Snippet passage source={source} start={start} end={end}/>
+        <a class="text-link" href={`${site.docs}marbles/core/${guide}`}>{label} guide <Arrow /></a>
+      </article>
+    ))}
+    <a class="text-link down" href={`data:text/plain;charset=utf-8,${encodeURIComponent(source)}`} download="review-notes.ts">Download the example <Arrow /></a>
+  </div>
+</section>
+
+<script>
+  import { connectReview } from "./motion";
+  const review = document.getElementById("release-run");
+  if (review) connectReview(review);
+</script>
+
+<style>
+  #release-run {
+    display: grid;
+    grid-template-areas: "toy intro" "toy lesson";
+    grid-template-columns: minmax(0, 1.13fr) minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+    gap: 22px 6%;
+    padding-block: clamp(44px, 6vw, 96px);
+  }
+  .invitation { grid-area: intro; }
+  .toy {
+    grid-area: toy;
+    align-self: start;
+    margin-top: 38px;
+    text-align: center;
+  }
+  .board {
+    position: relative;
+    width: 100%;
+  }
+  .inlets a {
+    position: absolute;
+    top: -38px;
+    display: flex;
+    justify-content: center;
+    width: 23%;
+    height: calc(38px + 18%);
+    padding: 0;
+    font: italic clamp(19px, 1.7vw, 28px) / 1.15 var(--book);
+    color: var(--muted);
+    text-decoration: none;
+    transform: translateX(-50%);
+  }
+  .inlets a[aria-current="true"],
+  .inlets a:hover {
+    color: var(--ink);
+    text-decoration: underline;
+    text-decoration-thickness: 1.5px;
+    text-underline-offset: 5px;
+  }
+  #release-run button {
+    padding: 0;
+    font-family: inherit;
+    color: inherit;
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+  }
+  #release-run [hidden] { display:none; }
+  .handle {
+    position: absolute;
+    top: 66%;
+    left: 60%;
+    width: 19%;
+    height: 18%;
+  }
+  .board:has(.handle:not([hidden])) :global(.lift) {
+    opacity: 1;
+  }
+  .board:has(.handle:hover, .handle:focus-visible) :global(.lift) {
+    stroke-width: 3;
+  }
+  .controls, .stages {
+    display: flex;
+    gap: clamp(12px, 1.6vw, 25px);
+    align-items: center;
+  }
+  .controls { justify-content: center; }
+  .controls button {
+    min-height: 44px;
+    font-size: 15px;
+  }
+  .controls button:hover { text-decoration: underline; }
+  #release-run [data-reset] { color: var(--muted); }
+  #release-run [aria-disabled="true"] { cursor: progress; }
+  #release-run [role="status"] {
+    min-height: 2.7em;
+    margin: 0;
+    font: italic clamp(19px, 1.4vw, 23px) / 1.35 var(--book);
+    text-wrap: balance;
+  }
+  .lesson {
+    grid-area: lesson;
+    min-width: 0;
+  }
+  .stages { display: none; }
+  [data-ready] .stages { display: flex; }
+  .stages button {
+    min-height: 44px;
+    font-size: clamp(16px, 1.3vw, 21px);
+    font-weight: 600;
+  }
+  #release-run .stages button:not([aria-pressed="true"]) { color: var(--muted); }
+  .stages button[aria-pressed="true"], .stages button:hover {
+    text-decoration: underline;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 7px;
+  }
+  .stages svg { flex-shrink: 1; color: var(--muted); }
+  article { scroll-margin-top: 80px; }
+  [data-ready] article:not([hidden]) { display: contents; }
+  [data-ready] article h3 { display:none; }
+  #release-run article p {
+    margin: 12px 0 20px;
+    font-size: clamp(15px, 1.15vw, 18px);
+    overflow-wrap: anywhere;
+  }
+  article :global(pre) {
+    margin-bottom: 12px;
+    font: clamp(12px, 1vw, 14px) / 1.7 var(--mono);
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+  article :global(pre code) { font: inherit; }
+  article :global(.line) {
+    display: inline-block;
+    width: 100%;
+    padding-left: 2ch;
+    text-indent: -2ch;
+    vertical-align: top;
+  }
+  .lesson .text-link { gap: 8px; }
+  article .text-link { margin-right: 24px; }
+  @media (max-width: 840px) {
+    #release-run {
+      grid-template-areas: "intro" "toy" "lesson";
+      grid-template-columns: minmax(0,1fr);
+      gap: 22px;
+      max-width: 540px;
+      margin-inline: auto;
+    }
+    .inlets a { font-size: clamp(17px, 4.7vw, 21px); }
+    .toy { margin-top: 32px; }
+    .stages { justify-content: space-between; gap: 8px; }
+  }
+</style>

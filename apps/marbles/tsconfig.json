@@ -18,6 +18,7 @@
       "@foundry.sh/marbles/providers/cursor": ["./src/providers/cursor.ts"],
       "@foundry.sh/marbles/providers/gateway": ["./src/providers/gateway.ts"],
       "@foundry.sh/marbles/providers/hermes": ["./src/providers/hermes.ts"],
+      "@foundry.sh/marbles/providers/opencode": ["./src/providers/opencode.ts"],
       "@foundry.sh/marbles/providers/pi": ["./src/providers/pi.ts"],
       "@foundry.sh/marbles/providers/vercel": ["./src/providers/vercel.ts"]
     },

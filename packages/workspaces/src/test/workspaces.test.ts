@@ -388,6 +388,9 @@ describe.each(stores)("workspaces on the %s store", (_, open) => {
         workspaceId: notes.id,
       });
 
+      await notes.close();
+      notes = await hub.load({ path: notesRoot }, { observe: false });
+
       await rename(
         join(notesRoot, "docs/guide.md"),
         join(notesRoot, "docs/moved.md")

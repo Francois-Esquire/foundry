@@ -83,17 +83,17 @@ models.setProviders([...models.providers, vertex]);
 Each built-in factory is its own subpath, so a host bundles only what it
 configures: `vercelProvider` (`@foundry/models/providers/vercel`),
 `gatewayProvider` (`/providers/gateway`), `claudeCodeProvider`
-(`/providers/claude-code`), `codexProvider` (`/providers/codex`), and
-`piProvider` (`/providers/pi`). Each takes `id`, `models` and `defaults`, so one
+(`/providers/claude-code`), `codexProvider` (`/providers/codex`),
+`opencodeProvider` (`/providers/opencode`), and `piProvider` (`/providers/pi`). Each takes `id`, `models` and `defaults`, so one
 factory can build several instances. The root entry exports no provider.
 `gatewayProvider` has no models of its own and requires `models`.
 `gatewayModels(config)` reads them from the server's `GET <baseURL>/models`,
 each id as a text model with nothing else known.
 
 The root entry, `./providers/gateway`, `./providers/vercel`, `./drivers/codex`,
-and `./drivers/pi` are Web-standard (the drivers accept injected process
-launchers). The three harness providers (`./providers/claude-code`,
-`./providers/codex`, and `./providers/pi`) need Node.
+`./drivers/opencode`, and `./drivers/pi` are Web-standard (the drivers accept injected process
+launchers). The harness providers (`./providers/claude-code`,
+`./providers/codex`, `./providers/opencode`, and `./providers/pi`) need Node.
 
 `vercelModels(config, { signal })` reads the Vercel AI Gateway's
 `GET /models` listing. It uses the configured base URL and sends a bearer

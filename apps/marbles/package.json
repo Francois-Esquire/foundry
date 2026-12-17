@@ -51,6 +51,10 @@
       "types": "./dist/providers/hermes.d.ts",
       "default": "./dist/providers/hermes.js"
     },
+    "./providers/opencode": {
+      "types": "./dist/providers/opencode.d.ts",
+      "default": "./dist/providers/opencode.js"
+    },
     "./providers/pi": {
       "types": "./dist/providers/pi.d.ts",
       "default": "./dist/providers/pi.js"

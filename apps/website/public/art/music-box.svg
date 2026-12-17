@@ -1,0 +1,212 @@
+<svg
+  fill="none"
+  height="640"
+  stroke="#241f1a"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+  stroke-width="2.25"
+  viewBox="0 0 640 426.667"
+  width="960"
+  xmlns="http://www.w3.org/2000/svg"
+>
+  <title>
+    A hand-wound music box with its pinned cylinder and steel comb exposed
+  </title>
+  <defs>
+    <pattern
+      height="14"
+      id="shade"
+      patternTransform="rotate(28)"
+      patternUnits="userSpaceOnUse"
+      width="5.4"
+    >
+      <path d="M.8 0v14m2-12v5" stroke-width=".9" />
+    </pattern>
+    <pattern height="48" id="teeth" patternUnits="userSpaceOnUse" width="10.5">
+      <path d="M.65 47V3L2 1h7.5v46" fill="#f4f1ea" stroke-width="1.1" />
+      <path d="M4 2v7m2.5 16v12" stroke-width=".82" />
+    </pattern>
+    <g id="screw" stroke-width="1.2">
+      <circle fill="#f4f1ea" r="2.9" />
+      <path d="M-2 1.6 2-1.6" />
+    </g>
+    <g id="hinge">
+      <path d="M0 0l3-16h38L39 0l-6 10H-6Z" fill="#f4f1ea" />
+      <rect
+        fill="#f4f1ea"
+        height="5.5"
+        rx="2"
+        stroke-width="1.6"
+        width="40"
+        x="-.5"
+        y="-2.5"
+      />
+      <path d="M10-2v4m10-4v4m9-4v4M0 10h31" stroke-width="1.1" />
+      <use href="#screw" x="10" y="-9" />
+      <use href="#screw" x="33" y="-9" />
+      <path d="M3 6h3m20 0h3" stroke-width="2" />
+    </g>
+    <g fill="#241f1a" id="pins" stroke-width=".8">
+      <circle cx="1" cy="6" r="1.8" />
+      <circle cx="12" cy="19" r="1.7" />
+      <circle cx="33" cy="9" r="1.8" />
+      <circle cx="43" cy="22" r="1.8" />
+      <circle cx="54" cy="3" r="1.5" />
+      <path d="M21 2v-4q2-2 3 0v4Z" />
+    </g>
+    <g id="key-hole" stroke-width="1.8">
+      <ellipse fill="#f4f1ea" rx="13.5" ry="15.5" />
+      <path d="M4-14C-9-14-13 9 2 15" stroke-width="1.45" />
+    </g>
+    <path
+      d="M0-8q10 0 7-10C-2-57 50-60 48-24 47-12 38-9 38 0S51 16 48 30C43 59 1 55 6 21 9 8 3 8 0 8Z"
+      id="key"
+    />
+  </defs>
+  <g stroke-width="1.13">
+    <path
+      d="M27 361l124 5m-112-1 65 4m-28 3 58 2m-9-5 73 8m-51-5 37 1m22 4 73 7m-44-6 25 2m19 5 93 8m-38 0 97 5m-80-2 47 4m-4-7 54-1m-26-4h29m-20-5 19-1m-13-5h20m-15-5 12-2m-11-6 26 1m-10-6 27-2m-24-4h18m-10-5 9-1m-8-4 25-1m-9-6 13-1m-14-3 20-1m-10-7 33-2m-34-6h20m-8-7 22-1m-14-4h17m-17-6 29 1"
+    />
+  </g>
+  <g transform="translate(55 268) rotate(5.5)">
+    <path
+      d="M1 87 92 77l364-95-70 115-356-4Z"
+      fill="url(#shade)"
+      stroke="none"
+    />
+    <path
+      d="M70-108Q65-108 66-115L85-244q1-5 7-8l8-3h370q10 0 10 8l-19 129q-1 6-10 10Z"
+      fill="#f4f1ea"
+    />
+    <path
+      d="M86-248h376q8 0 7 7l-18 129M463-248l12-4M474-243l-18 130"
+      stroke-width="1.6"
+    />
+    <path d="M469-245l9-4-19 132-8 7Z" fill="url(#shade)" stroke-width="1" />
+    <path d="M98-236h359l-16 116H81Z" />
+    <path
+      d="M104-231h345l-14 106H89ZM86-247l18 16m345 0 17-15m-31 121 14 14m-360-14-20 15"
+      stroke-width="1.45"
+    />
+    <path
+      d="M98-236h355l-5 4H104L88-125l-7 5Z"
+      fill="url(#shade)"
+      stroke="none"
+    />
+    <path
+      d="M126-221h41m-22 5 30 1m14 2 40-1m-114 56 74-1m-66 6h18m16-1 50 2m4 7 46-1m-35 5h61m39-74h33m17 1 50 2m-69 4h37m-87 6 35-1m-8 5h43m-54 49h23m14 1 61 1m-41 4h19m-47 5h16m20 0 44 1"
+      stroke-width="1"
+    />
+    <path d="M0 0l68-108h383L383 0Z" fill="#f4f1ea" />
+    <path d="M16-9l55-89h363l-56 89Z" fill="#f4f1ea" />
+    <path d="M16-9l55-89v89Z" fill="url(#shade)" />
+    <path
+      d="M71-95h361l-6 10H71ZM19-9l4-6h351v6Z"
+      fill="url(#shade)"
+      stroke="none"
+    />
+    <path d="M71-50h323l-16 41H71Z" fill="url(#shade)" stroke-width="1.25" />
+    <path
+      d="M70-84h43m12 0h34m-85 6h59m204-5h71m-52 6 52 1m-57 4 35 1M385-1l-7-8m57-89 15-9m-379 9-3-9M1-1l15-8"
+      stroke-width="1.15"
+    />
+    <use href="#hinge" x="113" y="-108" />
+    <use href="#hinge" x="350" y="-108" />
+    <g>
+      <path d="M50-41q-5-7 5-12h34v16H50Z" fill="#f4f1ea" />
+      <ellipse cx="78" cy="-45" fill="#f4f1ea" rx="12" ry="26" />
+      <path
+        d="M92-73H77c-14 0-18 56-1 56h12Z"
+        fill="url(#shade)"
+        stroke-width="1.5"
+      />
+      <path d="M91-76H349V-14H91C69-14 71-76 91-76Z" fill="#f4f1ea" />
+      <path
+        d="M94-75c-16 3-18 56-1 60m2-56h26m62 0 27-1m55 0 32 1m13 1h18M82-34h250"
+        stroke-width="1.05"
+      />
+      <use href="#pins" x="99" y="-76" />
+      <use href="#pins" x="162" y="-76" />
+      <use href="#pins" x="225" y="-76" />
+      <use href="#pins" x="288" y="-76" />
+      <path
+        d="M104-48h1m42 1h.5m31-3h1m26-1h1m64 3h1m42-3h.5"
+        stroke-width="3.3"
+      />
+      <ellipse cx="349" cy="-45" fill="#f4f1ea" rx="16" ry="31" />
+      <path
+        d="M356-77h-8c-15 0-21 64 0 64h8Z"
+        fill="url(#shade)"
+        stroke-width="1.36"
+      />
+      <ellipse
+        cx="356"
+        cy="-45"
+        fill="#f4f1ea"
+        rx="15"
+        ry="31"
+        stroke-dasharray="1.5 4.4"
+        stroke-linecap="butt"
+        stroke-width="4.7"
+      />
+      <ellipse cx="356" cy="-45" rx="13" ry="28" stroke-width="1.5" />
+      <path
+        d="M343-68h-5m3 5h-5m3 6h-5m4 6h-5m5 6h-5m5 6h-5m6 6h-5m6 6h-4"
+        stroke-width="1.45"
+      />
+      <ellipse cx="356" cy="-45" rx="7" ry="14" />
+      <path d="M356-53h50l-10 16h-40c-7 0-6-16 0-16Z" fill="#f4f1ea" />
+      <path d="M361-53q-6 7 0 16m-1-4h38m-35-8h15" stroke-width="1.18" />
+      <path d="M48-9l14-24h34l-9 24Zm279 0 13-24h26l-14 24Z" fill="#f4f1ea" />
+      <use href="#screw" x="71" y="-22" />
+      <use href="#screw" x="349" y="-22" />
+      <g transform="translate(96 -42) skewX(-28)">
+        <path d="M0 3h241v31H0Z" fill="#241f1a" />
+        <path d="M0 0h241v33H0Z" fill="url(#teeth)" stroke="none" />
+      </g>
+    </g>
+    <path d="M0 0h383v92H7q-7 0-7-6Z" fill="#f4f1ea" />
+    <path d="M383 0l68-108v91L383 92Z" fill="#f4f1ea" />
+    <path
+      d="M383 6l66-107v27l-66 108ZM384 75l66-108v14L384 89Z"
+      fill="url(#shade)"
+      stroke="none"
+    />
+    <path
+      d="M0 13h13V0m-13 28h13v13H0m0 15h13v13H0m0 11h13v12m370-79h-13V0m13 28h-13v13h13m0 15h-13v13h13m0 11h-13v12M383 13l6-10v15l-6 10m0 13 6-10v15l-6 10m0 13 6-10v11l-6 10"
+      stroke-width="1.6"
+    />
+    <path
+      d="M2 2h10v10H2Zm0 27h10v11H2Zm0 28h10v11H2Zm0 24h10v9H2ZM371 2h10v10h-10Zm0 27h10v11h-10Zm0 28h10v11h-10Zm0 24h10v10h-10Z"
+      fill="url(#shade)"
+      stroke="none"
+    />
+    <path
+      d="M21 7h65m-42 4 66 1m-88 51h26m3 4h32m-19-5 30-1m-62 16h24m15 2 67 1m9 2 27-1M252 8l49-1m-6 4 66 1m-82 46h23m8 1 54-1m-34 8 28-1m-88 11 62 1m-92 5h47M391-7l28-44m-27 62 16-24m13 28 26-43m-39 75 13-20m-26 5 18-29m-6 20 8-12m8-21 20-32"
+      stroke-width="1.08"
+    />
+    <path d="M170 3q-8 0-8 8t8 8h43q9 0 9-8t-9-8Z" fill="#f4f1ea" />
+    <use href="#screw" x="171" y="11" />
+    <use href="#screw" x="212" y="11" />
+    <path
+      d="M183 19q3-6 0-15 0-7 5-8h10q5 1 3 8l-1 13q1 6-3 7h-10q-6-1-4-5Z"
+      fill="#f4f1ea"
+    />
+    <path d="M184 2h11q4 0 2 4l-1 11q-1 4 3 4m-12-1h8" stroke-width="1.4" />
+    <ellipse cx="422" cy="-45" fill="#f4f1ea" rx="8" ry="16" />
+    <path d="M422-60c-8 6-9 25 0 30m4-25q-7 8 0 20" stroke-width="1.45" />
+    <path d="M422-52h62v14h-62c-5-2-5-12 0-14Z" fill="#f4f1ea" />
+    <path d="M422-43h55v5h-55Z" fill="url(#shade)" stroke="none" />
+    <path d="M425-49h19m6 0h22m-48 8h29m5-1h16" stroke-width="1.05" />
+    <g transform="translate(473 -45)">
+      <use fill="url(#shade)" href="#key" x="4" />
+      <use fill="#f4f1ea" href="#key" />
+      <use href="#key-hole" x="27" y="26" />
+      <use href="#key-hole" x="27" y="-26" />
+      <path
+        d="M5-7Q2 1 6 7M40 37q-7 9-17 7m-9-79q4-9 16-9"
+        stroke-width="1.2"
+      />
+    </g>
+  </g>
+</svg>

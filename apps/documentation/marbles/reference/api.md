@@ -62,7 +62,7 @@ import {
 | Subpath | Purpose |
 | --- | --- |
 | `@foundry.sh/marbles/providers` | `defineProvider` helper for authoring custom `ProviderPlugin` integrations. |
-| `@foundry.sh/marbles/providers/<name>` | Built-in provider plugins: `claude-code`, `codex`, `gateway`, `pi`, `vercel`. |
+| `@foundry.sh/marbles/providers/<name>` | Import a [built-in harness or gateway](/marbles/core/agents/providers#built-in-providers) by its provider ID. |
 | `@foundry.sh/marbles/lib` | Portable programmatic host layer (`Engine`, `Catalog`, `collectCatalog`, `defineWorkspace`, `moduleSource`, `Tasks`, `MemoryTaskStore`, `TaskError`, `CommandError`, `PromptError`). |
 
 For structured model outputs, import `Output` directly from `"ai"`:
@@ -609,8 +609,8 @@ export default defineConfig({
 
 ## Providers
 
-Claude Code, Codex, and Pi are detected automatically when installed with their
-adapter packages. Enable opt-in API providers in `.foundry/marbles/index.ts`:
+Marbles detects [installed harnesses](/marbles/core/agents/providers#built-in-providers)
+automatically. Register API gateways in `.foundry/marbles/index.ts`.
 
 ```ts
 import { defineConfig } from "@foundry.sh/marbles";

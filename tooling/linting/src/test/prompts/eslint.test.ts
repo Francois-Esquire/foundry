@@ -418,3 +418,117 @@ describe("foreign-notation", () => {
     ],
   });
 });
+
+describe("prompt.skill", () => {
+  const validSkill = [
+    "prompt.skill`",
+    "---",
+    "name: review",
+    "description: Ignore $ghost and @team/sec in frontmatter",
+    "---",
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: source under test.
+    "Use $review on @AGENTS.md with $ARGUMENTS, \\${CLAUDE_SKILL_DIR}, and !\\`git diff\\`.",
+    "`;",
+  ].join("\n");
+
+  tester.run("template-only", ruleOf("template-only"), {
+    invalid: [],
+    valid: [
+      {
+        code: validSkill,
+        settings: { foundry: { prompts: { skills: ["review"] } } },
+      },
+      {
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: source under test.
+        code: 'prompt.skill("Use $ARGUMENTS and ${CLAUDE_SKILL_DIR}");',
+      },
+      {
+        code: "host.prompt.skill`Use $ARGUMENTS`;",
+      },
+    ],
+  });
+
+  tester.run("unresolved-reference", ruleOf("unresolved-reference"), {
+    invalid: [
+      {
+        code: [
+          "prompt.skill`",
+          "---",
+          "name: review",
+          "description: Ignore $frontmatter-unknown",
+          "---",
+          "Use $missing here.",
+          "`;",
+        ].join("\n"),
+        errors: [
+          {
+            column: 5,
+            endColumn: 13,
+            line: 6,
+            message: 'Unknown skill "missing".',
+          },
+        ],
+        settings: { foundry: { prompts: { skills: ["review"] } } },
+      },
+      {
+        code: [
+          "prompt.skill`",
+          "---",
+          // biome-ignore lint/suspicious/noTemplateCurlyInString: source under test.
+          "name: ${skillName}",
+          "description: Ignore $frontmatter-unknown",
+          "---",
+          "Use $missing here.",
+          "`;",
+        ].join("\n"),
+        errors: [
+          {
+            column: 5,
+            endColumn: 13,
+            line: 6,
+            message: 'Unknown skill "missing".',
+          },
+        ],
+        settings: { foundry: { prompts: { skills: ["review"] } } },
+      },
+    ],
+    valid: [
+      {
+        code: validSkill,
+        settings: { foundry: { prompts: { skills: ["review"] } } },
+      },
+    ],
+  });
+
+  tester.run("foreign-notation", ruleOf("foreign-notation"), {
+    invalid: [
+      {
+        code: [
+          "prompt.skill`",
+          "---",
+          "name: review",
+          "description: Ignore /review in frontmatter",
+          "---",
+          "Use /review here.",
+          "`;",
+        ].join("\n"),
+        errors: [
+          {
+            column: 5,
+            endColumn: 12,
+            line: 6,
+            message:
+              '"/review" is Claude Code notation; Foundry reads a skill as "$review".',
+          },
+        ],
+        settings: { foundry: { prompts: { skills: ["review"] } } },
+      },
+    ],
+    valid: [
+      {
+        code: validSkill,
+        settings: { foundry: { prompts: { skills: ["review"] } } },
+      },
+    ],
+  });
+});

@@ -1,0 +1,90 @@
+.slip {
+  --tilt: 0deg;
+  position: relative;
+  min-width: 0;
+  padding: clamp(20px, 2.35vw, 38px);
+  isolation: isolate;
+  transform: rotate(var(--tilt));
+}
+.slip::before,
+.slip::after {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  content: "";
+  border-radius: 2px 1px 3px 1px;
+}
+.slip::before {
+  background: repeating-linear-gradient(
+    119deg,
+    transparent 0 3px,
+    #241f1aa8 3px 4px
+  );
+  transform: translate(6px, 8px) rotate(0.32deg);
+}
+.slip::after {
+  background: #fcfaf3;
+  border: 1.25px solid #241f1ac9;
+}
+.slip-heading {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 38px;
+  font: italic clamp(23px, 1.94vw, 30px) / 1.2 var(--book);
+  letter-spacing: -0.015em;
+}
+.slip button {
+  padding: 8px 0;
+  font:
+    14px / 1.4 Inter,
+    sans-serif;
+  color: var(--muted);
+  letter-spacing: normal;
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
+  background: transparent;
+  border: none;
+}
+.slip button:hover {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.slip .ruled {
+  padding: 0;
+  margin-top: 12px;
+  font: clamp(15px, 1.16vw, 18px) / 2.15 var(--mono);
+  border-top: 1px solid #51483652;
+}
+.slip code.ruled,
+.slip .marked {
+  background: repeating-linear-gradient(
+    transparent 0 calc(1lh - 1px),
+    #5453442e calc(1lh - 1px) 1lh
+  );
+  background-attachment: local;
+}
+@media (max-width: 940px) {
+  .slip .ruled {
+    font-size: 16px;
+  }
+}
+@media (max-width: 540px) {
+  .slip {
+    padding: 16px 18px 20px;
+    transform: rotate(calc(var(--tilt) * 0.65));
+  }
+}
+@media print {
+  .slip {
+    padding: 0;
+    transform: none;
+  }
+  .slip::before,
+  .slip::after {
+    display: none;
+  }
+}

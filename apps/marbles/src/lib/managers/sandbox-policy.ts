@@ -76,6 +76,19 @@ function normalizeHostPath(path: string): string {
   return normalizePosix(path.replaceAll("\\", "/"));
 }
 
+export function isStrictAncestorPath(
+  candidate: string,
+  descendant: string
+): boolean {
+  const normalizedCandidate = normalizeHostPath(candidate);
+  const normalizedDescendant = normalizeHostPath(descendant);
+  if (normalizedCandidate === normalizedDescendant) {
+    return false;
+  }
+  const prefix = normalizedCandidate === "/" ? "/" : `${normalizedCandidate}/`;
+  return normalizedDescendant.startsWith(prefix);
+}
+
 function resolveMountPath(root: string, target: string): string {
   const raw = isAbsolutePath(target) ? target : `${root}/${target}`;
   return normalizeHostPath(raw);
@@ -85,7 +98,8 @@ export function mountSource(spec: ImageSandbox, dirs: MountDirs): string {
   if (spec.mount === undefined || spec.mount === "." || spec.mount === "none") {
     return dirs.cwd;
   }
-  return resolveMountPath(dirs.root, spec.mount.path);
+  const target = "root" in spec.mount ? spec.mount.root : spec.mount.path;
+  return resolveMountPath(dirs.root, target);
 }
 
 export function resolveMountTag(
@@ -143,17 +157,30 @@ export function assertValidCowSpec(
 
 function activeRunWorktreeRoots(): readonly string[] {
   const roots = new Set<string>();
-  const add = (root: string | undefined | null) => {
-    if (typeof root === "string" && root.length > 0) {
-      roots.add(normalizeHostPath(root));
+  const add = (
+    env:
+      | {
+          readonly worktree: { readonly root: string } | null;
+          readonly worktreeOwned: boolean;
+        }
+      | undefined
+  ) => {
+    if (
+      env?.worktreeOwned &&
+      typeof env.worktree?.root === "string" &&
+      env.worktree.root.length > 0
+    ) {
+      roots.add(normalizeHostPath(env.worktree.root));
     }
   };
   const store = current.getStore();
-  add(store?.environment?.worktree?.root);
-  add(ambient.currentWorkflow.get()?.environment?.worktree?.root);
-  add(store?.scope.environment?.worktree?.root);
+  add(store?.environment);
+  add(ambient.currentWorkflow.get()?.environment);
+  add(store?.scope.environment);
   for (const root of store?.scope.worktreeRoots() ?? []) {
-    add(root);
+    if (root.length > 0) {
+      roots.add(normalizeHostPath(root));
+    }
   }
   return [...roots];
 }

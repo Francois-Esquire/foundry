@@ -15,7 +15,7 @@ import { GUEST_HARNESSES } from "~/host/guest/credentials";
 import { FIRST_PARTY_DRIVERS } from "~/host/guest/drivers";
 import { prepareGuest } from "~/host/guest/prepare";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
-import { allowedMountRoots } from "~/host/mounts";
+import { allowedMountRoots, isTrustedWorktreeMount } from "~/host/mounts";
 import { workspacePromptSources } from "~/host/prompt-sources";
 import { skillResolver } from "~/host/skills";
 import { createGatedUsage } from "~/host/usage-access";
@@ -50,6 +50,7 @@ function withNodeDefaults(
           defaultStateRoot(state, options.root, options.workspaceId)
         ));
   const worktrees = options.worktrees ?? Engine.worktreesFor(state);
+  const extraWorktreeRoots = new Set<string>();
   const priceFeed =
     options.priceFeed ??
     createModelsDevFeed(
@@ -91,6 +92,7 @@ function withNodeDefaults(
         options.root,
         worktrees,
         ...declared,
+        ...extraWorktreeRoots,
       ]);
       await resolveHostMountSpecs(
         [
@@ -110,6 +112,12 @@ function withNodeDefaults(
     workspaces: localWorkspaces(options.git ?? {}),
     worktrees,
     ...options,
+    onTrustWorktreeRoot: (dir) => {
+      if (isTrustedWorktreeMount(dir, options.root)) {
+        extraWorktreeRoots.add(dir);
+        options.onTrustWorktreeRoot?.(dir);
+      }
+    },
     ...(outputSink === undefined ? {} : { outputSink }),
     priceFeed,
     ...(providerUsage === undefined ? {} : { providerUsage }),

@@ -22,9 +22,16 @@ import type {
   SessionUsage,
 } from "@foundry/agents/session";
 import { NativeSessionBindings, Sessions } from "@foundry/agents/session";
-import { createSkillRegistry, type Skill } from "@foundry/agents/skills";
+import {
+  createSkillRegistry,
+  parseFrontmatter,
+  SKILL_PROMPT,
+  type Skill,
+  skillPromptOf,
+} from "@foundry/agents/skills";
 import type { SessionStore } from "@foundry/agents/store";
 import type { Authorization } from "@foundry/authorization";
+import { withReference } from "@foundry/core/agents";
 import { canonicalizeJson } from "@foundry/lib/json";
 import type {
   ModelSelection,
@@ -33,7 +40,7 @@ import type {
   Resolution,
 } from "@foundry/models";
 import type { Dialect, Prompt, PromptSource } from "@foundry/prompts";
-import { direct, PromptError } from "@foundry/prompts";
+import { direct, isPrompt, PromptError } from "@foundry/prompts";
 import type { Container } from "@foundry/sandbox";
 import { DEFAULT_SANDBOX_WORKING_DIRECTORY } from "@foundry/sandbox";
 import type { BillingModel } from "@foundry/usage";
@@ -273,6 +280,67 @@ function sessionCwd(site: SessionSite, options: SessionOptions): string {
     : (options.cwd ?? workingDirectory(site.cwd));
 }
 
+function compileSkillBody(
+  skill: Skill,
+  authored: Prompt,
+  compile: (
+    authored: Prompt,
+    overrides?: {
+      readonly surface?: "message" | "template";
+      readonly warn?: (message: string) => void;
+    }
+  ) => string,
+  warn: (message: string) => void
+): string {
+  try {
+    const rendered = compile(authored, {
+      surface: "template",
+      warn: (message) => warn(`skill "${skill.name}": ${message}`),
+    });
+    if (authored.frontmatter !== undefined) {
+      return rendered.slice(authored.frontmatter.length).trim();
+    }
+    return parseFrontmatter(rendered).body.trim();
+  } catch (error) {
+    if (error instanceof PromptError) {
+      const wrapped = new PromptError(error.prompt);
+      wrapped.message = `Skill "${skill.name}": ${error.message}`;
+      throw wrapped;
+    }
+    throw error;
+  }
+}
+
+function compileSkills(
+  skills: readonly Skill[],
+  compile: (
+    authored: Prompt,
+    overrides?: {
+      readonly surface?: "message" | "template";
+      readonly warn?: (message: string) => void;
+    }
+  ) => string,
+  warn: (message: string) => void
+): Skill[] {
+  return skills.map((skill) => {
+    const authored = skillPromptOf(skill);
+    if (!isPrompt(authored)) {
+      return skill;
+    }
+    const { instructions: _original, ...rest } = skill;
+    const instructions = compileSkillBody(skill, authored, compile, warn);
+    const compiled = withReference(
+      {
+        ...rest,
+        ...(instructions ? { instructions } : {}),
+      },
+      () => ({ kind: "skill", name: skill.name })
+    );
+    Object.defineProperty(compiled, SKILL_PROMPT, { value: authored });
+    return compiled;
+  });
+}
+
 function promptCompiler(
   deps: AgentsDeps,
   provider: string,
@@ -282,15 +350,24 @@ function promptCompiler(
     readonly skills: readonly Skill[];
     readonly workspace?: PromptSource;
   }
-): (authored: Prompt) => string {
+): (
+  authored: Prompt,
+  overrides?: {
+    readonly surface?: "message" | "template";
+    readonly warn?: (message: string) => void;
+  }
+) => string {
   const dialect = dialectFor(deps, provider);
   const siblings = deps.dialects?.() ?? [];
   const sources = promptSourcesOf(deps, input);
-  return (authored: Prompt): string =>
+  return (authored: Prompt, overrides): string =>
     compilePrompt(authored, dialect, {
       siblings,
       ...(sources === undefined ? {} : { sources }),
-      warn: deps.warn,
+      ...(overrides?.surface === undefined
+        ? {}
+        : { surface: overrides.surface }),
+      warn: overrides?.warn ?? deps.warn,
     });
 }
 
@@ -300,12 +377,14 @@ function compilePrompt(
   options: {
     readonly siblings: readonly Dialect[];
     readonly sources?: PromptSource;
+    readonly surface?: "message" | "template";
     readonly warn: (message: string) => void;
   }
 ): string {
   const rendered = authored.render(dialect, {
     siblings: options.siblings,
     ...(options.sources === undefined ? {} : { sources: options.sources }),
+    ...(options.surface === undefined ? {} : { surface: options.surface }),
   });
   const { diagnostics } = rendered;
   const errors = diagnostics.filter((item) => item.severity === "error");
@@ -1092,6 +1171,7 @@ async function openBuilt<OUTPUT extends Output.Output>(
     skills: resolvedSkills,
     ...(workspaceSources === undefined ? {} : { workspace: workspaceSources }),
   });
+  const compiledSkills = compileSkills(resolvedSkills, compile, deps.warn);
   const opening: Opening = {
     definition,
     execution,
@@ -1106,7 +1186,7 @@ async function openBuilt<OUTPUT extends Output.Output>(
     providerInstanceId: stamp.instance ?? resolution.provider,
     resolution,
     site,
-    skills: resolvedSkills,
+    skills: compiledSkills,
   };
   const ensureSession =
     pinned === undefined

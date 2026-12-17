@@ -5,6 +5,7 @@ export const BUILTIN_PROVIDER_EXPORTS: Readonly<Record<string, string>> = {
   cursor: "cursor",
   gateway: "gateway",
   hermes: "hermes",
+  opencode: "opencode",
   pi: "pi",
   vercel: "vercel",
 };

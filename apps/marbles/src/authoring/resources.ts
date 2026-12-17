@@ -24,6 +24,7 @@ import {
   requireRunArtifact,
 } from "~/lib/definitions/context";
 import { normalizeSettings } from "~/lib/definitions/output";
+import { normalizeSandboxMount } from "~/lib/definitions/sandbox-mount";
 import { normalizeSkills, skillSet } from "~/lib/definitions/skills";
 import type {
   Agent,
@@ -46,6 +47,7 @@ import type {
   SandboxHandle,
   SandboxInstance,
   SandboxSpec,
+  SandboxStartOptions,
   ScopedArtifacts,
   ScopedWorkspaces,
   Session,
@@ -382,11 +384,15 @@ function createSandbox(spec: SandboxSpec): SandboxInstance {
   if ("files" in spec && Object.keys(spec.files).length === 0) {
     throw new Error("sandbox({ files }): give it at least one file");
   }
-  const id = `sandbox#${sha256HexSync(canonicalizeJson(jsonData(spec))).slice(0, 16)}`;
+  const normalizedSpec: SandboxSpec =
+    !("files" in spec) && spec.mount !== undefined
+      ? { ...spec, mount: normalizeSandboxMount(spec.mount) }
+      : spec;
+  const id = `sandbox#${sha256HexSync(canonicalizeJson(jsonData(normalizedSpec))).slice(0, 16)}`;
   return sandboxInstance({
     id,
     kind: "sandbox",
-    ...spec,
+    ...normalizedSpec,
   });
 }
 
@@ -400,12 +406,17 @@ export const sandbox: SandboxResource = Object.assign(
       }
       return instanceRuntime().then((runtime) => runtime.sandboxes.open(id));
     },
-    start(spec: SandboxDefinition | SandboxSpec): Promise<SandboxHandle> {
+    start(
+      spec: SandboxDefinition | SandboxSpec,
+      options?: SandboxStartOptions
+    ): Promise<SandboxHandle> {
       const running = runArgs();
       if (running !== null) {
-        return running.bindings.sandboxes(running.args).start(spec);
+        return running.bindings.sandboxes(running.args).start(spec, options);
       }
-      return instanceRuntime().then((runtime) => runtime.sandboxes.start(spec));
+      return instanceRuntime().then((runtime) =>
+        runtime.sandboxes.start(spec, options)
+      );
     },
   }
 );
@@ -555,7 +566,7 @@ Object.defineProperties(createArtifact, {
 export const artifact: ArtifactResource = createArtifact as ArtifactResource;
 
 export const skills = {
-  define(source: SkillSource) {
+  define(source: SkillSource | Prompt) {
     return defineSkill(source);
   },
   load(): SkillSet {

@@ -1,0 +1,244 @@
+<svg
+  fill="none"
+  height="640"
+  stroke="#241f1a"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+  stroke-width="2.25"
+  viewBox="0 0 640 426.667"
+  width="960"
+  xmlns="http://www.w3.org/2000/svg"
+>
+  <title>
+    A child’s sand box with a wooden pail, one mould of sand and a spade
+  </title>
+  <defs>
+    <pattern
+      height="15"
+      id="cut"
+      patternTransform="rotate(26)"
+      patternUnits="userSpaceOnUse"
+      width="4.4"
+    >
+      <path d="M.8 0v15m2-10v7" stroke-width=".86" />
+    </pattern>
+    <pattern
+      height="13"
+      id="dark"
+      patternTransform="rotate(-28)"
+      patternUnits="userSpaceOnUse"
+      width="3.8"
+    >
+      <path d="M.8 0v13m1.9-12v9" stroke-width="1.35" />
+    </pattern>
+    <pattern
+      height="11"
+      id="laid"
+      patternTransform="rotate(-2)"
+      patternUnits="userSpaceOnUse"
+      width="54"
+    >
+      <path d="M0 1h54M2 4h37m5 0h8M0 7h23m2 0h29M13 9h34" stroke-width=".86" />
+    </pattern>
+    <pattern
+      height="13"
+      id="grain"
+      patternTransform="rotate(-24)"
+      patternUnits="userSpaceOnUse"
+      width="51"
+    >
+      <path
+        d="M0 1h51M4 4h15m3 0h25M0 7h41m4 0h6M0 10h12m4 0h16m6 0h13"
+        stroke-width="1"
+      />
+    </pattern>
+    <pattern
+      height="19"
+      id="dots"
+      patternTransform="rotate(6)"
+      patternUnits="userSpaceOnUse"
+      width="23"
+    >
+      <path d="M3 3h.1m2 2h.2m4 8h.5m9-7h.3m-3 11h.6" stroke-width="1.5" />
+      <path d="M13 1h.1m7 11h.1M1 15h.5M10 7h.1" stroke-width=".8" />
+    </pattern>
+    <g fill="#241f1a" id="nail" stroke="none">
+      <circle r="2.35" />
+      <circle cy="29" r="2.1" />
+    </g>
+  </defs>
+  <g transform="translate(1 27) scale(.996)">
+    <path
+      d="m28 272 164-6 234-30 196 1-40 7 21 2-159 72 32 3-117 15-111-6 27-4-79-3 23-3-83-7 24-4-119-7 52-9-73-5 63-7Z"
+      fill="url(#laid)"
+      stroke="none"
+    />
+    <path
+      d="m24 284 98-5m-86 12 49-2m-26 10 108-4m-50 14 76-3m-21 7 148-6m-97 12 46-2m-9 14 103-4m-54 12 99-6m-46 5 33-2m27-13 38-2m62-45 42-4m-4-16 52-4m-17-9 28-1"
+      stroke-width="1"
+    />
+    <path d="m42 219 233-98 322 62v51L371 338 42 271Z" fill="#f4f1ea" />
+    <path d="m66 218 210-89 297 57-202 92Z" fill="#f4f1ea" />
+    <path d="m66 218 210-89v43L128 232Z" fill="url(#dark)" />
+    <path d="m276 129 297 57-61 28-236-41Z" fill="url(#cut)" />
+    <path
+      d="m59 212 124 25m183 41 12 3m193-99 11 2m-28 10 17 3m-299-75 11 9m5 6 61 11m26 4 71 13m-34-2 72 14m21 3 55 11m-123-34 87 17m-392 41 150-63"
+      stroke-width=".93"
+    />
+    <path
+      d="m82 222 38-10 9-5 26-1 66-24 42-7 15-6 29 3 19-6 78 17 14-4 37 8 36 3 30 9 15 3-30 21-131 59Z"
+      fill="#f4f1ea"
+      stroke="none"
+    />
+    <path
+      d="m90 221 28-8 10-6 28-2m103-30 19-6 31 4 16-7 18 4m11 3 45 10m79 6 16 2 27 8 14 3m-213-29 15 3"
+      stroke-width="1.15"
+    />
+    <path
+      d="m128 213 132-29 22 3 45-17 22 12 137 14 45 7-53 22-66-5-55 22-33-18-157 10-60-11Z"
+      fill="url(#dots)"
+      stroke="none"
+    />
+    <path
+      d="m114 222 82-19 140-1 10 10-58 6 34 3-75 11-5-3-74 5Z"
+      fill="url(#laid)"
+      stroke="none"
+    />
+    <g stroke-width="3.6" transform="translate(74 55) scale(.47)">
+      <g id="pail">
+        <defs>
+          <pattern
+            height="14"
+            id="pail-shade"
+            patternTransform="rotate(27)"
+            patternUnits="userSpaceOnUse"
+            width="5.4"
+          >
+            <path d="M1 0v14m2-13v4" stroke-width=".95" />
+          </pattern>
+        </defs>
+        <path d="M144 149l38 184c36 42 211 41 235-2l40-183Z" fill="#f4f1ea" />
+        <path
+          d="M144 149l38 184q10 11 40 18l-25-183Z"
+          fill="url(#pail-shade)"
+          stroke="none"
+        />
+        <ellipse cx="300" cy="147" fill="#f4f1ea" rx="157" ry="39" />
+        <ellipse cx="300" cy="147" fill="url(#pail-shade)" rx="145" ry="32" />
+        <path
+          d="M161 155c54-22 225-21 278 1-41 31-237 30-278-1Z"
+          fill="#f4f1ea"
+          stroke-width="1.5"
+        />
+        <path
+          d="M192 154q48 4 90 1m31 10 74-2m-170 2q37-3 74 1m-29 6 56-1m4-13 39 3M158 145c11-21 105-30 182-25"
+          stroke-width="1.1"
+        />
+        <path
+          d="M157 164l35 174M192 175l27 173M228 182l18 173M264 185l9 174M300 186v173M336 185l-9 174M372 182l-18 174M408 175l-27 174M444 164l-36 176"
+          stroke-width="1.9"
+        />
+        <path
+          d="M194 184l7 45m4 6 10 60M232 191l7 67m3 11 3 32m-10-96 2 16m-10 42 3 27M267 192l2 21m1 54 2 46m5-9 1 12M304 198v64m0 7v18m-8-28v35M332 211l-3 45m21 25 5-38m-42 64v-31M368 192l-9 88m18-90-3 20m16 56-6 38m14-90 5-33m34-6-13 63m-5 6-8 42M227 331l2 14m5-12 1 8m16-10 2 16m77-12-1 18m22-20-1 7m49-15-4 15"
+          stroke-width="1.1"
+        />
+        <path
+          d="M155 203q121 68 292 0l-2 8q-171 67-288 1ZM177 311q112 53 246 2l-2 6q-130 52-242-1Z"
+          fill="url(#pail-shade)"
+          stroke="none"
+        />
+        <path
+          d="M152 186q113 70 298 2l-3 15q-167 68-292-1ZM174 298q117 55 252-1l-3 16q-134 51-246-2Z"
+          fill="#f4f1ea"
+        />
+        <path
+          d="M153 187q30 18 79 27l1 15q-48-9-78-27ZM175 299q29 13 70 21l1 13q-43-6-69-22Z"
+          fill="url(#pail-shade)"
+          stroke="none"
+        />
+        <path
+          d="M202 212q28 14 74 17m76-5 31-5M192 314q28 12 58 16m93 4 43-8"
+          stroke-width="1.25"
+        />
+        <path
+          d="M161 185C130-26 473-20 438 187M166 186C141-21 464-13 433 183"
+        />
+        <rect fill="#f4f1ea" height="19" rx="7" width="109" x="246" y="22" />
+        <path
+          d="M247 33h107q0 8-6 8h-95q-6 0-6-8Z"
+          fill="url(#pail-shade)"
+          stroke-width="1.1"
+        />
+        <path d="M257 27h28m6 0h8m16 2h30" stroke-width="1.15" />
+        <circle cx="163" cy="185" fill="#221f1a" r="5" />
+        <circle cx="436" cy="185" fill="#221f1a" r="5" />
+      </g>
+    </g>
+    <g transform="translate(422 223) rotate(27)">
+      <path
+        d="M-7-49v-135q0-6-9-15-13-14-13-34 0-5 5-5h48q5 0 5 5 0 20-14 35-8 8-8 14v135Z"
+        fill="#f4f1ea"
+        fill-rule="evenodd"
+      />
+      <path d="M-21-228H21Q18-210 2-198h-4q-16-12-19-30Z" />
+      <path
+        d="M1-56v-137l4-5 13-14-5 12-7 10v136Z"
+        fill="url(#dark)"
+        stroke="none"
+      />
+      <path
+        d="m-24-232 31 1m-19-4h27m12 4q-2 15-9 23M-5-186v32m1-19v72m8-79v96m-8 15v7"
+        stroke-width=".96"
+      />
+      <path d="M-32-49l18-6 6-34h16l6 34 18 6v52L0 16-32 3Z" fill="#f4f1ea" />
+      <path d="m0-88 8 0 6 33 19 5v49L3 11Z" fill="url(#cut)" stroke="none" />
+      <path
+        d="M-31-45v36m7-29v21m-3-16v12M-9-81h18M-6-52q-1 17 5 27 8-13 7-27m17 9v26m2-9v10M-4-85h9"
+        stroke-width="1.25"
+      />
+    </g>
+    <path
+      d="M343 241q14-3 29-12l7 1 15-8 4 1 8-7 17 1 17-6 14 4 21-2 18 6-101 58-56-14Z"
+      fill="#f4f1ea"
+      stroke="none"
+    />
+    <path
+      d="m376 239 35-21 8 4 19-10 44 13-21 13-21-4-16 9-14-4-48 13Z"
+      fill="url(#dots)"
+      stroke="none"
+    />
+    <path
+      d="m364 234 8-5 7 1 15-8 4 1 8-7 17 1 17-6 14 4 14-1m-45 9 6-2m-1 4 10-3m-17 5 2 1m-26 11 3-1m-9 2 1 1"
+      stroke-width="1.3"
+    />
+    <path
+      d="m280 232 7-3 12-37q4-12 56-5l8 4 10 34 7 3 7 5-7 8-91 3Z"
+      fill="#f4f1ea"
+      stroke="none"
+    />
+    <path
+      d="m328 198 23-4 10-4 12 36 10 5-14 9-23-4Z"
+      fill="url(#dots)"
+      stroke="none"
+    />
+    <path
+      d="m350 197 12-6 11 34 6 4-12 3-5-5-3 2Z"
+      fill="url(#cut)"
+      stroke="none"
+    />
+    <path
+      d="m279 233 8-4 12-37q2-7 28-8l6 1 10-1 13 3 6 4 10 34 8 4 4 4m-83-39q20 8 49 1l6-3m-23 46 6 2 7-3 10 1m5-4 4 2 7-2m-78-8 2-3m-7 12 1-1m-28 4 6 1m35 10 12-1m-8-4 2 1m60 7 4-1"
+      stroke-width="1.55"
+    />
+    <path d="M42 219l329 67 226-103v51L371 338 42 271Z" fill="#f4f1ea" />
+    <path d="m371 286 226-103v51L371 338Z" fill="url(#grain)" />
+    <path
+      d="M42 266l329 67 226-103M53 228l259 52m-133-19 108 22m-59 3 27 5m-168-37 62 13m-75-22 21 4m-30-1 42 9m182 49 56 12m-26-21 31 6M61 270l-1-47m293 60v47m16-43v48m15-54v48m202-138v44"
+      stroke-width=".96"
+    />
+    <use href="#nail" x="51" y="231" />
+    <use href="#nail" x="361" y="295" />
+    <use href="#nail" x="379" y="292" />
+    <use href="#nail" x="591" y="197" />
+  </g>
+</svg>

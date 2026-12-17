@@ -1,6 +1,6 @@
 ---
 title: Call from your coding agent
-description: Connect Claude Code, Codex, or any MCP client to Marbles so your agent can dispatch named workflows and manage tasks.
+description: Connect Claude Code, Codex, OpenCode, or another MCP client to Marbles so your agent can dispatch named workflows and manage tasks.
 sidebar:
   label: Call from your coding agent
 ---
@@ -18,6 +18,12 @@ In Claude Code:
 
 ```sh
 claude mcp add --scope user marbles -- marbles mcp
+```
+
+For [OpenCode](https://opencode.ai/docs/mcp-servers/#local), register Marbles as a local MCP server.
+
+```sh
+opencode mcp add marbles --global -- marbles mcp
 ```
 
 Or in an MCP JSON config:

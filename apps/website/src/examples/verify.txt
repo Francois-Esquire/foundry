@@ -1,0 +1,27 @@
+import { agent, feed, run, step, workflow } from "@foundry.sh/marbles";
+import { z } from "zod";
+
+const reviewer = agent({ prompt: "Report defects. Do not edit files." });
+const report = z.object({ ok: z.boolean(), notes: z.array(z.string()) });
+
+async function readDiff(base: string) {
+  feed.log(`Diffing against ${base}`);
+  return (await run.exec(["git", "diff", base])).stdout;
+}
+
+const tests = step("tests").exec("bun run test", { throwOnError: false });
+
+const review = step("review")
+  .input(z.object({ base: z.string() }))
+  .do(async ({ base }) => {
+    const diff = await readDiff(base);
+    const { output } = await reviewer.generate(diff, { output: report });
+    return output;
+  });
+
+export const verify = workflow("verify")
+  .parallel({ tests, review })
+  .do(({ tests, review }) => ({
+    passed: tests.exitCode === 0 && review.ok,
+    notes: review.notes,
+  }));

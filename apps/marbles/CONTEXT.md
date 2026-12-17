@@ -39,24 +39,35 @@ multiple runs and engine generations.
 
 **Run environment**:
 The execution isolation provisioned for a run (workflow, standalone step, or
-scheduled execution): its target workspace, optional ephemeral Git worktree,
-and optional shared sandbox. It is drilled automatically into steps, agent
-sessions, and commands within that run.
+scheduled execution): its target workspace, optional **workflow worktree** or
+**connected worktree**, and optional shared sandbox. It is drilled
+automatically into steps, agent sessions, and commands within that run.
 
 **Workflow workspace**:
 The primary directory or repository a workflow operates on—the Marbles root by
 default, or a declared workspace in multi-repository setups.
 
+**Active checkout**:
+The working tree a **run environment** operates in—its **workflow worktree** or
+**connected worktree** when present, otherwise its **workflow workspace**.
+
 **Workflow worktree**:
-An ephemeral Git worktree cut from the workflow workspace for a single run. It
-survives suspensions and retries within that run and is removed on terminal
+A Git worktree provisioned and owned by a run from the **workflow workspace**.
+It survives suspensions and retries within that run and is removed on terminal
 settlement according to its cleanup policy.
+
+**Connected worktree**:
+An existing, externally managed Git worktree bound into a **run environment**
+as its **active checkout**. Like a **workflow worktree**, it aligns the run's
+workspace, commands, agent sessions, and sandbox and survives suspensions and
+retries; unlike a **workflow worktree**, Marbles does not cut it and never
+removes it on terminal settlement.
+_Avoid_: Worktree attachment (overloads **Workspace attachment**).
 
 **Workflow sandbox**:
 The single shared container provisioned for an active run attempt, mounting the
-active checkout (the workflow worktree when present, otherwise the workflow
-workspace) and shared across every step, agent session, and command in that
-attempt. An ephemeral workflow sandbox is released when a run suspends and
+**active checkout** and shared across every step, agent session, and command in
+that attempt. An ephemeral workflow sandbox is released when a run suspends and
 re-provisioned against the preserved checkout on resume, whereas a persistent
 sandbox reconnects to its live container.
 

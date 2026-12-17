@@ -1,11 +1,15 @@
 import { defineSkill } from "@foundry/agents/skills";
+import { isPrompt } from "@foundry/prompts";
 import type { SkillOp, SkillSet, SkillsInput } from "~/lib/definitions/types";
 
 export function skillSet(ops: readonly SkillOp[]): SkillSet {
   return {
     add(source) {
       if (typeof source !== "string") {
-        const skill = "manifest" in source ? defineSkill(source) : source;
+        const skill =
+          isPrompt(source) || "manifest" in source
+            ? defineSkill(source)
+            : source;
         if (!skill.name.trim()) {
           throw new Error("skills.add(): a skill needs a name");
         }

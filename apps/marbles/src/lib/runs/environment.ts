@@ -1,6 +1,12 @@
-import type { WorkspaceGit, WorkspaceWorktree } from "@foundry/workspaces";
+import type {
+  OpenWorktreeOptions,
+  WorkspaceGit,
+  WorkspaceWorktree,
+} from "@foundry/workspaces";
 import { ambient } from "~/lib/async-context";
 import type {
+  ConnectedWorktreePolicy,
+  CutWorktreePolicy,
   ExecutionConfig,
   PermissionProfile,
   SandboxDefinition,
@@ -9,8 +15,10 @@ import type {
   SandboxSpec,
   WorkspaceHandle,
   WorktreeCleanup,
+  WorktreeConnectTarget,
   WorktreePolicy,
 } from "~/lib/definitions/types";
+import { type WorktreeEvent, worktreeEvent } from "~/lib/events/source";
 import { persistentMetaOf } from "~/lib/managers/sandbox-policy";
 import type { SandboxesManager } from "~/lib/managers/sandboxes";
 import type { WorkspacesManager } from "~/lib/managers/workspaces";
@@ -27,8 +35,27 @@ export type ExecutionDefaults = Omit<ExecutionConfig, "workspace">;
 interface RecordedWorktree {
   readonly branch: string | null;
   readonly cleanup: WorktreeCleanup;
+  readonly owned?: boolean;
   readonly repository: string;
   readonly root: string;
+  readonly sameRepository?: boolean;
+}
+
+interface CheckoutBinding {
+  readonly cleanup: WorktreeCleanup;
+  readonly owned: boolean;
+  readonly sameRepository: boolean;
+  readonly worktree: WorkspaceWorktree;
+}
+
+function targetPathOf(target: WorktreeConnectTarget): string {
+  return typeof target === "string" ? target : target.root;
+}
+
+function isConnectedPolicy(
+  policy: WorktreePolicy
+): policy is ConnectedWorktreePolicy {
+  return "connect" in policy && policy.connect !== undefined;
 }
 
 const WINDOWS_ABSOLUTE = /^[a-zA-Z]:[\\/]/;
@@ -97,30 +124,40 @@ function sandboxIdOf(
 export interface RunEnvironmentDeps {
   readonly config?: ExecutionConfig;
   readonly defaults?: ExecutionDefaults;
-  readonly kind?: "step" | "workflow";
+  readonly input?: Readonly<Record<string, unknown>>;
+  readonly kind?: "step" | "workflow" | "connect";
   readonly ledger: Ledger;
   readonly legacyPath?: readonly string[];
   readonly name: string;
+  readonly onWorktreeEvent?: (event: WorktreeEvent) => Promise<void>;
   readonly parent?: RunEnvironment;
   readonly path: readonly string[];
   readonly root: string;
   readonly runId: string;
   readonly sandboxes: SandboxesManager;
   readonly signal: () => AbortSignal;
+  readonly trustMountRoot?: (canonicalRoot: string) => Promise<void> | void;
   readonly workspaces: WorkspacesManager;
 }
 
 export interface RunEnvironment {
+  connectWorktree(
+    target: WorktreeConnectTarget,
+    options?: OpenWorktreeOptions
+  ): Promise<WorkspaceWorktree>;
   readonly cwd: string;
   dispose(outcome: EnvironmentOutcome): Promise<void>;
   prepare(): Promise<void>;
   readonly profile: PermissionProfile | undefined;
   sandbox(): Promise<SandboxHandle | null>;
+  readonly sandboxActive: boolean;
   readonly sandboxConfigured: boolean;
+  readonly sandboxSpec: SandboxDefinition | SandboxSpec | null;
   sharedInstance(definition: SandboxDefinition): Promise<SandboxHandle>;
   readonly workspace: WorkspaceHandle;
   readonly workspaceRoot: string;
   readonly worktree: WorkspaceWorktree | null;
+  readonly worktreeOwned: boolean;
 }
 
 function shouldCleanupWorktree(
@@ -138,7 +175,6 @@ function shouldCleanupWorktree(
 
 function sameWorkspaceMount(
   spec: SandboxDefinition | SandboxSpec,
-  config: ExecutionConfig | undefined,
   root: string,
   workspaceRoot: string
 ): boolean {
@@ -148,10 +184,8 @@ function sameWorkspaceMount(
   if (spec.mount === undefined || spec.mount === ".") {
     return true;
   }
-  if (config?.workspace !== undefined) {
-    return resolvePath(root, spec.mount.path) === workspaceRoot;
-  }
-  return resolvePath(root, spec.mount.path) === workspaceRoot;
+  const mountPath = "root" in spec.mount ? spec.mount.root : spec.mount.path;
+  return resolvePath(root, mountPath) === workspaceRoot;
 }
 
 interface ResolvedPolicy {
@@ -205,85 +239,131 @@ function resolveEnvironmentPolicy(
   };
 }
 
-async function openOrCutWorktree(input: {
+function readRecordedWorktree(
+  ledger: Ledger,
+  ledgerKey: string,
+  legacyLedgerKey: string | undefined,
+  repositoryRoot?: string
+): { readonly fromLegacy: boolean; readonly recorded?: RecordedWorktree } {
+  const direct = ledger.get<RecordedWorktree>(ledgerKey);
+  if (direct !== undefined) {
+    return { fromLegacy: false, recorded: direct };
+  }
+  if (legacyLedgerKey !== undefined) {
+    const legacy = ledger.get<RecordedWorktree>(legacyLedgerKey);
+    if (
+      legacy !== undefined &&
+      (repositoryRoot === undefined || legacy.repository === repositoryRoot)
+    ) {
+      return { fromLegacy: true, recorded: legacy };
+    }
+  }
+  return { fromLegacy: false };
+}
+
+function writeRecordedWorktree(
+  ledger: Ledger,
+  ledgerKey: string,
+  binding: CheckoutBinding
+): void {
+  ledger.set(ledgerKey, {
+    branch: binding.worktree.branch,
+    cleanup: binding.cleanup,
+    owned: binding.owned,
+    repository: binding.worktree.repository,
+    root: binding.worktree.root,
+    sameRepository: binding.sameRepository,
+  } satisfies RecordedWorktree);
+}
+
+async function reopenRecordedWorktree(input: {
+  readonly defaultSameRepository?: boolean;
+  readonly fromLegacy: boolean;
   readonly git: WorkspaceGit;
   readonly ledger: Ledger;
   readonly ledgerKey: string;
   readonly legacyLedgerKey?: string;
   readonly name: string;
-  readonly policy: WorktreePolicy;
-  readonly runId: string;
-}): Promise<{
-  readonly cleanup: WorktreeCleanup;
-  readonly worktree: WorkspaceWorktree;
-}> {
-  const { git, ledger, ledgerKey, legacyLedgerKey, name, policy, runId } =
-    input;
-  let recorded = ledger.get<RecordedWorktree>(ledgerKey);
-  let fromLegacy = false;
-  if (recorded === undefined && legacyLedgerKey !== undefined) {
-    const legacy = ledger.get<RecordedWorktree>(legacyLedgerKey);
-    if (legacy !== undefined && legacy.repository === git.root) {
-      recorded = legacy;
-      fromLegacy = true;
+  readonly recorded: RecordedWorktree;
+}): Promise<CheckoutBinding | undefined> {
+  const {
+    defaultSameRepository,
+    fromLegacy,
+    git,
+    ledger,
+    ledgerKey,
+    legacyLedgerKey,
+    name,
+    recorded,
+  } = input;
+  const owned = recorded.owned !== false;
+  const sameRepository =
+    recorded.sameRepository ?? defaultSameRepository ?? true;
+  let opened: WorkspaceWorktree;
+  try {
+    opened = await git.openWorktree(recorded.root, { sameRepository });
+    if (!sameRepository && opened.repository !== recorded.repository) {
+      throw new Error(
+        `repository at ${recorded.root} changed from ${recorded.repository}`
+      );
     }
-  }
-  if (recorded !== undefined) {
-    const listed = await git.worktrees();
-    const existing = listed.find(
-      (candidate) => candidate.root === recorded.root
-    );
-    if (existing !== undefined) {
-      if (fromLegacy && legacyLedgerKey !== undefined) {
-        ledger.set(ledgerKey, recorded);
-        ledger.set(legacyLedgerKey, undefined);
-      }
-      return { cleanup: recorded.cleanup, worktree: existing };
+  } catch (error) {
+    if (!owned) {
+      throw new Error(
+        `"${name}": connected worktree at ${recorded.root} is no longer available`,
+        { cause: error }
+      );
     }
     ledger.set(
       fromLegacy && legacyLedgerKey ? legacyLedgerKey : ledgerKey,
       undefined
     );
+    return undefined;
   }
-  const branch =
-    typeof policy.branch === "function"
-      ? policy.branch({ name, runId })
-      : policy.branch;
-  const worktree = await git.worktree({
-    base: policy.base ?? "HEAD",
-    ...(branch === undefined ? {} : { branch }),
-  });
-  const cleanup = policy.cleanup ?? "always";
-  ledger.set(ledgerKey, {
-    branch: worktree.branch,
-    cleanup,
-    repository: worktree.repository,
-    root: worktree.root,
-  } satisfies RecordedWorktree);
-  return { cleanup, worktree };
+  if (fromLegacy && legacyLedgerKey !== undefined) {
+    ledger.set(ledgerKey, recorded);
+    ledger.set(legacyLedgerKey, undefined);
+  }
+  return {
+    cleanup: owned ? recorded.cleanup : "never",
+    owned,
+    sameRepository,
+    worktree: opened,
+  };
 }
+
+const worktreeInheritors = new WeakMap<RunEnvironment, Set<() => boolean>>();
 
 export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
   const {
-    config,
+    input: stepInput = {},
     kind = "step",
     legacyPath,
     ledger,
     name,
+    onWorktreeEvent,
     parent,
     path,
     root,
     runId,
     sandboxes,
     signal,
+    trustMountRoot,
     workspaces,
   } = deps;
   const pathKey = `${kind}:${JSON.stringify(path)}`;
-  const legacyPathKey = (legacyPath ?? path).join(".");
+  const legacyPathKey =
+    kind === "connect" ? undefined : (legacyPath ?? path).join(".");
   const worktreeLedgerKey = `marbles:env-worktree:${pathKey}`;
-  const legacyWorktreeLedgerKey = `marbles:env-worktree:${legacyPathKey}`;
+  const legacyWorktreeLedgerKey =
+    legacyPathKey === undefined
+      ? undefined
+      : `marbles:env-worktree:${legacyPathKey}`;
   const sandboxLedgerKey = `marbles:env-sandbox:${pathKey}`;
-  const legacySandboxLedgerKey = `marbles:env-sandbox:${legacyPathKey}`;
+  const legacySandboxLedgerKey =
+    legacyPathKey === undefined
+      ? undefined
+      : `marbles:env-sandbox:${legacyPathKey}`;
 
   const {
     inheritsSandbox,
@@ -295,14 +375,12 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
     workspaceRoot,
   } = resolveEnvironmentPolicy(deps);
 
-  let effectiveCwd = inheritsWorktree
-    ? (parent?.cwd ?? workspaceRoot)
-    : workspaceRoot;
-  let activeWorktree: WorkspaceWorktree | null = inheritsWorktree
-    ? (parent?.worktree ?? null)
-    : null;
+  let effectiveCwd = workspaceRoot;
+  let activeWorktree: WorkspaceWorktree | null = null;
   let activeWorktreeCleanup: WorktreeCleanup =
-    ownWorktreePolicy?.cleanup ?? "always";
+    ownWorktreePolicy !== null && !isConnectedPolicy(ownWorktreePolicy)
+      ? (ownWorktreePolicy.cleanup ?? "always")
+      : "never";
   let ownsWorktree = false;
   let preparePromise: Promise<void> | undefined;
   let removingWorktree: Promise<void> | undefined;
@@ -312,6 +390,52 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
   let disposed = false;
   const extraInstances = new Map<string, Promise<SandboxHandle>>();
   const extraHandles = new Set<SandboxHandle>();
+  const inheritors = new Set<() => boolean>();
+
+  const anyInheritorHasActiveSandbox = (): boolean => {
+    for (const check of inheritors) {
+      if (check()) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const hasInheritingSandboxActive = (): boolean => {
+    if (disposed || activeWorktree !== null) {
+      return false;
+    }
+    return (
+      ownSandboxPromise !== undefined ||
+      extraInstances.size > 0 ||
+      anyInheritorHasActiveSandbox()
+    );
+  };
+
+  const parentInheritors =
+    inheritsWorktree && parent !== undefined
+      ? worktreeInheritors.get(parent)
+      : undefined;
+  parentInheritors?.add(hasInheritingSandboxActive);
+
+  const currentWorktree = (): WorkspaceWorktree | null =>
+    activeWorktree ?? (inheritsWorktree ? (parent?.worktree ?? null) : null);
+
+  const currentCwd = (): string => {
+    if (activeWorktree !== null) {
+      return effectiveCwd;
+    }
+    if (inheritsWorktree) {
+      return parent?.cwd ?? workspaceRoot;
+    }
+    return effectiveCwd;
+  };
+
+  const isOwnedWorktree = (): boolean =>
+    ownsWorktree ||
+    (activeWorktree === null &&
+      inheritsWorktree &&
+      (parent?.worktreeOwned ?? false));
 
   const dynamicSite = () => ({
     signal: () => ambient.currentRun.get()?.frame.signal ?? signal(),
@@ -320,13 +444,13 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
 
   const assertNotPersistentWorktree = (
     spec: SandboxDefinition | SandboxSpec | null,
-    hasWorktree: boolean
+    hasOwnedWorktree: boolean
   ): void => {
     if (
-      hasWorktree &&
+      hasOwnedWorktree &&
       spec !== null &&
       persistentMetaOf(spec) !== undefined &&
-      sameWorkspaceMount(spec, config, root, workspaceRoot)
+      sameWorkspaceMount(spec, root, workspaceRoot)
     ) {
       throw new Error(
         `persistent sandbox cannot bind-mount an ephemeral per-run worktree; set worktree: false on "${name}" or pass a non-persistent sandbox template`
@@ -344,14 +468,9 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
       throw new Error(`environment "${name}" has been disposed`);
     }
     await prepare();
-    assertNotPersistentWorktree(spec, activeWorktree !== null);
-    const overrideMountSource = sameWorkspaceMount(
-      spec,
-      config,
-      root,
-      workspaceRoot
-    )
-      ? effectiveCwd
+    assertNotPersistentWorktree(spec, isOwnedWorktree());
+    const overrideMountSource = sameWorkspaceMount(spec, root, workspaceRoot)
+      ? currentCwd()
       : undefined;
     const recordedId =
       ledger.get<string>(ledgerKey) ??
@@ -379,22 +498,132 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
     return started.handle;
   };
 
-  const doPrepare = async (): Promise<void> => {
-    if (inheritsWorktree) {
-      if (parent !== undefined) {
-        await parent.prepare();
-        effectiveCwd = parent.cwd;
-        activeWorktree = parent.worktree;
-      }
-      assertNotPersistentWorktree(ownSandboxSpec, activeWorktree !== null);
+  const emitWorktree = async (
+    event:
+      | { readonly owned: true; readonly type: "worktree.created" }
+      | { readonly owned: false; readonly type: "worktree.connected" }
+      | { readonly owned: boolean; readonly type: "worktree.removed" },
+    worktree: WorkspaceWorktree
+  ): Promise<void> => {
+    if (onWorktreeEvent === undefined) {
       return;
     }
-    if (ownWorktreePolicy === null) {
+    await onWorktreeEvent(
+      worktreeEvent({
+        branch: worktree.branch,
+        repository: worktree.repository,
+        root: worktree.root,
+        runId,
+        ...event,
+      })
+    );
+  };
+
+  const bindCheckout = async (
+    binding: CheckoutBinding,
+    persist = true
+  ): Promise<WorkspaceWorktree> => {
+    activeWorktree = binding.worktree;
+    activeWorktreeCleanup = binding.cleanup;
+    effectiveCwd = binding.worktree.root;
+    ownsWorktree = binding.owned;
+    if (persist) {
+      writeRecordedWorktree(ledger, worktreeLedgerKey, binding);
+    }
+    if (binding.sameRepository) {
+      await trustMountRoot?.(binding.worktree.root);
+    }
+    return binding.worktree;
+  };
+
+  const restoreRecordedCheckout = async (options?: {
+    readonly connectedOnly?: boolean;
+    readonly defaultSameRepository?: boolean;
+    readonly git?: WorkspaceGit;
+    readonly ownedOnly?: boolean;
+  }): Promise<boolean> => {
+    const { fromLegacy, recorded } = readRecordedWorktree(
+      ledger,
+      worktreeLedgerKey,
+      legacyWorktreeLedgerKey,
+      options?.ownedOnly ? options.git?.root : undefined
+    );
+    if (recorded === undefined) {
+      return false;
+    }
+    const owned = recorded.owned !== false;
+    if (options?.connectedOnly && owned) {
+      return false;
+    }
+    if (options?.ownedOnly && !owned) {
+      return false;
+    }
+    const git = options?.git ?? workspaces.gitAt(workspaceRoot);
+    if (git === undefined) {
+      if (!owned) {
+        throw new Error(
+          `"${name}": connected worktree at ${recorded.root} requires a git repository at ${workspaceRoot}`
+        );
+      }
+      return false;
+    }
+    const reopened = await reopenRecordedWorktree({
+      ...(options?.defaultSameRepository === undefined
+        ? {}
+        : { defaultSameRepository: options.defaultSameRepository }),
+      fromLegacy,
+      git,
+      ledger,
+      ledgerKey: worktreeLedgerKey,
+      legacyLedgerKey: legacyWorktreeLedgerKey,
+      name,
+      recorded,
+    });
+    if (reopened === undefined) {
+      return false;
+    }
+    await bindCheckout(reopened, false);
+    return true;
+  };
+
+  const prepareConnectedPolicy = async (
+    policy: ConnectedWorktreePolicy
+  ): Promise<void> => {
+    if (
+      await restoreRecordedCheckout({
+        connectedOnly: true,
+        defaultSameRepository: policy.sameRepository,
+      })
+    ) {
       return;
     }
     const git = workspaces.gitAt(workspaceRoot);
     if (git === undefined) {
-      if (ownWorktreePolicy.ifNotGit === "error") {
+      throw new Error(
+        `"${name}": worktree.connect requires a git repository at ${workspaceRoot}`
+      );
+    }
+    const target =
+      typeof policy.connect === "function"
+        ? policy.connect({ input: stepInput, name, runId })
+        : policy.connect;
+    const sameRepository = policy.sameRepository ?? true;
+    const opened = await git.openWorktree(targetPathOf(target), {
+      sameRepository,
+    });
+    await bindCheckout({
+      cleanup: "never",
+      owned: false,
+      sameRepository,
+      worktree: opened,
+    });
+    await emitWorktree({ owned: false, type: "worktree.connected" }, opened);
+  };
+
+  const prepareCutPolicy = async (policy: CutWorktreePolicy): Promise<void> => {
+    const git = workspaces.gitAt(workspaceRoot);
+    if (git === undefined) {
+      if (policy.ifNotGit === "error") {
         throw new Error(
           `"${name}": worktree isolation requires a git repository at ${workspaceRoot}`
         );
@@ -402,19 +631,42 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
       return;
     }
     assertNotPersistentWorktree(ownSandboxSpec, true);
-    const opened = await openOrCutWorktree({
-      git,
-      ledger,
-      ledgerKey: worktreeLedgerKey,
-      legacyLedgerKey: legacyWorktreeLedgerKey,
-      name,
-      policy: ownWorktreePolicy,
-      runId,
+    if (await restoreRecordedCheckout({ git, ownedOnly: true })) {
+      return;
+    }
+    const branch =
+      typeof policy.branch === "function"
+        ? policy.branch({ input: stepInput, name, runId })
+        : policy.branch;
+    const worktree = await git.worktree({
+      base: policy.base ?? "HEAD",
+      ...(branch === undefined ? {} : { branch }),
     });
-    activeWorktree = opened.worktree;
-    activeWorktreeCleanup = opened.cleanup;
-    effectiveCwd = opened.worktree.root;
-    ownsWorktree = true;
+    await bindCheckout({
+      cleanup: policy.cleanup ?? "always",
+      owned: true,
+      sameRepository: true,
+      worktree,
+    });
+    await emitWorktree({ owned: true, type: "worktree.created" }, worktree);
+  };
+
+  const doPrepare = async (): Promise<void> => {
+    if (inheritsWorktree) {
+      await parent?.prepare();
+      await restoreRecordedCheckout({ connectedOnly: true });
+      assertNotPersistentWorktree(ownSandboxSpec, isOwnedWorktree());
+      return;
+    }
+    if (ownWorktreePolicy === null) {
+      await restoreRecordedCheckout({ connectedOnly: true });
+      return;
+    }
+    if (isConnectedPolicy(ownWorktreePolicy)) {
+      await prepareConnectedPolicy(ownWorktreePolicy);
+      return;
+    }
+    await prepareCutPolicy(ownWorktreePolicy);
   };
 
   const prepare = (): Promise<void> => {
@@ -433,6 +685,131 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
       preparePromise = pending;
     }
     return preparePromise;
+  };
+
+  const assertCanConnect = (
+    opened: WorkspaceWorktree,
+    existing: WorkspaceWorktree | null
+  ): void => {
+    if (isOwnedWorktree()) {
+      throw new Error(
+        `cannot connect worktree "${opened.root}" because "${name}" already owns a workflow worktree at "${existing?.root ?? currentCwd()}"`
+      );
+    }
+    if (existing !== null && existing.root !== opened.root) {
+      throw new Error(
+        `cannot connect worktree "${opened.root}" because "${name}" is already connected to "${existing.root}"; use worktree.connect(path, fn) for an isolated scope`
+      );
+    }
+    const sandboxActive =
+      ownSandboxPromise !== undefined ||
+      extraInstances.size > 0 ||
+      (inheritsSandbox && (parent?.sandboxActive ?? false)) ||
+      anyInheritorHasActiveSandbox();
+    if (sandboxActive && currentCwd() !== opened.root) {
+      throw new Error(
+        `cannot connect worktree "${opened.root}" after a sandbox has already started for "${currentCwd()}"; connect before starting the sandbox or use worktree.connect(path, fn)`
+      );
+    }
+  };
+
+  const bindConnectedCheckout = async (
+    opened: WorkspaceWorktree,
+    sameRepository: boolean,
+    existing: WorkspaceWorktree | null
+  ): Promise<WorkspaceWorktree> => {
+    const alreadyConnectedHere =
+      existing !== null && !isOwnedWorktree() && existing.root === opened.root;
+    if (alreadyConnectedHere) {
+      if (activeWorktree !== null) {
+        return await bindCheckout({
+          cleanup: "never",
+          owned: false,
+          sameRepository,
+          worktree: opened,
+        });
+      }
+      if (sameRepository) {
+        await trustMountRoot?.(opened.root);
+      }
+      return opened;
+    }
+    const bound = await bindCheckout({
+      cleanup: "never",
+      owned: false,
+      sameRepository,
+      worktree: opened,
+    });
+    await emitWorktree({ owned: false, type: "worktree.connected" }, bound);
+    return bound;
+  };
+
+  const connectInheritedWorktree = async (
+    parentEnv: RunEnvironment,
+    target: WorktreeConnectTarget,
+    options?: OpenWorktreeOptions
+  ): Promise<WorkspaceWorktree> => {
+    const ownSandboxActive =
+      ownSandboxPromise !== undefined || extraInstances.size > 0;
+    if (!ownSandboxActive) {
+      return await parentEnv.connectWorktree(target, options);
+    }
+    const git = workspaces.gitAt(workspaceRoot);
+    const sameRepository = options?.sameRepository ?? true;
+    const opened =
+      git === undefined
+        ? undefined
+        : await git.openWorktree(targetPathOf(target), {
+            sameRepository,
+          });
+    if (disposed) {
+      throw new Error(`environment "${name}" has been disposed`);
+    }
+    if (opened === undefined || currentCwd() !== opened.root) {
+      throw new Error(
+        `cannot connect worktree "${opened?.root ?? targetPathOf(target)}" after a sandbox has already started for "${currentCwd()}"; connect before starting the sandbox or use worktree.connect(path, fn)`
+      );
+    }
+    const existing = currentWorktree();
+    if (isOwnedWorktree()) {
+      throw new Error(
+        `cannot connect worktree "${opened.root}" because "${name}" already owns a workflow worktree at "${existing?.root ?? currentCwd()}"`
+      );
+    }
+    return await bindConnectedCheckout(opened, sameRepository, existing);
+  };
+
+  const connectWorktree = async (
+    target: WorktreeConnectTarget,
+    options?: OpenWorktreeOptions
+  ): Promise<WorkspaceWorktree> => {
+    if (disposed) {
+      throw new Error(`environment "${name}" has been disposed`);
+    }
+    await prepare();
+    if (inheritsWorktree && parent !== undefined) {
+      return await connectInheritedWorktree(parent, target, options);
+    }
+    const git = workspaces.gitAt(workspaceRoot);
+    if (git === undefined) {
+      throw new Error(
+        `"${name}": worktree.connect() requires a git repository at ${workspaceRoot}`
+      );
+    }
+    const sameRepository = options?.sameRepository ?? true;
+    const opened = await git.openWorktree(targetPathOf(target), {
+      sameRepository,
+    });
+    if (disposed) {
+      throw new Error(`environment "${name}" has been disposed`);
+    }
+    const existing = currentWorktree();
+    const alreadyConnectedHere =
+      existing !== null && !isOwnedWorktree() && existing.root === opened.root;
+    if (!alreadyConnectedHere) {
+      assertCanConnect(opened, existing);
+    }
+    return await bindConnectedCheckout(opened, sameRepository, existing);
   };
 
   const sandbox = (): Promise<SandboxHandle | null> => {
@@ -493,7 +870,10 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
       return existing;
     }
     const instanceLedgerKey = `marbles:env-sandbox-instance:${pathKey}:${cacheKey}`;
-    const legacyInstanceLedgerKey = `marbles:env-sandbox-instance:${legacyPathKey}:${cacheKey}`;
+    const legacyInstanceLedgerKey =
+      legacyPathKey === undefined
+        ? undefined
+        : `marbles:env-sandbox-instance:${legacyPathKey}:${cacheKey}`;
     const boot = bootSharedSandbox(
       definition,
       instanceLedgerKey,
@@ -512,8 +892,19 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
     return tracked;
   };
 
+  const removeOwnedWorktree = async (
+    toRemove: WorkspaceWorktree
+  ): Promise<void> => {
+    await toRemove.remove({ force: true });
+    activeWorktree = null;
+    ownsWorktree = false;
+    ledger.set(worktreeLedgerKey, undefined);
+    await emitWorktree({ owned: true, type: "worktree.removed" }, toRemove);
+  };
+
   const dispose = async (outcome: EnvironmentOutcome): Promise<void> => {
     disposed = true;
+    parentInheritors?.delete(hasInheritingSandboxActive);
     const handlesToClose: SandboxHandle[] = [];
     if (ownSandboxHandle !== undefined) {
       handlesToClose.push(ownSandboxHandle);
@@ -531,39 +922,49 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
       await preparePromise.catch(() => undefined);
     }
 
-    if (
-      ownsWorktree &&
-      activeWorktree !== null &&
-      shouldCleanupWorktree(activeWorktreeCleanup, outcome)
-    ) {
-      if (removingWorktree === undefined) {
-        const toRemove = activeWorktree;
-        const pending = toRemove
-          .remove({ force: true })
-          .then(() => {
-            activeWorktree = null;
-            ownsWorktree = false;
-            ledger.set(worktreeLedgerKey, undefined);
-          })
-          .finally(() => {
-            if (removingWorktree === pending) {
-              removingWorktree = undefined;
-            }
-          });
-        removingWorktree = pending;
+    if (!ownsWorktree) {
+      if (activeWorktree !== null && outcome !== "suspended") {
+        activeWorktree = null;
+        ledger.set(worktreeLedgerKey, undefined);
       }
-      await removingWorktree;
+      return;
     }
+
+    if (
+      !(
+        activeWorktree !== null &&
+        shouldCleanupWorktree(activeWorktreeCleanup, outcome)
+      )
+    ) {
+      return;
+    }
+    if (removingWorktree === undefined) {
+      const pending = removeOwnedWorktree(activeWorktree).finally(() => {
+        if (removingWorktree === pending) {
+          removingWorktree = undefined;
+        }
+      });
+      removingWorktree = pending;
+    }
+    await removingWorktree;
   };
 
-  return {
+  const env: RunEnvironment = {
+    connectWorktree,
     get cwd() {
-      return effectiveCwd;
+      return currentCwd();
     },
     dispose,
     prepare,
     profile,
     sandbox,
+    get sandboxActive() {
+      return (
+        ownSandboxPromise !== undefined ||
+        extraInstances.size > 0 ||
+        (inheritsSandbox && (parent?.sandboxActive ?? false))
+      );
+    },
     get sandboxConfigured() {
       if (sandboxGloballyDisabled) {
         return false;
@@ -572,13 +973,24 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
         ? (parent?.sandboxConfigured ?? false)
         : ownSandboxSpec !== null;
     },
+    get sandboxSpec() {
+      if (sandboxGloballyDisabled) {
+        return null;
+      }
+      return inheritsSandbox ? (parent?.sandboxSpec ?? null) : ownSandboxSpec;
+    },
     sharedInstance,
     get workspace() {
-      return workspaces.handleFor(effectiveCwd, activeWorktree ?? undefined);
+      return workspaces.handleFor(currentCwd(), currentWorktree() ?? undefined);
     },
     workspaceRoot,
     get worktree() {
-      return activeWorktree;
+      return currentWorktree();
+    },
+    get worktreeOwned() {
+      return isOwnedWorktree();
     },
   };
+  worktreeInheritors.set(env, inheritors);
+  return env;
 }

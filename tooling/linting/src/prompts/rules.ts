@@ -29,9 +29,10 @@ function findingsFor(node: Candidate, context: Context): readonly Located[] {
     prompt === null
       ? []
       : check(prompt.dialect, prompt.chunks, {
+          ...(prompt.frontmatter ? { frontmatter: true } : {}),
           siblings,
           sources: resolved.sources,
-          surface: resolved.surface,
+          surface: prompt.surface ?? resolved.surface,
         }).map((item: Diagnostic) => ({
           code: item.code,
           message: item.message,

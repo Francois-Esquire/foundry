@@ -48,7 +48,14 @@ import type { ObserveOptions } from "~/lib/events";
 import { Delivery } from "~/lib/events";
 import type { WorkspaceRecords } from "~/lib/events/records";
 import { MemoryWorkspaceRecords } from "~/lib/events/records";
-import type { Handler, MarblesEvent, Source } from "~/lib/events/source";
+import {
+  type Handler,
+  type MarblesEvent,
+  type Source,
+  sourceKey,
+  WORKTREES,
+  type WorktreeEvent,
+} from "~/lib/events/source";
 import type { ExecutionRun, ExecutionRuns, PoolConfig } from "~/lib/executions";
 import { Executions } from "~/lib/executions";
 import type { ExecutionStore } from "~/lib/executions/store";
@@ -62,6 +69,7 @@ import { ArtifactsManager } from "~/lib/managers/artifacts";
 import { harnessOf } from "~/lib/managers/cli-harnesses";
 import type { RunQuery, RunsSource, RunView } from "~/lib/managers/runs";
 import { engineRuns } from "~/lib/managers/runs";
+import { isStrictAncestorPath } from "~/lib/managers/sandbox-policy";
 import {
   type CopyOnWriteStager,
   SandboxesManager,
@@ -148,6 +156,7 @@ export interface EngineOptions {
   readonly liveness?: OwnerLiveness;
   readonly log?: (level: LogLevel, message: string, origin: LogOrigin) => void;
   readonly models: Models;
+  readonly onTrustWorktreeRoot?: (root: string) => void;
   readonly outputSink?: RunOutputSink;
   readonly parentScope?: () => string | undefined | Promise<string | undefined>;
   readonly pools?: Readonly<Record<string, PoolConfig>>;
@@ -452,6 +461,8 @@ export class Engine {
       ...(options.stageCopyOnWrite === undefined
         ? {}
         : { stageCopyOnWrite: options.stageCopyOnWrite }),
+      trustMount: (sourcePath) =>
+        this.#trustWorktreeMount(sourcePath, options.onTrustWorktreeRoot),
       ...(options.workspaceMaterialization === undefined
         ? {}
         : { workspaceMaterialization: options.workspaceMaterialization }),
@@ -474,6 +485,8 @@ export class Engine {
       artifacts: options.artifacts,
       workspaceId,
     });
+    const emitWorktreeEvent = (event: WorktreeEvent): Promise<void> =>
+      this.#emitWorktreeEvent(event);
     this.workspaces = new WorkspacesManager({
       ...(catalogue === undefined ? {} : { catalogue }),
       context: this.context,
@@ -481,6 +494,7 @@ export class Engine {
         ? {}
         : { ensureDir: options.ensureWorktreeDir }),
       ...(options.gitAt === undefined ? {} : { gitAt: options.gitAt }),
+      onWorktreeEvent: emitWorktreeEvent,
       root,
       ...(this.worktrees === "" ? {} : { worktreeHome: this.worktrees }),
     });
@@ -489,12 +503,71 @@ export class Engine {
       artifacts: this.artifacts,
       ...(catalogue === undefined ? {} : { catalogue }),
       context: this.context,
+      emitWorktreeEvent,
       print,
       runs: this.#runsSource,
       sandboxes: this.sandboxes,
       triggers: this.triggers,
+      trustWorktreeRoot: (canonicalRoot) =>
+        this.#trustVerifiedWorktreeRoot(
+          canonicalRoot,
+          options.onTrustWorktreeRoot
+        ),
       workspaces: this.workspaces,
     });
+  }
+
+  async #selfWorktreeRoot(): Promise<string | undefined> {
+    const repoGit = this.workspaces.gitAt(this.root);
+    if (repoGit === undefined) {
+      return undefined;
+    }
+    try {
+      return (await repoGit.openWorktree(this.root)).root;
+    } catch {
+      return undefined;
+    }
+  }
+
+  async #trustVerifiedWorktreeRoot(
+    canonicalRoot: string,
+    onTrust?: (canonicalRoot: string) => void
+  ): Promise<void> {
+    if (isStrictAncestorPath(canonicalRoot, this.root)) {
+      return;
+    }
+    const selfRoot = await this.#selfWorktreeRoot();
+    if (selfRoot !== undefined && canonicalRoot === selfRoot) {
+      return;
+    }
+    onTrust?.(canonicalRoot);
+  }
+
+  async #trustWorktreeMount(
+    sourcePath: string,
+    onTrust?: (canonicalRoot: string) => void
+  ): Promise<void> {
+    const repoGit = this.workspaces.gitAt(this.root);
+    if (repoGit === undefined) {
+      return;
+    }
+    try {
+      const opened = await repoGit.openWorktree(sourcePath, {
+        sameRepository: true,
+      });
+      await this.#trustVerifiedWorktreeRoot(opened.root, onTrust);
+    } catch {
+      // Not a linked/primary worktree of this repository; leave mount trust unchanged.
+    }
+  }
+
+  async #emitWorktreeEvent(event: WorktreeEvent): Promise<void> {
+    const key = sourceKey(WORKTREES) ?? "worktrees";
+    try {
+      await this.#records.record?.(key, [event]);
+    } catch {
+      // Best-effort delivery recording; never abort worktree lifecycle operations.
+    }
   }
 
   #removeRun(run: ExecutionRun): void {

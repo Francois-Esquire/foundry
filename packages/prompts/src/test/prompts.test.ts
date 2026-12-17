@@ -7,6 +7,7 @@ import {
   Dialect,
   direct,
   foundry,
+  frontmatterLength,
   HIGHLIGHT_SCOPES,
   isPrompt,
   type Notation,
@@ -22,6 +23,7 @@ import {
 } from "@foundry/prompts";
 import { claudeCode } from "@foundry/prompts/providers/claude-code";
 import { codex } from "@foundry/prompts/providers/codex";
+import { opencode } from "@foundry/prompts/providers/opencode";
 import { pi } from "@foundry/prompts/providers/pi";
 import { describe, expect, it } from "vitest";
 
@@ -952,5 +954,219 @@ describe("a harness of one's own", () => {
       "Ask <agent> about <file>"
     );
     expect(said.diagnostics, "prose raises no warnings").toEqual([]);
+  });
+});
+
+describe("prompt.skill", () => {
+  it("preserves YAML frontmatter verbatim, parses and renders the body on the template surface", () => {
+    const skill = prompt.skill`
+---
+name: security-review
+description: Check @team/security and $HOME policies before shipping
+---
+$code-review $ARGUMENTS
+Read @AGENTS.md, ask ${reviewer}, run !\`git diff\`, and check \${CLAUDE_SKILL_DIR}.
+`;
+
+    expect(isPrompt(skill), "is a Prompt").toBe(true);
+    expect(skill.surface, "template surface").toBe("template");
+    expect(skill.frontmatter, "frontmatter preserved verbatim").toBe(
+      "\n---\nname: security-review\ndescription: Check @team/security and $HOME policies before shipping\n---\n"
+    );
+    expect(skill.references, "frontmatter sigils are not parsed").toEqual([
+      { kind: "skill", name: "code-review" },
+      { kind: "argument", selector: { by: "all" } },
+      { kind: "file", path: "AGENTS.md" },
+      { kind: "agent", name: "reviewer" },
+      { command: "git diff", kind: "shell" },
+      { kind: "variable", name: "CLAUDE_SKILL_DIR" },
+    ]);
+    expect(skill.text, "portable text includes frontmatter").toBe(
+      [
+        "",
+        "---",
+        "name: security-review",
+        "description: Check @team/security and $HOME policies before shipping",
+        "---",
+        "$code-review $ARGUMENTS",
+        'Read @AGENTS.md, ask @"reviewer (agent)", run !`git diff`, and check ${CLAUDE_SKILL_DIR}.',
+        "",
+      ].join("\n")
+    );
+
+    const inClaude = skill.render(claudeCode, { sources: catalog });
+    expect(inClaude.surface, "defaults to template surface").toBe("template");
+    expect(inClaude.text, "claude rendering").toBe(
+      [
+        "",
+        "---",
+        "name: security-review",
+        "description: Check @team/security and $HOME policies before shipping",
+        "---",
+        "/code-review $ARGUMENTS",
+        'Read @AGENTS.md, ask @"reviewer (agent)", run !`git diff`, and check ${CLAUDE_SKILL_DIR}.',
+        "",
+      ].join("\n")
+    );
+    expect(inClaude.diagnostics, "no template-only warnings in claude").toEqual(
+      []
+    );
+    const bodyOffset = skill.frontmatter?.length ?? 0;
+    expect(
+      inClaude.tokens.find((token) => token.kind === "skill")?.span,
+      "token spans are offset past frontmatter"
+    ).toEqual({
+      end: bodyOffset + "/code-review".length,
+      start: bodyOffset,
+    });
+
+    const inPi = skill.render(pi, { sources: catalog });
+    expect(
+      inPi.text.slice(bodyOffset).startsWith("/skill:code-review $@"),
+      "first body line has atStart: true for Pi"
+    ).toBe(true);
+
+    const inCodex = skill.render(codex, { sources: catalog });
+    expect(
+      inCodex.text.slice(bodyOffset).startsWith("$code-review $ARGUMENTS"),
+      "codex skill + arguments"
+    ).toBe(true);
+
+    const inOpenCode = skill.render(opencode, { sources: catalog });
+    expect(
+      inOpenCode.text.slice(bodyOffset),
+      "opencode renders bare agent, shell, and arguments, with prose fallback for skill"
+    ).toBe(
+      [
+        'skill "code-review" $ARGUMENTS',
+        "Read @AGENTS.md, ask @reviewer, run !`git diff`, and check `CLAUDE_SKILL_DIR`.",
+        "",
+      ].join("\n")
+    );
+
+    const inDirect = skill.render(direct, { sources: catalog });
+    expect(inDirect.text.slice(bodyOffset), "direct prose rendering").toBe(
+      [
+        'skill "code-review" arguments',
+        'Read `AGENTS.md`, ask agent "reviewer", run `git diff`, and check `CLAUDE_SKILL_DIR`.',
+        "",
+      ].join("\n")
+    );
+
+    const bodyOnly = prompt.skill("Use $code-review with $ARGUMENTS");
+    expect(bodyOnly.frontmatter, "no frontmatter").toBeUndefined();
+    expect(bodyOnly.surface, "string call is also template surface").toBe(
+      "template"
+    );
+    expect(
+      bodyOnly.render(claudeCode, { sources: catalog }).diagnostics,
+      "no template-only warning"
+    ).toEqual([]);
+
+    const nested = prompt`Follow:\n${skill}`;
+    expect(
+      nested.text.includes("---"),
+      "nesting splices body segments without duplicating frontmatter"
+    ).toBe(false);
+
+    const same = prompt.skill`
+---
+name: security-review
+description: Check @team/security and $HOME policies before shipping
+---
+$code-review $ARGUMENTS
+Read @AGENTS.md, ask ${reviewer}, run !\`git diff\`, and check \${CLAUDE_SKILL_DIR}.
+`;
+    expect(skill.equals(same), "equal skill prompts share fingerprint").toBe(
+      true
+    );
+    expect(
+      bodyOnly.equals(prompt("Use $code-review with $ARGUMENTS")),
+      "template surface differs from message surface in fingerprint"
+    ).toBe(false);
+
+    const checked = check(foundry, [skill.text], {
+      frontmatter: true,
+      sources: { agent: ["reviewer"], skill: ["lint"] },
+      surface: "template",
+    });
+    expect(
+      checked.map((item) => [item.code, slice(skill.text, item.span)]),
+      "check skips frontmatter and reports accurate body spans"
+    ).toEqual([["unresolved-reference", "$code-review"]]);
+
+    expect(frontmatterLength("---\nname: x\n---\nbody"), "crlf/lf").toBe(16);
+    expect(frontmatterLength("plain body"), "no frontmatter").toBe(0);
+    expect(frontmatterLength("---\nunclosed"), "unclosed frontmatter").toBe(0);
+    expect(
+      frontmatterLength("---\n---\n$code-review\n---\n$lint"),
+      "empty YAML closes at second delimiter, not horizontal rule"
+    ).toBe(8);
+    expect(
+      frontmatterLength("\n\n--- \nname: x\n--- \nbody"),
+      "multiple leading blank lines and trailing spaces on delimiters"
+    ).toBe(20);
+    expect(
+      frontmatterLength("---\nname: x\n---oops\nbody"),
+      "malformed closing delimiter is ignored"
+    ).toBe(0);
+
+    const dynamicName = "dynamic-review";
+    const interpolated = prompt.skill`
+---
+name: ${dynamicName}
+description: Ignore $ghost in metadata
+---
+$code-review $ARGUMENTS
+`;
+    expect(interpolated.frontmatter, "interpolated frontmatter captured").toBe(
+      "\n---\nname: dynamic-review\ndescription: Ignore $ghost in metadata\n---\n"
+    );
+    expect(
+      interpolated.references,
+      "interpolated frontmatter is not parsed as body"
+    ).toEqual([
+      { kind: "skill", name: "code-review" },
+      { kind: "argument", selector: { by: "all" } },
+    ]);
+    expect(
+      interpolated
+        .render(pi, { sources: catalog })
+        .text.slice(interpolated.frontmatter?.length ?? 0)
+        .startsWith("/skill:code-review $@"),
+      "interpolated frontmatter preserves atStart on first body line"
+    ).toBe(true);
+
+    const trailingOnClose = prompt.skill`---
+name: x
+---${"hello"}`;
+    expect(
+      trailingOnClose.frontmatter,
+      "interpolation glued to closing delimiter is not frontmatter"
+    ).toBeUndefined();
+
+    const emptyYaml = prompt.skill("---\n---\n$code-review\n---\n$lint");
+    expect(emptyYaml.frontmatter, "empty YAML frontmatter").toBe("---\n---\n");
+    expect(emptyYaml.references, "body references after empty YAML").toEqual([
+      { kind: "skill", name: "code-review" },
+      { kind: "skill", name: "lint" },
+    ]);
+
+    const checkedInterpolated = check(
+      foundry,
+      ["---\nname: ", "\ndescription: $ghost\n---\n$missing"],
+      {
+        frontmatter: true,
+        sources: { skill: ["lint"] },
+        surface: "template",
+      }
+    );
+    expect(
+      checkedInterpolated.map((item) => [
+        item.code,
+        slice("---\nname: \ndescription: $ghost\n---\n$missing", item.span),
+      ]),
+      "check skips interpolated frontmatter with exact body span"
+    ).toEqual([["unresolved-reference", "$missing"]]);
   });
 });

@@ -1,139 +1,108 @@
 ---
-import { libraries } from "../site";
+import { marblesLibraries } from "../libraries";
 
-interface Props {
-  shortLabels?: boolean;
-}
+const center = 153;
+const labelX = 327;
+const spacing = 46;
+const firstY = 166;
+const height = firstY + (marblesLibraries.length - 1) * spacing + 85;
 
-const { shortLabels = false } = Astro.props;
-
-interface Plate {
-  centerY: number;
-  depth: number;
-  halfWidth: number;
-}
-
-const libraryNames = libraries.map(({ path }) => path);
-
-const centerX = 200;
-const firstCenterY = 104;
-const spacing = 92;
-const labelX = shortLabels ? 404 : 430;
-const tool = { centerY: firstCenterY, depth: 16, halfWidth: 168 };
-const parts = libraryNames.map((name, index) => ({
-  name,
-  plate: {
-    centerY: firstCenterY + (index + 1) * spacing,
-    depth: 12,
-    halfWidth: 120,
-  },
-}));
-const lastPlate = parts.at(-1)?.plate ?? tool;
-const height =
-  lastPlate.centerY + lastPlate.halfWidth / 2 + lastPlate.depth + 40;
-
-const point = (x: number, y: number): string => `${x},${y}`;
-
-const faces = ({ centerY: y, depth, halfWidth }: Plate) => {
-  const left = centerX - halfWidth;
-  const right = centerX + halfWidth;
-  const rise = halfWidth / 2;
-  return {
-    left: [
-      point(left, y),
-      point(centerX, y + rise),
-      point(centerX, y + rise + depth),
-      point(left, y + depth),
-    ].join(" "),
-    right: [
-      point(centerX, y + rise),
-      point(right, y),
-      point(right, y + depth),
-      point(centerX, y + rise + depth),
-    ].join(" "),
-    top: [
-      point(left, y),
-      point(centerX, y - rise),
-      point(right, y),
-      point(centerX, y + rise),
-    ].join(" "),
-  };
-};
-
-const inset = ({ centerY: y, halfWidth }: Plate): string => {
-  const width = halfWidth * 0.55;
+function faces(width: number, depth: number) {
   const rise = width / 2;
-  return [
-    point(centerX - width, y),
-    point(centerX, y - rise),
-    point(centerX + width, y),
-    point(centerX, y + rise),
-  ].join(" ");
-};
+  return {
+    left: `M${-width} 0l${width} ${rise}v${depth}l${-width} ${-rise}Z`,
+    right: `M0 ${rise}l${width} ${-rise}v${depth}l${-width} ${rise}Z`,
+    top: `M${-width} 0L0 ${-rise} ${width} 0 0 ${rise}Z`,
+  };
+}
 
-const leader = ({ centerY: y, depth, halfWidth }: Plate) => ({
-  x1: centerX + halfWidth + 6,
-  x2: labelX - 12,
-  y: y + depth / 2,
-});
-
+const lid = faces(144, 15);
+const plate = faces(112, 13);
 const marbles = [
   { x: -44, y: 4 },
   { x: 0, y: -18 },
   { x: 42, y: 6 },
 ];
-
-const description = `Marbles pulled apart into six of the Foundry libraries it imports: ${libraryNames.map((name) => `@foundry/${name}`).join(", ")}.`;
-const toolFaces = faces(tool);
-const toolLeader = leader(tool);
+const layers = marblesLibraries.map(({ name, path }, index) => ({
+  name,
+  path,
+  y: firstY + spacing * index,
+}));
 ---
-
-<svg class="exploded-stack" viewBox={`0 0 600 ${height}`} role="img" aria-label={description}>
-  <line class="stack-axis" x1={centerX} x2={centerX} y1="8" y2={height - 8} />
-  {
-    parts.toReversed().map(({ plate }) => {
-      const plateFaces = faces(plate);
-      return (
-        <g class="stack-plate">
-          <polygon class="plate-left" points={plateFaces.left} />
-          <polygon class="plate-right" points={plateFaces.right} />
-          <polygon class="plate-top" points={plateFaces.top} />
-          <polygon class="plate-inset" points={inset(plate)} />
-        </g>
-      );
-    })
-  }
-  <g class="stack-plate">
-    <polygon class="plate-left" points={toolFaces.left} />
-    <polygon class="plate-right" points={toolFaces.right} />
-    <polygon class="plate-top" points={toolFaces.top} />
-    {
-      marbles.map((marble) => (
-        <image
-          href="/art/shooter.webp"
-          width="54"
-          height="46"
-          x={centerX + marble.x - 20}
-          y={tool.centerY + marble.y - 34}
-        />
-      ))
-    }
-  </g>
-  <g class="stack-labels">
-    <line class="stack-leader" x1={toolLeader.x1} x2={toolLeader.x2} y1={toolLeader.y} y2={toolLeader.y} />
-    <circle class="stack-anchor" cx={toolLeader.x1} cy={toolLeader.y} r="2.5" />
-    <text class="stack-tool-name" x={labelX} dominant-baseline="central" y={toolLeader.y}>Marbles</text>
-    {
-      parts.map(({ name, plate }) => {
-        const line = leader(plate);
-        return (
-          <g>
-            <line class="stack-leader" x1={line.x1} x2={line.x2} y1={line.y} y2={line.y} />
-            <circle class="stack-anchor" cx={line.x1} cy={line.y} r="2.5" />
-            <text class="stack-part-name" style={shortLabels ? undefined : "font-size:13px"} x={labelX} dominant-baseline="central" y={line.y}>{shortLabels ? name : `@foundry/${name}`}</text>
+<svg class="exploded-stack" role="group" viewBox={`0 0 550 ${height}`} aria-label="The libraries inside Marbles">
+  <defs>
+    <pattern id="end-grain" width="4" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(29)">
+      <path d="M1 0v8" stroke="currentColor" stroke-width="0.85"/>
+    </pattern>
+    <g id="stack-block" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+      <path d={plate.left} fill="var(--plate-left)" />
+      <path d={plate.right} fill="var(--plate-right)" />
+      <path d={plate.right} fill="url(#end-grain)" />
+      <path d={plate.top} fill="var(--paper)" />
+      <path d="M-64 0 0-32 64 0 0 32Z" stroke-dasharray="4 4" stroke-width="1" fill="none"/>
+    </g>
+  </defs>
+  <path stroke="currentColor" stroke-dasharray="9 5 2 5" d={`M${center} 0V${height}`} />
+  <g aria-label="Choose a package" class="layers">
+    {layers.toReversed().map(({ name, path, y }) => (
+      <a href={`#package-${path}`} id={`layer-${path}`} aria-label={name}>
+        <g transform={`translate(0 ${y})`}>
+          <rect width={550-center-79} x={center+79} y={6-spacing/2} height={spacing} fill="transparent" />
+          <path class="leader" d={`M${center+72} 6H${labelX-12}`} stroke="currentColor"/>
+          <g transform={`translate(${center} 0)`}>
+            <g class="block">
+              <use href="#stack-block"/>
+              <path class="selected" d={plate.left} fill="currentColor"/>
+              <circle cx="118" cy="6" r="3" fill="currentColor"/>
+            </g>
           </g>
-        );
-      })
-    }
+          <text x={labelX} y="6" dominant-baseline="central">{path}</text>
+        </g>
+      </a>
+    ))}
+  </g>
+  <g transform={`translate(0 80)`} aria-hidden="true">
+    <g transform={`translate(${center} 0)`} stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+      <path d={lid.left} fill="var(--plate-left)" />
+      <path d={lid.right} fill="var(--plate-right)" />
+      <path d={lid.right} fill="url(#end-grain)" />
+      <path d={lid.top} fill="var(--paper)"/>
+      {marbles.map(({x, y}) => (
+        <image href="/art/shooter.webp" width="55" height="47" x={x-24} y={y-33}/>
+      ))}
+    </g>
+    <path d={`M${center+149} 7H${labelX-10}`} stroke="currentColor" />
+    <circle cx={center+149} cy="7" r="3" fill="currentColor" />
+    <text class="tool-name" x={labelX} y="7" dominant-baseline="central">Marbles</text>
   </g>
 </svg>
+<style>
+  .exploded-stack {
+    grid-area: drawing;
+    display: block;
+    width: 100%;
+    max-width: 428px;
+    height: auto;
+    justify-self: center;
+    align-self: start;
+    overflow: visible;
+  }
+  a { color: var(--ink); text-decoration: none; cursor: pointer; }
+  text { fill: currentColor; font: 24px var(--mono); }
+  .tool-name { font: italic 39px var(--book); }
+  .selected { opacity: 0; }
+  a:is(:hover, :focus-visible) .block { transform: translateX(-13px); }
+  a[aria-selected="true"] .block { transform: translateX(-33px); }
+  a[aria-selected="true"] .selected { opacity: 1; }
+  a[aria-selected="true"] .leader { stroke-width: 2; }
+  a[aria-selected="true"] text { font-weight: 700; }
+  a:is(:hover, :focus-visible) text { text-decoration: underline; }
+  a:focus-visible { outline: none; }
+  @media (prefers-reduced-motion: no-preference) {
+    .block { transition: transform 220ms ease-out; }
+    .selected { transition: opacity 180ms; }
+  }
+  @media (max-width: 760px) {
+    .exploded-stack { max-width: 360px; }
+  }
+</style>

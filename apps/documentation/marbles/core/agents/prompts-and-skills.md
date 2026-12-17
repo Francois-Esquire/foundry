@@ -1,10 +1,12 @@
 ---
 title: Prompts & skills
-description: Compose portable prompts across Claude Code, Codex, Pi, Antigravity, Grok, Hermes, OpenCode, and API providers with prompt templates and reusable skills definitions.
+description: Write portable prompts for every Marbles harness and load reusable skills from your project or TypeScript.
 ---
 
-`prompt` and `skills` let you author instructions once and run them cleanly
-across Claude Code, Codex, Pi, Antigravity, Grok, Hermes, OpenCode, and direct API providers.
+A skill holds instructions your team reuses. A [prompt](/prompts) can refer to
+that skill, the files under review, and another agent. Choose a
+[harness](/marbles/core/agents/providers#built-in-providers) on the agent.
+Marbles translates the references when the session opens.
 
 ## Portable prompts (`prompt`)
 
@@ -40,22 +42,37 @@ that provider's dialect (or semantic prose for direct API providers). Prompts
 compose by nesting (`` prompt`${header}\n\n${body}` ``) and work identically
 inside deferred `agent(() => ...)` definitions.
 
-## Skills (`skills`)
+## Skills (`skills` and `prompt.skill`)
 
 Skills package reusable markdown instructions and companion files that an agent
-can load on demand.
+can load on demand. Use `prompt.skill` to author portable skill manifests with
+optional leading YAML frontmatter: frontmatter is preserved verbatim, while the
+body is parsed, highlighted, linted, and rendered on the `"template"` surface
+in each session's target harness dialect.
 
 ```ts
-import { skills } from "@foundry.sh/marbles";
+import { prompt, skills } from "@foundry.sh/marbles";
 
 const inline = skills.define({
-  manifest: `---
+  manifest: prompt.skill`
+---
 name: review
 description: Review diffs concisely
 ---
-Focus on correctness and test gaps.`,
+Focus on correctness and test gaps for $ARGUMENTS. Inspect @AGENTS.md and run !\`git diff\`.
+`,
   files: { "checklist.md": "- Check error handling\n- Check edge cases" },
 });
+
+const shorthand = skills.define(
+  prompt.skill`
+---
+name: quick-check
+description: Run a quick lint pass
+---
+Follow ${inline} before finishing.
+`
+);
 
 const reviewing = skills
   .load()
@@ -66,7 +83,7 @@ const reviewing = skills
 const isolated = skills.none().add(inline);
 ```
 
-You can also pass an array of skill globs, inline skills, or `{ manifest, files? }`
+You can also pass ``prompt.skill`...` ``, inline skills, globs, or `{ manifest, files? }`
 sources directly to `agent({ skills: [inline, "./skills/review/*"] })` as
 shorthand for `skills.none().add(...)`.
 
