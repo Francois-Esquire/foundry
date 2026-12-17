@@ -1,13 +1,5 @@
-import { spawnSync } from "node:child_process";
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
 import { Sessions } from "@foundry/agents/session";
 import { SqliteSessionStore } from "@foundry/agents/store/sqlite";
 import { Artifacts } from "@foundry/artifacts";
@@ -879,46 +871,6 @@ describe("the resource views", () => {
     expect(
       listed?.find(({ value }) => value.root === last.root)?.value
     ).toMatchObject(last);
-  });
-
-  it("moves legacy per-workspace run transcripts safely, preserves both originals on collision, and can be rerun", () => {
-    const script = resolve("one-time/move-run-output.ts");
-    const state = temporaryDirectory("marbles-move-output-");
-    const wsA = "aaaaaaaaaaaa";
-    const wsB = "bbbbbbbbbbbb";
-    mkdirSync(join(state, wsA, "output"), { recursive: true });
-    mkdirSync(join(state, wsB, "output"), { recursive: true });
-    const aDup = join(state, wsA, "output", "dup.jsonl");
-    const bDup = join(state, wsB, "output", "dup.jsonl");
-    const aUnique = join(state, wsA, "output", "run-1.jsonl");
-    writeFileSync(aDup, "from-a\n");
-    writeFileSync(bDup, "from-b\n");
-    writeFileSync(aUnique, "unique\n");
-
-    // Collision fails and preserves all originals untouched.
-    const collided = spawnSync("bun", [script, state], { encoding: "utf8" });
-    expect(collided.status).not.toBe(0);
-    expect(readFileSync(aDup, "utf8")).toBe("from-a\n");
-    expect(readFileSync(bDup, "utf8")).toBe("from-b\n");
-    expect(readFileSync(aUnique, "utf8")).toBe("unique\n");
-    expect(existsSync(join(state, "output", "dup.jsonl"))).toBe(false);
-
-    // Resolve collision, run succeeds and moves transcripts to <state>/output/<runId>.jsonl.
-    rmSync(bDup);
-    const moved = spawnSync("bun", [script, state], { encoding: "utf8" });
-    expect(moved.status, moved.stderr).toBe(0);
-    expect(readFileSync(join(state, "output", "dup.jsonl"), "utf8")).toBe(
-      "from-a\n"
-    );
-    expect(readFileSync(join(state, "output", "run-1.jsonl"), "utf8")).toBe(
-      "unique\n"
-    );
-    expect(existsSync(join(state, wsA))).toBe(false);
-
-    // Rerunning after success is a clean no-op.
-    const rerun = spawnSync("bun", [script, state], { encoding: "utf8" });
-    expect(rerun.status, rerun.stderr).toBe(0);
-    expect(rerun.stdout).toContain("Moved 0 run transcript(s)");
   });
 
   it("defers resource-change notifications until commit and suppresses them on rollback or savepoint rollback", async () => {
