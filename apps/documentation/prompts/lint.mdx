@@ -37,7 +37,8 @@ the prompt.
 ## What is checked
 
 The rules read tagged templates and calls on a member named after a stock
-dialect, on any object: `prompts.claude`, `mine.codex("…")`, `x.pi`. A call
+dialect, on any object: `prompts.claude`, `mine.codex("…")`, `x.pi`,
+`prompts.antigravity`, `prompts.grok`, `prompts.hermes`, `prompts.opencode`. A call
 counts when its only argument is a string literal or a template literal
 with no substitutions. A `${}` inside a tagged template is a hole, and
 nothing is ever reported across one: a reference built at runtime is

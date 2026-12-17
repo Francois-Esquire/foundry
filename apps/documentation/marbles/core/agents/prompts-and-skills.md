@@ -74,9 +74,12 @@ shorthand for `skills.none().add(...)`.
 
 ### Discovery and precedence
 
-- `skills.load()` scans six directories: three in your home folder
-  (`~/.agents/skills`, `~/.claude/skills`, `~/.foundry/skills`) and three in
-  the workspace (`.agents/skills`, `.claude/skills`, `skills/`).
+- `skills.load()` scans home and workspace skill directories across supported
+  harnesses: `~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`,
+  `~/.cursor/skills`, `~/.foundry/skills`, `~/.gemini/config/skills`,
+  `~/.hermes/skills`, `~/.config/opencode/skills`, and workspace `.agents/skills`,
+  `.claude/skills`, `.cursor/skills`, `.hermes/skills`, `.opencode/skills`,
+  and `skills/`.
 - Each skill is a direct subdirectory (or symlinked directory) containing a
   `SKILL.md`.
 - **Precedence.** Workspace copies win over home copies; within each scope,

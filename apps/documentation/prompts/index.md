@@ -46,6 +46,13 @@ column of examples, Marbles spells out the skill name in words. A model can
 read that name without a native invocation. If you need the checklist's
 instructions in the session, load the skill explicitly.
 
+Across the other harnesses, Grok and Hermes also open a message with `/name` for
+skills, while Antigravity and OpenCode use semantic prose (`skill "name"`). File
+references render as `@path` across file-aware harnesses and as backticked prose
+(`` `src/cart.ts` ``) on Hermes and direct API models. Agents render as
+`@"name (agent)"` in Claude Code, `@name` in OpenCode, and semantic prose
+(`agent "name"`) elsewhere.
+
 ## Portable prompts in Marbles
 
 `@foundry.sh/marbles` exports the `prompt` tagged template
@@ -88,8 +95,10 @@ for skill discovery and agent session integration.
 Marbles bundles `@foundry/prompts`, a private workspace package in the Foundry repository. Its
 Web-standard root entry exports `prompt`, `direct`, `assemble`, `ref`, `Parser`,
 `HIGHLIGHT_SCOPES`, and `check`, while stock harness dialects live at opt-in
-provider subpaths. For example, import the Codex dialect from
-`@foundry/prompts/providers/codex`.
+provider subpaths (`@foundry/prompts/providers/antigravity`,
+`@foundry/prompts/providers/claude-code`, `@foundry/prompts/providers/codex`,
+`@foundry/prompts/providers/grok`, `@foundry/prompts/providers/hermes`,
+`@foundry/prompts/providers/opencode`, and `@foundry/prompts/providers/pi`).
 
 Render an immutable `Prompt` against any dialect or inspect its parsed
 references directly:

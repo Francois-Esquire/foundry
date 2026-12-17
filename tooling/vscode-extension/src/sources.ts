@@ -1,6 +1,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import type { PromptNames } from "@foundry/prompts";
+import { STOCK_DIALECT_LIST } from "@foundry/prompts/providers";
 
 export interface SourceSettings {
   readonly agents?: readonly string[];
@@ -10,9 +11,21 @@ export interface SourceSettings {
 type Kind = "agent" | "skill";
 
 const MARKDOWN = /\.md$/;
-const DEFAULT_DIRECTORY: Readonly<Record<Kind, string>> = {
-  agent: ".claude/agents",
-  skill: ".claude/skills",
+
+function defaultDirs(kind: "agents" | "skills"): readonly string[] {
+  return [
+    ...new Set([
+      `.agents/${kind}`,
+      ...STOCK_DIALECT_LIST.flatMap(
+        (dialect) => dialect.locations[kind]?.workspace ?? []
+      ),
+    ]),
+  ];
+}
+
+const DEFAULT_DIRECTORIES: Readonly<Record<Kind, readonly string[]>> = {
+  agent: defaultDirs("agents"),
+  skill: defaultDirs("skills"),
 };
 
 function isDirectory(entry: string): boolean {
@@ -40,8 +53,13 @@ function names(
   root: string
 ): string[] | undefined {
   if (entries === undefined) {
-    const directory = resolve(root, DEFAULT_DIRECTORY[kind]);
-    return existsSync(directory) ? listDirectory(directory, kind) : undefined;
+    const existing = DEFAULT_DIRECTORIES[kind]
+      .map((dir) => resolve(root, dir))
+      .filter((dir) => existsSync(dir));
+    if (existing.length === 0) {
+      return undefined;
+    }
+    return [...new Set(existing.flatMap((dir) => listDirectory(dir, kind)))];
   }
   return entries.flatMap((entry) =>
     isDirectory(entry) ? listDirectory(resolve(root, entry), kind) : [entry]
@@ -75,7 +93,7 @@ export function sourceDirectories(
 ): string[] {
   return (["agent", "skill"] as const).flatMap((kind) => {
     const entries = settings[`${kind}s`];
-    return (entries?.filter(isDirectory) ?? [DEFAULT_DIRECTORY[kind]]).map(
+    return (entries?.filter(isDirectory) ?? DEFAULT_DIRECTORIES[kind]).map(
       (entry) => resolve(root, entry)
     );
   });

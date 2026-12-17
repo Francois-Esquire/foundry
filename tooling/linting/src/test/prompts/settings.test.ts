@@ -18,8 +18,12 @@ describe("resolveSettings", () => {
   it("defaults to stock dialects, no sources, and the message surface", () => {
     const resolved = resolveSettings({}, "/");
     expect(Object.keys(resolved.dialects).sort()).toEqual([
+      "antigravity",
       "claude",
       "codex",
+      "grok",
+      "hermes",
+      "opencode",
       "pi",
     ]);
     expect(resolved.sources).toBeUndefined();

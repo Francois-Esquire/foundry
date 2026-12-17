@@ -152,6 +152,13 @@ const EXPECTED: Readonly<Record<string, readonly Expected[]>> = {
       rule: "template-only",
     },
     {
+      column: 65,
+      endColumn: 75,
+      line: 8,
+      message: /"\$ARGUMENTS"/,
+      rule: "template-only",
+    },
+    {
       column: 33,
       endColumn: 40,
       line: 9,
