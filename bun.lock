@@ -738,7 +738,7 @@
     },
     "tooling/vscode-extension": {
       "name": "@foundry/vscode-extension",
-      "version": "0.0.1",
+      "version": "0.0.2",
       "devDependencies": {
         "@foundry/assets": "workspace:*",
         "@foundry/prompts": "workspace:*",
