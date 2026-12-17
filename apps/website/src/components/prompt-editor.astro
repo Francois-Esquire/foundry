@@ -1,0 +1,46 @@
+---
+import { site } from "../site";
+import Arrow from "./arrow.astro";
+import { checkTemplate, template } from "./prompt-dialects";
+import PromptField from "./prompt-field.astro";
+
+const vsix = `${site.repository}/releases/download/vscode-extension-v0.0.1/prompts.vsix`;
+const value = `Use sentence case for headings.
+Leave code samples alone.
+Ask @"edtor (agent)" to check the dates.`;
+const issues = checkTemplate(value);
+---
+<section id="editor" aria-labelledby="editor-heading">
+  <div>
+    <h2 id="editor-heading">A second pair <em>of eyes.</em></h2>
+    <p>The skill asks for <code>edtor</code>. The agent’s name is <code>editor</code>. <span class="try">Type the missing <em>i</em> to clear the warning.</span></p>
+    <p>Foundry Prompts for VS Code checks agent and skill names as you write a template. It also highlights references inside <code>prompt</code> tags in TypeScript.</p>
+    <div class="product-page-links">
+      <a class="button down" href={vsix}>Download for VS Code <Arrow /></a>
+      <a class="text-link" href={`${site.docs}prompts/editor`}>Editor setup <Arrow /></a>
+    </div>
+    <p class="install">Run <strong>Extensions: Install from VSIX…</strong> in VS Code and select <code>prompts.vsix</code>.</p>
+  </div>
+  <div class="slip proof">
+    <PromptField id="skill" label="SKILL.md" {value} parser={template} {issues} />
+    <div class="correction">
+      <output for="skill" class:list={[{problem: issues.length}]}>{issues[0]?.message}</output>
+      <button type="button" hidden>Use “editor”</button>
+    </div>
+    <small id="skill-help">This project has one agent, <code>editor</code>.</small>
+  </div>
+</section>
+<style>
+  #editor { align-items: center; grid-template-columns: minmax(0,1fr) minmax(0,1.15fr); }
+  #editor .install { margin: 16px 0 0; font-size: 14px; }
+  .proof { --tilt: 1.05deg; }
+  #editor:has(textarea:read-only) .try { display: none; }
+  .correction { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 12px; margin-top: 15px; min-height: 38px; }
+  output { font: italic 23px/1.2 var(--book); overflow-wrap: anywhere; }
+  .correction button { text-decoration: underline; text-underline-offset: 4px; }
+  .problem { color: #883a29; }
+  small { display: block; color: var(--muted); font-size: 13px; margin-top: 5px; }
+  @media (max-width: 940px) {
+    #editor { grid-template-columns: minmax(0,1fr); gap: 34px; }
+  }
+</style>

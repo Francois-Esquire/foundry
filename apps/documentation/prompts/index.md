@@ -1,20 +1,57 @@
 ---
 title: Prompts
-description: Author portable prompts with @foundry.sh/marbles and the prompt tag, or render and check dialects for Claude Code, Codex, Pi, Antigravity, Grok, Hermes, and OpenCode via @foundry/prompts.
+description: Write a prompt once in TypeScript and render its skill, file, and agent references in the dialect of each Marbles harness.
 sidebar:
   label: Introduction
 ---
 
-Use the `prompt` tag in `@foundry.sh/marbles` to write one prompt that can refer to skills, files, and other agents across providers.
+## One prompt, many dialects
 
-Each harness uses its own notation: Claude Code invokes a skill as `/name`,
-Codex mentions one as `$name`, Pi loads one as `/skill:name`, Grok and Hermes
-open a message with `/name`, and harnesses without an inline skill sigil
-(Antigravity, OpenCode, and direct API models) read semantic prose
-(`skill "name"`). File references render as `@path` across file-aware harnesses
-and as backticked prose (`` `src/auth` ``) on Hermes and direct API models.
-Agents render as `@"name (agent)"` in Claude Code, `@name` in OpenCode, and
-semantic prose (`agent "name"`) elsewhere.
+Your team has a checklist for code reviews. You want to use it in Claude Code
+today and OpenCode tomorrow. Write the request once with the `prompt` tag from
+`@foundry.sh/marbles`.
+
+```ts
+import { prompt } from "@foundry.sh/marbles";
+
+export const review = prompt`$review-checklist @src/cart.ts.
+Ask @"reviewer (agent)" about refunds.`;
+```
+
+The tag keeps the references separate from the surrounding text. In this
+example, `$review-checklist` names a skill, `@src/cart.ts` names a file, and
+`@"reviewer (agent)"` names another agent. Use names your harness can resolve.
+A mention alone doesn't install a skill or give an agent access to a file.
+
+Marbles renders the prompt for Claude Code, Codex, Pi, OpenCode, Antigravity,
+Hermes, and Grok Build through the Cursor SDK. Select the
+[provider](/marbles/core/agents/providers#built-in-providers) on the agent
+that receives the request.
+
+## Speak their language
+
+Try moving the skill from the start of a message into a sentence.
+Here are three ways a harness can read the same reference, alongside
+the plain text sent to a direct API model.
+
+| Destination | `$review-checklist @src/cart.ts` | `Use $review-checklist on @src/cart.ts` |
+| --- | --- | --- |
+| Claude Code | `/review-checklist @src/cart.ts` | `Use /review-checklist on @src/cart.ts` |
+| Codex | `$review-checklist @src/cart.ts` | `Use $review-checklist on @src/cart.ts` |
+| Pi | `/skill:review-checklist @src/cart.ts` | `Use skill "review-checklist" on @src/cart.ts` |
+| Direct API | `` skill "review-checklist" `src/cart.ts` `` | `` Use skill "review-checklist" on `src/cart.ts` `` |
+
+Pi expects a skill invocation at the beginning of the message. In the second
+column of examples, Marbles spells out the skill name in words. A model can
+read that name without a native invocation. If you need the checklist's
+instructions in the session, load the skill explicitly.
+
+Across the other harnesses, Grok and Hermes also open a message with `/name` for
+skills, while Antigravity and OpenCode use semantic prose (`skill "name"`). File
+references render as `@path` across file-aware harnesses and as backticked prose
+(`` `src/cart.ts` ``) on Hermes and direct API models. Agents render as
+`@"name (agent)"` in Claude Code, `@name` in OpenCode, and semantic prose
+(`agent "name"`) elsewhere.
 
 ## Portable prompts in Marbles
 
@@ -44,19 +81,20 @@ export const security = agent({
 export const reviewer = agent({
   name: "reviewer",
   skills: skills.load().add(reviewChecklist).pick("review-checklist"),
-  prompt: prompt`Use $code-review on @src/auth, follow ${reviewChecklist}, and consult ${security}.`,
+  provider: "opencode",
+  prompt: prompt`Follow ${reviewChecklist} on @src/auth and consult ${security}.`,
 });
 ```
 
-When a Marbles session opens and resolves its provider, Marbles renders both
-agent `Prompt` values and skills authored with `prompt.skill` automatically for
-Claude Code, Codex, Pi, Antigravity, Grok, Hermes, OpenCode, or direct API
-models. `prompt.skill` preserves optional leading YAML frontmatter verbatim and
-parses, highlights, lints, and renders the body on the `"template"` surface (so
-`$ARGUMENTS`, `\${CLAUDE_SKILL_DIR}`, and `` !\`cmd\` `` are first-class without
-`template-only` warnings). Nested prompts (`prompt\`${header}\\n${body}\``)
-compose without flattening inner references. See
-[Prompts & skills in Marbles](/marbles/core/agents/prompts-and-skills) for
+Here the agent loads the checklist and refers to it by the same definition. To
+change harnesses, change the reviewer's `provider` — Marbles renders both agent
+`Prompt` values and skills authored with `prompt.skill` automatically for that
+provider's dialect. `prompt.skill` preserves optional leading YAML frontmatter
+verbatim and parses, highlights, lints, and renders the body on the `"template"`
+surface (so `$ARGUMENTS`, `\${CLAUDE_SKILL_DIR}`, and `` !\`cmd\` `` are
+first-class without `template-only` warnings). Nested prompts
+(`prompt\`${header}\\n${body}\``) compose without flattening inner references.
+See [Prompts & skills in Marbles](/marbles/core/agents/prompts-and-skills) for
 skill discovery and agent session integration.
 
 ## The `@foundry/prompts` workspace library

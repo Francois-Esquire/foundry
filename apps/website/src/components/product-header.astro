@@ -4,15 +4,64 @@ import { products } from "../site";
 interface Props {
   intro: string;
   slug: (typeof products)[number]["slug"];
+  status?: string;
 }
-const { slug, intro } = Astro.props;
+const { slug, intro, status } = Astro.props;
 const product = products.find((item) => item.slug === slug);
+if (!product) {
+  throw new Error(`Unknown product: ${slug}`);
+}
 ---
 <header class="product-heading">
   <div>
-    <h1>{product?.name}</h1>
-    <p class="product-page-intro">{intro}</p>
+    <div class="title">
+      <h1><span>Foundry</span> {product.name}</h1>
+      {status && <span class="status">{status}</span>}
+    </div>
+    <p class="product-page-intro"><slot name="tagline" /> {intro}</p>
     <div class="actions"><slot /></div>
   </div>
-  <img src={`/art/${slug}.webp`} alt="" width="1650" height="1100" fetchpriority="high" />
+  <img {...product.art} alt="" fetchpriority="high" />
 </header>
+
+<style>
+  header > div {
+    align-self: start;
+    width: 100%;
+    container-type: inline-size;
+  }
+  img { aspect-ratio: 3 / 2; object-fit: contain; }
+  .title {
+    display: flex;
+    align-items: last baseline;
+    flex-wrap: wrap;
+    gap: 6px clamp(14px, 1.5vw, 20px);
+  }
+  h1 span {
+    display: block;
+    margin-bottom: var(--eyebrow-gap);
+    font-size: var(--eyebrow-size);
+    line-height: 1.1;
+    letter-spacing: -.02em;
+    color: var(--muted);
+  }
+  .status {
+    font: italic clamp(18px, 1.5vw, 23px) var(--book);
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .product-page-intro > :global(span) {
+    display: block;
+    margin-bottom: 14px;
+    font: clamp(29px, 2.65vw, 44px) / 1.15 var(--book);
+    letter-spacing: -.025em;
+    color: var(--ink);
+    text-wrap: balance;
+  }
+  @container (width < 480px) {
+    .actions {
+      flex-direction: column;
+      align-items: start;
+    }
+  }
+</style>

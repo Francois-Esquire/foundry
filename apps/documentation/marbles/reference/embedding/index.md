@@ -15,7 +15,7 @@ Marbles directly through `@foundry.sh/marbles/lib`.
 | --- | --- | --- |
 | `@foundry.sh/marbles` | Author steps, workflows, triggers, agents, and resources across the eight Core pillars. | [API reference](/marbles/reference/api) |
 | `@foundry.sh/marbles/providers` | Author custom provider plugins with `defineProvider`. | [Providers](/marbles/core/agents/providers) |
-| `@foundry.sh/marbles/providers/<name>` | Import built-in provider plugins (`claude-code`, `codex`, `gateway`, `pi`, `vercel`). | [Configuration](/marbles/core/configuration#opt-in-providers) |
+| `@foundry.sh/marbles/providers/<name>` | Import a harness or gateway by its provider ID. | [Built-in providers](/marbles/core/agents/providers#built-in-providers) |
 | `@foundry.sh/marbles/lib` | Build an `Engine` with explicit stores, collect catalogs (`Catalog`, `collectCatalog`, `defineWorkspace`), and import bundled classes (`Tasks`, `MemoryTaskStore`, `TaskError`, `CommandError`, `PromptError`). | [Engine reference](/marbles/reference/embedding/engine) |
 
 The Foundry libraries underneath (`Workflows`, `Agents`, `Artifacts`, `Tasks`,

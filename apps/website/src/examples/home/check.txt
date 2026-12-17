@@ -1,0 +1,8 @@
+import { agent, step, workflow } from "@foundry.sh/marbles";
+
+const reviewer = agent({ prompt: "Report bugs. Do not edit files." });
+const tests = step("tests").exec("bun run test");
+const review = step("review").do(
+  async () => (await reviewer.generate("Review `git diff HEAD`.")).text
+);
+export const check = workflow("check").parallel({ tests, review });

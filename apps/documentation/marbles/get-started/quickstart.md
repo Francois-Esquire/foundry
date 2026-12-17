@@ -5,9 +5,9 @@ sidebar:
   label: First automation
 ---
 
-This guide builds a pre-push check in three small steps. The first needs only
-the CLI from [Setup](/marbles/get-started/installation). The second adds `zod`.
-The third adds an `agent` review using an installed Claude Code or Codex CLI.
+Start with one step, then run lint and tests in parallel. You only need the
+Marbles CLI from [Setup](/marbles/get-started/installation) for those checks.
+For the diff review, you’ll also need a coding agent such as Claude Code or Codex.
 
 ## Run one step
 
@@ -29,57 +29,40 @@ your log line, and outputs a JSON object like `{"files":12}`.
 
 ## Compose parallel checks
 
-Save `.foundry/marbles/pre-push.ts` to run lint and tests side by side:
+Save the following workflow as `.foundry/marbles/pre-push.ts`.
 
 ```ts
 import { step, workflow } from "@foundry.sh/marbles";
-import { z } from "zod";
 
-const command = z.object({ exitCode: z.number(), stderr: z.string() });
+const lint = step("lint").exec("bun run lint");
+const tests = step("tests").exec("bun run test");
 
-const lint = step("lint").exec("bun run lint", { throwOnError: false });
-const tests = step("tests").exec("bun run test", { throwOnError: false });
-
-const verdict = step("verdict")
-  .input(z.object({ lint: command, tests: command }))
-  .do(({ lint: lintResult, tests: testResult }) => ({
-    lint: lintResult.exitCode === 0,
-    tests: testResult.exitCode === 0,
-  }));
-
-export const prePush = workflow("pre-push")
-  .parallel({ lint, tests })
-  .next(verdict);
+export const prePush = workflow("pre-push").parallel({ lint, tests });
 ```
 
-Swap in your own repo commands, then run:
+Swap in your project’s lint and test commands, then run the workflow.
 
 ```sh
 marbles trigger pre-push
 ```
 
-Three rules govern this tree.
-
-- `.exec("bun run test", { throwOnError: false })` turns a single command into a
-  step returning `{ exitCode, stdout, stderr }`. Passing `throwOnError: false`
-  returns a nonzero exit code as data instead of failing the step.
-- `.parallel({ lint, tests })` runs `lint` and `tests` concurrently without
-  invoking them and produces a keyed `{ lint, tests }` result.
-- `.next(verdict)` feeds those parallel results into `verdict`, validated
-  against `verdict`'s `.input(...)` schema.
+`.exec()` runs one command per step. `.parallel({ lint, tests })` starts both
+steps together. If both pass, you get each command’s `exitCode`, `stdout`, and
+`stderr` under its own key. If either command exits with a nonzero code, the
+workflow fails.
 
 ## Add an agent review
 
 With an authenticated agent CLI and its
 [provider adapter](/marbles/get-started/installation#install-a-provider-adapter),
-add a reviewer beside lint and tests:
+add a reviewer alongside the two command steps.
 
 <include>/_shared/marbles/pre-push.ts</include>
 
 `agent(...)` declares instructions. Inside the step, `reviewer.generate(...)`
 runs one turn bound to the step's working directory, output stream, and
-cancellation signal. `marbles trigger pre-push` now returns lint, tests, and
-review findings together.
+cancellation signal. Run `marbles trigger pre-push` again. On success, you’ll
+see the reviewer’s notes under `review` alongside the `lint` and `tests` results.
 
 A prompt telling an agent not to edit files is only an instruction. To isolate
 an agent when reviewing a committed branch or commit SHA, add

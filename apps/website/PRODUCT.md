@@ -12,17 +12,17 @@ Foundry makes open-source tools that people can take apart and adapt. The site g
 
 ## Pages
 
-- The homepage introduces Foundry’s open-source tools and primitives. Marbles leads with a pre-push workflow. Readers can inspect the commands, reviewer, and workflow in the same TypeScript example. Show how the step, agent, and workflow primitives put repeatable decisions in code. Show how to run it from a terminal or from Claude Code over MCP with Codex as the reviewer. Let a toy marble run introduce automation and human approval. The barn opens Field Notes. Follow it with Prompts and Tools & Libraries, then the hopscotch quickstart.
-- Prompts shows the same request in Claude Code, Codex and Pi. Use the workspace renderer and link to the extension installation guide.
-- Marbles runs TypeScript workflows locally. Start with a file count that needs no model credentials. Explain that a hosted provider receives the requests an agent sends.
+- The homepage introduces Foundry’s open-source tools and primitives. Marbles unfolds through five beats (primitives with an eight-line `check.ts` snippet, rituals and cadence, latitude, tasks/artifacts/feed and the TUI, and built-in MCP) before landing on the flywheel watermill scene and CLI install command, followed by Prompts, Tools & Libraries, and the Field Notes barn above the footer.
+- Prompts follows a proofreading request from one harness to another. Let readers save their prompt as TypeScript. Show how a team shares its editing rules in a skill, then let readers correct an agent name with the checker that runs in VS Code.
+- Marbles runs TypeScript workflows locally. Lead with runnable recipes (`PrePush`), follow with the ambient runtime and end-to-end types, the interactive trigger-to-approval marble run (`ReleaseRun`), durability, copy-on-write sandboxes, the terminal dashboard, MCP invocation, and close with the zero-credential file-count step.
 - [Field Notes](./FIELD-NOTES.md) is a practical guide to life on the Ranch. Begin with personal automation, build a habit of looking after one agent and bring those habits to a team. The software delivery example closes the guide.
-- Works is a desktop research app. Its playground leads to the starter Module, the source editor, and sandboxed releases. Explain the checkout and Microsandbox requirements.
+- Works is a desktop research app for teams. Show how to change a Module with AI and use AI inside it. Let readers try a sample interview brief. Explain sandbox permissions and distinguish planned organization catalogs and variants from features readers can try today. Keep code and setup in the documentation. Close with the current Modules and an invitation to help shape Works.
 - Spyglass maps TypeScript workspaces. Visitors can explore Foundry’s map, scan a public GitHub repository in the browser, or follow the local setup guide.
-- Tools keeps the shared library list and exploded drawing together and points to Spyglass in Research. Research links to Works and Spyglass and hosts the optional WebGPU sketches.
+- Tools keeps the shared library stack, Modules in Works, and the opt-in supported harnesses roster (`#harnesses`) together. Research introduces Works and Spyglass.
 
 ## Delivery
 
-The Astro site builds static HTML. The scanner and the sketches use React. Navigation, copy, illustrations, and code examples work without JavaScript. The primary navigation links to Marbles, Prompts, Field Notes and Research, with Docs and GitHub on the right. The sitemap also includes Works, Spyglass, the guide and all its chapters, and Tools. The scanner and 404 page stay out of the index.
+The Astro site builds static HTML. The scanner and homepage sky/pond scenes use React. Navigation, copy, illustrations, and code examples work without JavaScript. The primary navigation links to Marbles, Prompts, Field Notes and Research, with Docs and GitHub on the right. The sitemap also includes Works, Spyglass, the guide and all its chapters, and Tools. The scanner and 404 page stay out of the index.
 
 ## Editorial guardrails
 

@@ -1,0 +1,163 @@
+---
+import TriggerMark from "../trigger-mark.astro";
+
+interface Props {
+  holes: number[];
+}
+const { holes } = Astro.props;
+const kinds = ["schedule", "monitor", "observe"] as const;
+const posts = [
+  { x: 93, y: 55 },
+  { x: 365, y: 60 },
+  { x: 508, y: 61 },
+];
+const rails = [
+  { rise: 58, width: 420, x: 64, y: 158 },
+  { rise: -60, width: 420, x: 154, y: 351 },
+  { rise: 68, width: 510, x: 64, y: 418 },
+];
+---
+<svg class="run" viewBox="0 0 640 572" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2">
+  <defs>
+    <pattern id="review-shade" width="6" height="15" patternUnits="userSpaceOnUse" patternTransform="rotate(25)" stroke-width="1">
+      <path d="M1 0v15m2-13v5"/>
+    </pattern>
+    <pattern id="review-end" width="5" height="12" patternUnits="userSpaceOnUse" patternTransform="rotate(-32)" stroke-width=".95">
+      <path d="M1 0v12m2-11v4"/>
+    </pattern>
+    <pattern id="review-grain" width="193" height="27" patternUnits="userSpaceOnUse" stroke-width=".85">
+      <path d="M16 4l32-1m56 2q32-3 62 0M10 13l53-1m15 3 28 1M36 21q29-2 48 0m57-3h36m-42 5h23"/>
+    </pattern>
+    <g id="review-peg" fill="var(--paper)" stroke-width="1.4">
+      <path d="M-5-1C-4-8 6-6 5 1S-6 6-5-1Z"/>
+      <path d="m-3 2 6-4"/>
+    </g>
+    <g id="review-stop">
+      <path fill="var(--paper)" d="M0 22v-68l15-3 17-11v69L16 23Z"/>
+      <path d="M15-49v72L32 9v-69Z" fill="url(#review-end)"/>
+      <path d="M0-46l16-13 16-1-17 11Z" fill="var(--paper)"/>
+      <path d="M3-41l2 54m5-47v29m1 14v9" stroke-width="1"/>
+      <use href="#review-peg" x="8" y="-14"/>
+    </g>
+    <g id="review-wedge">
+      <path d="M-10 4v-42l9-6 34 35L26 4Z" fill="var(--paper)"/>
+      <path d="M-10-38 25-1l8-8-34-35Z" fill="url(#review-end)"/>
+      <path d="m-7-31 26 28H-7Z" fill="url(#review-grain)" stroke-width="1.1"/>
+      <use href="#review-peg"/>
+    </g>
+    <g id="review-glass">
+      <circle r="19" fill="var(--paper)" stroke-width="2.4"/>
+      <path d="M-18 2C-5 9 11-11-2-18 12-18 20-7 17 5 11 16-12 19-18 2Z" fill="url(#review-shade)" stroke-width="1.2"/>
+      <path d="M-18 2C-5 9 11-11-2-18 10-11 9-2 4 4-1 11-14 10-18 2Zm7 11q16 6 27-7-5 14-20 12Z" fill="currentColor" stroke-width="1.2"/>
+    </g>
+    <g id="review-shine">
+      <path d="M-16-1a16 16 0 0 1 10-13M14 3l-3 4" stroke-width="1.25"/>
+      <ellipse cx="-8" cy="-9" rx="4.5" ry="3" transform="rotate(-32 -8 -9)" stroke="none" fill="white"/>
+    </g>
+    <clipPath id="review-bore">
+      <path d="M0 0h640v51H0Z"/>
+      {holes.map(x=><ellipse cx={x} cy="51" rx="32" ry="11"/>)}
+      <path d="M0 98h640v474H0Z"/>
+    </clipPath>
+  </defs>
+
+  <path d="M44 541l33-24 511 11-40 30Z" stroke="none" fill="url(#review-shade)"/>
+  <path d="M23 542l101 4m-61 2 124 2m-49 3h39m50-4 119 5m-52 2 41 2m52-5 177 6m-122 2 79 2m31-8 54-2m-24-4h39" stroke-width="1"/>
+  <path d="m49 512 35-21 506 12-39 24Z" fill="var(--paper)"/>
+  <path d="m49 512 35-21 506 12-39 24Z" fill="url(#review-grain)"/>
+  <path d="m49 512 502 15v24L49 536Z" fill="var(--paper)"/>
+  <path d="m49 512 502 15v24L49 536Z" fill="url(#review-grain)"/>
+  <path d="m551 527 39-24v24l-39 24Z" fill="url(#review-end)"/>
+  {posts.map(({x,y}) => (
+    <g transform={`translate(${x} ${y})`}>
+      <path d={`M0 0h62v${495-y}l-20 14-42-2Z`} fill="var(--paper)" />
+      <path d={`M0-42h${508-y}v42H0Z`} transform="rotate(90)" fill="url(#review-grain)" stroke-width="1"/>
+      <path d={`M42 0h20v${495-y}l-20 14Z`} fill="url(#review-shade)"/>
+      <path d="M4 28q-2 32 2 73m31 61v74m-32-49v35m32 119 1 72M8 399q3 8 1 40" stroke-width="1.2"/>
+      <path d="M1 36h40v14L1 65Z" fill="url(#review-shade)" stroke="none"/>
+      <use href="#review-peg" x="21" y="69"/>
+    </g>
+  ))}
+  <use href="#review-stop" x="47" y="158"/>
+  <use href="#review-stop" x="574" y="291"/>
+  <use href="#review-stop" x="47" y="418"/>
+  <use href="#review-stop" x="574" y="486"/>
+
+  <g transform="translate(478 218)">
+    <use data-catch href="#review-wedge"/>
+  </g>
+  <g transform="translate(160 355) scale(-1 1)">
+    <use data-catch href="#review-wedge"/>
+  </g>
+  {rails.map(({x,y,width,rise}) => (
+    <g transform={`translate(${x} ${y}) skewY(${Math.atan(rise/width)*180/Math.PI})`}>
+      <path d={`M-8 5l18-13h${width}L${width-8} 5Z`} fill="var(--paper)"/>
+      <path d={`M-4 1h${width}M3-4h${width-1}`} stroke-width="1.15"/>
+      <path d={`M-8 5h${width}v22H-8Z`} fill="var(--paper)"/>
+      <path d={`M-8 5h${width}v22H-8ZM${width-8} 5l18-13v23l-18 12Z`} fill="url(#review-grain)"/>
+      <path d={`M${width-8} 5l18-13v23l-18 12Z`} fill="url(#review-end)" stroke-width="1.3"/>
+      <path d={`M-6 24h${width-8}M1 9h${width/4}m53 1h${width/4}`} stroke-width="1.1"/>
+      <use href="#review-peg" x="13" y="16"/><use href="#review-peg" x={width-27} y="16"/>
+    </g>
+  ))}
+
+  <g transform="translate(309 346)">
+    <g data-ticket>
+      <path d="M-100 5 92 1l6 50-189 3Z" fill="url(#review-shade)" stroke="none"/>
+      <path d="M-99-4 92-5l2 48-191 4Z" fill="var(--paper)" stroke-width="1.7"/>
+      <path d="M-95 41q92 0 183-3m-175-27 20-1v20h-20Z" stroke-width="1.4"/>
+      <path data-tick d="m-84 19 7 8 15-23" stroke-width="4" opacity="0"/>
+      <text x="-55" y="27" stroke="none" fill="currentColor" font-family="var(--book)" font-size="25" font-style="italic">Review notes</text>
+    </g>
+    <use href="#review-peg" y="1"/>
+  </g>
+  <g transform="translate(416 476)">
+    <g data-latch>
+      <path d="M-9 0v-71c0-15 19-15 19 0V0C10 14-9 14-9 0Z" fill="var(--paper)" stroke-width="2.5"/>
+      <path d="M2-70q10-5 5 65l-5-1Zm-7 9 1 49" fill="url(#review-shade)" stroke-width="1.2"/>
+      <circle cy="-74" r="13" fill="var(--paper)"/>
+      <circle cy="-74" r="10" fill="currentColor"/>
+      <path d="M-6-76q1-4 6-5" stroke="var(--paper)" stroke-width="2"/>
+      <use href="#review-peg"/>
+    </g>
+  </g>
+  <path class="lift" d="M441 390q41 2 53 46l-11-9m11 9 4-16" stroke-dasharray="5 4"/>
+
+  <path d="m49 67 44-33h484l-44 33Z" fill="var(--paper)"/>
+  <path d="m49 67 44-33h484l-44 33Z" fill="url(#review-grain)" stroke-width="1"/>
+  <path d="M49 67h484v31H49Z" fill="var(--paper)"/>
+  <path d="M49 67h484v31H49Z" fill="url(#review-grain)" stroke-width="1.2"/>
+  <path d="M533 67l44-33v32l-44 32Z" fill="url(#review-end)"/>
+  <path d="M51 94h480M75 71h117m97 1h63m58 0h101" stroke-width="1.15"/>
+  <use href="#review-peg" x="67" y="82"/><use href="#review-peg" x="516" y="82"/>
+  {holes.map((x,i)=>(
+    <g transform={`translate(${x} 51)`}>
+      <ellipse rx="32" ry="11" fill="var(--ink)"/>
+      <path d="M-29 2q25-13 58-1Q4 16-29 2Z" fill="var(--paper)" stroke-width="1"/>
+      <ellipse rx="30" ry="9" fill="url(#review-shade)" stroke-width="1"/>
+      <path d="M-30 7q18 10 52 3m-55-15 14-6" stroke-width="1.1"/>
+      <g data-glass transform="translate(0 -20)">
+        <use href="#review-glass"/>
+        <use href="#review-shine"/>
+      </g>
+      <path d="M-19 18h38v26h-38Z" fill="var(--paper)" stroke="none"/>
+      <g transform="translate(0 31)" stroke-width="1.8"><TriggerMark kind={kinds[i]} /></g>
+    </g>
+  ))}
+  <g clip-path="url(#review-bore)">
+    <g data-rolling visibility="hidden">
+      <use data-spin href="#review-glass"/>
+      <use href="#review-shine"/>
+    </g>
+  </g>
+</svg>
+
+<style>
+  .run {
+    display: block;
+    width: 100%;
+    overflow: visible;
+  }
+  [data-glass] { color: var(--muted); }
+  .lift { opacity: 0; }
+</style>

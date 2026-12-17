@@ -1,0 +1,235 @@
+<svg
+  fill="none"
+  height="640"
+  stroke="#241f1a"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+  stroke-width="2.25"
+  viewBox="0 0 640 426.667"
+  width="960"
+  xmlns="http://www.w3.org/2000/svg"
+>
+  <title>A horse trotting inside a rail paddock with the gate latched</title>
+  <defs>
+    <pattern
+      height="16"
+      id="shade"
+      patternTransform="rotate(29)"
+      patternUnits="userSpaceOnUse"
+      width="5.2"
+    >
+      <path d="M1 0v16m2-12v6" stroke-width=".96" />
+    </pattern>
+    <g id="post">
+      <path d="M-12 0Q-13 42-12 111q11 4 24 0L11 1Z" fill="#f4f1ea" />
+      <path d="M3 2q3 46 1 110l7-2V2Z" fill="url(#shade)" stroke="none" />
+      <ellipse cy="1" fill="#f4f1ea" rx="11.7" ry="4.3" />
+      <path
+        d="M-7 0q6-3 12 1M-6 5l1 11m7-9 1 4M-4 37l-1 19m2 5 1 14m8-25V32m-1 45v17m-14 7v-9m5 18 1-10m9-85v7"
+        stroke-width="1.18"
+      />
+    </g>
+    <g id="grass" stroke-width="1.35">
+      <path
+        d="M-17 0l10 1M-5 0q-3-5-10-8 7 0 11 4l-3-10q7 7 8 13 0-11 7-16L5-4q5-7 13-6-9 4-11 10M9 2h13"
+      />
+    </g>
+    <g id="rail">
+      <path d="M0 0Q84 1 169-1q4 4 0 13Q80 14 0 12-5 6 0 0Z" fill="#f4f1ea" />
+      <path d="M1 7Q36 9 79 8l90-1v4H1Z" fill="url(#shade)" stroke="none" />
+      <path
+        d="M4 4l34 1m12 4h17m8-6 21 1m1 5 23-1m-8-4 27-1m11 1 16 1"
+        stroke-width="1"
+      />
+    </g>
+    <g id="hinge">
+      <path d="M-28-3h38q5 4 0 8h-38Z" fill="#f4f1ea" stroke-width="1.7" />
+      <rect
+        fill="#f4f1ea"
+        height="14"
+        rx="2"
+        stroke-width="1.5"
+        width="5"
+        x="-14"
+        y="-6"
+      />
+      <path d="M-24 1h.3m29 0h.3" stroke-width="3.1" />
+    </g>
+  </defs>
+  <g stroke-width="1.1">
+    <path
+      d="M20 358h39m-31 5 56 1m-24 3 21 1m30 4 38 4m-12-5 51 5m11 4 72 2m-55 4h24m75 3 91 7m-34-7 52 4m-15 7 51-1m-24 4h16m7-8 54-18m-45 21 34-12m17-6 46-16m-18 11 19-6m23-15 44-14m-26 11 22-4"
+    />
+    <path
+      d="M111 195h42m304 2h87m-69 8h21M80 237h19m9-5 24-1m-6 7h7m70-3 22-2m-8 5 13-1m98 9h17m-29-6h16m78-36h25m19 20 26-1m8-4h33m-358 37 42-1m-51 4h38m20-4 47-2m-22 5 15-1m72-9 30 2m1-4h42m-33 6 30-1m51 3h44m-19 4h38m-58-9 14-1m41-8h33"
+    />
+  </g>
+  <g stroke-width="2">
+    <use href="#post" transform="translate(134 100) scale(.8 .85)" />
+    <use href="#post" transform="translate(309 107) scale(.78 .75)" />
+    <use href="#post" transform="translate(514 100) scale(.8 .85)" />
+    <use href="#rail" transform="matrix(.95 -.025 0 .76 141 115)" />
+    <use href="#rail" transform="matrix(.95 -.025 0 .76 141 156)" />
+    <use href="#rail" transform="matrix(1.13 .025 0 .76 316 110)" />
+    <use href="#rail" transform="matrix(1.13 .025 0 .76 316 151)" />
+  </g>
+  <path
+    d="M41 263l86-146q3-4 5 2v9L46 280Zm1 52 85-155q3-4 5 3v7L45 332ZM516 119q1-5 5-4l76 127-3 16-78-129Zm0 43q1-5 6-3l77 133-2 19-81-139Z"
+    fill="#f4f1ea"
+  />
+  <path
+    d="M51 260l78-133M51 314l76-143m399-42 62 104m-66-62 69 120"
+    stroke-width="1.15"
+  />
+  <path
+    d="M63 238l36-62m-43 119 27-48m18-31 25-45m397-49 21 35m-3 38 40 70"
+    stroke-width="1"
+  />
+  <use href="#grass" transform="translate(147 194) scale(.77)" />
+  <use href="#grass" transform="translate(519 195) scale(.76)" />
+  <use href="#grass" transform="translate(116 245) scale(.83)" />
+  <use href="#grass" transform="translate(229 229) scale(.75)" />
+  <use href="#grass" transform="translate(454 259) scale(.72)" />
+  <use href="#grass" transform="translate(488 215) scale(.7)" />
+  <use href="#grass" transform="translate(338 222) scale(.62)" />
+  <g
+    fill="#f4f1ea"
+    stroke-width="6"
+    transform="translate(34 17) scale(.38 .335)"
+  >
+    <path d="M383 72Q351 54 364 20q17 25 35 34l7 14Z" />
+    <path d="M364 31q3 25 11 28l1-12Z" fill="#241f1a" stroke-width="2" />
+    <path
+      d="M427 63q21-5 36-14 14-8 30 5-18-5-27 6 34-7 59 9-12-4-33 1 55 8 67 44-19-20-33-18 33 41 74 23-14 20-34 21 25 1 43 16-13-5-28-2 35 7 47 39-17-17-31-14 14 32 46 35-17 6-31 0 14 24 43 21-17 19-52 10l16 21-75-16-34-86-68-57Z"
+      stroke-width="4.7"
+    />
+    <path
+      d="M437 69q30-11 48-1m-14 3q8 12 51 13m-32 4q16 0 37 15m-21-2q35 35 60 32m-46-18q22 37 63 48m-48-27q15 33 47 45m-31-14q11 21 49 32m-42-13q13 28 47 37m-18-1 36 14"
+      fill="none"
+      stroke-width="3"
+    />
+    <path
+      d="M859 264q61 16 100-21c67-70 130-51 169-11q-27-21-44-14c47 12 49 56 94 38q-11 17-31 14 30 25 57-4-7 23-41 25 53 11 51 56-15-29-40-29 19 14 19 42-9-23-44-29 37 38 13 64 9-30-32-44-37-8-55-43 6 28 30 37-40-6-55-39-13-29-29-29 26 14 28 44-23-47-76-29l21 11q-36-7-72-4t-46-14Z"
+      stroke-width="5"
+    />
+    <path
+      d="M926 277q20-3 55-32 35-33 72-33m-81 49q41-33 74-27 35 6 56 32 29 30 65 34m-34-7q14 16 46 34m-92-100q24 39 69 55m-176-9q72-45 93 17m-22-36q16 7 40 51 12 23 41 29m-20-34q44 39 58 73m-226-90q23-4 52-18"
+      fill="none"
+      stroke-width="3.2"
+    />
+    <path
+      d="M734 409q-12 52 17 99 19 35-11 81l-38 49q-6 12-21 14l-29 37q23 11 51 3l9-17q-7-12 17-23c14-8 9-21 29-48l48-47q23-17 9-43-23-50 6-77l-12-47Z"
+    />
+    <path
+      d="M822 423q-20 15-23 41m-8 4 17-25m-18 14 9-18m-18 11 10-18m-21 16 12-19m-20 18 11-18m-24 16 10-18m-19 16 10-18m-10 32 7-12m51 56q13 34 0 48l-11 12m-2-17-6 12m-28 36-28 42m7 6-15 12"
+      fill="none"
+      stroke-width="3.4"
+    />
+    <path
+      d="M677 655q22 12 35 14l-9 23q-28 5-51-3Z"
+      fill="#f4f1ea"
+      stroke-width="4"
+    />
+    <path
+      d="M652 689q25-3 56-11l-5 14q-28 5-51-3Z"
+      fill="#241f1a"
+      stroke-width="2"
+    />
+    <path
+      d="M453 398q-56 38-88 43-27 9-21 47 0 33-10 67-4 14 8 19 14 10 19 31 7 15 34 24 16-25 0-48l-17-3q-13-15-7-43l4-42q10-26 38-24 69-2 105-23l-19-48Z"
+    />
+    <path
+      d="M493 446l-6 11m-2-18-6 16m-3-17-7 18m-2-18-10 20m-3-9-8 13m-23-18q20-6 26-10m-59 28q-17 6-25 23m-15 28-7 45m18-3q-2 21 10 28"
+      fill="none"
+      stroke-width="3.4"
+    />
+    <path
+      d="M360 606q18-3 25-27l10 2q16 22 0 48-27-10-35-23Z"
+      stroke-width="4"
+    />
+    <path
+      d="M393 583q6 22-7 41l9 5q16-24-2-46Z"
+      fill="#241f1a"
+      stroke-width="2"
+    />
+    <path
+      d="M414 63q43-2 83 45c61 70 51 102 119 146 36 23 101 12 153-2 69-21 139 9 163 60 20 42 3 96 7 123q12 40 48 56 13 8 12 29 3 53 20 93 14 26-2 43-12 13-3 30l-9 21q-24 6-53-2l18-37q16-8 13-34-1-64-42-110c-36-18-48-40-79-55q-25-3-48-46-16-22-51-4c-57 34-121 50-204 32l-17 33q-20 25-34 76-5 16-20 30-11 20-18 64-2 16-20 20-15 8-9 24l-8 10q-20 8-61 0l21-35q24-6 27-23 25-41 31-91 1-18 13-34 12-30 15-78-38-16-54-71-14-33 6-80-12-39-10-80 0-30-13-48-15 9-36 5-19 13-37 16-8 5-11 16-6 15-26 10-22-4-22-23-6-12 4-22 22-21 50-57 1-18 26-30Q380 61 414 63Z"
+    />
+    <path
+      d="M379 72Q367 93 337 90q15 13 40-3 29-19 45-18l12-1q-1-20-21-30-13-9-15-19-13 28 5 53M396 57q-28-10-42 23"
+      stroke-width="4.7"
+    />
+    <path
+      d="M396 29q5 35 23 48-6-25-23-48Z"
+      fill="#241f1a"
+      stroke-width="1.3"
+    />
+    <g fill="none" stroke-width="3.3">
+      <path
+        d="M346 90q28-24 43-24m-25 12q23-16 35-16m13 13 12 6m21-7 25 12M374 99l-8 11m0 6q7-17 29-1m7-9 9-6m-39 27q9 6 15-1M359 158l13-12m-49 26-4 11m-27 11q4-3 6 9m45-16q21-12 32-12"
+      />
+      <path
+        d="M433 119q15 35-15 60m24-17q-6 10-15 18m11-6-9 17m12-6-10 20m11-9-8 16m9-5-10 17m16-82 10 28m3-2 8 38m1 4 2 19m12 21q0 20-6 31m67-91 13 30m-8-15 17 24m44 30 8 18m-8-8 2 21"
+      />
+      <path
+        d="M440 299l9 24m-8 29q0 22 9 33m9-5q0-41 24-67m16-16 28-25m1-4 12-10m-76 151q7 13 19 17m-15-27q6 20 23 31m-5 31q0-28 16-41m5-16q-1-15 11-26m46 71q34-22 35-86m-18 43 9-18m-61 130-19 20m-28 2-13 20m-12 81-14 32m-14 28 16-12"
+      />
+      <path
+        d="M576 451l15-8m-9 11 18-8m-4 9 20-8m-12 10 24-7m-8 9 18-6m23 5q35-7 57-21m-20 13 28-19m28-27q26-10 32-33m-16-64q36 22 28 67m106-72q18 25 16 66m-9-12q-2 29-6 35m26-5-5 57m-5-23 5-14m29 76 17 17m12 2-16-2m-85-45q-16 3-33-2m155 160 5 19m-4 15-9 14"
+      />
+    </g>
+    <g fill="#241f1a" stroke-width="2.4">
+      <path d="M368 123q8-20 22-7l6-1-9 5q-8 9-19 3Z" />
+      <path d="M302 194q-3-11 6-16 9 9-1 15 5-8-1-8t-4 9Z" />
+      <path
+        d="M296 207q12 8 25-7l9-4q-5-2-12 3-10 12-22 8Zm85-23-31 11 19-10 8-5Z"
+      />
+      <path
+        d="M389 705q24 4 56-7l-5 10q-27 9-58 0Zm565 0q21 2 55-8l-4 10q-29 6-51-2Z"
+      />
+    </g>
+    <circle cx="379" cy="116" r="2.8" stroke="none" />
+    <path d="M401 676q9 1 39 16m531-22q16 9 41 12" stroke-width="4" />
+  </g>
+  <use href="#post" transform="translate(39 244)" />
+  <use href="#post" transform="translate(222 264)" />
+  <use href="#post" transform="translate(428 279) scale(1.06 1.03)" />
+  <use href="#post" transform="translate(596 224) scale(1 1.04)" />
+  <use href="#rail" transform="matrix(1 .106 0 1.15 46 257)" />
+  <use href="#rail" transform="matrix(1 .106 0 1.15 46 307)" />
+  <use href="#rail" transform="matrix(1.135 .09 0 1.16 229 277)" />
+  <use href="#rail" transform="matrix(1.135 .09 0 1.16 229 327)" />
+  <g transform="translate(451 297) skewY(-18)">
+    <path
+      d="M0 0h128v12H0Zm0 24h128v10H0Zm0 22h128v10H0Zm0 22h128v12H0Z"
+      fill="#f4f1ea"
+    />
+    <path
+      d="M2 9h123M15 32h107M19 54h105M5 77h112M24 4h50m12 1h15m-74 24h19m42 21h25m-52 23h41"
+      stroke-width="1"
+    />
+    <path d="M0-3h14v86H0Zm116 0h13v86h-13Z" fill="#f4f1ea" />
+    <path d="M14 80V68L107 0h9v9L21 80Z" fill="#f4f1ea" />
+    <path d="M22 73l45-34m17-13 24-19m-97 2v46m108 7v16" stroke-width="1.2" />
+    <path d="M24 66h.4M106 9h.4M7 36v.4m116 39h.5" stroke-width="3.2" />
+    <use href="#hinge" y="8" />
+    <use href="#hinge" y="72" />
+    <path
+      d="M109 24h16v18h-16Zm29-1h9v17h-9Z"
+      fill="#f4f1ea"
+      stroke-width="1.8"
+    />
+    <path
+      d="M109 34h39v-5h-34v-5q0-6-5-5t0 7Z"
+      fill="#f4f1ea"
+      stroke-width="1.85"
+    />
+    <path d="M120 26v10m3-10v10m18-10v11m3-11v11" stroke-width="1.6" />
+  </g>
+  <use href="#grass" x="39" y="357" />
+  <use href="#grass" transform="translate(91 374) scale(1.28)" />
+  <use href="#grass" x="222" y="379" />
+  <use href="#grass" transform="translate(354 394) scale(.85)" />
+  <use href="#grass" x="423" y="394" />
+  <use href="#grass" x="596" y="344" />
+</svg>

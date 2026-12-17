@@ -1,7 +1,8 @@
-.product-page {
-  padding-block: clamp(48px, 6vw, 112px) 72px;
+.product-page,
+.works {
+  padding-block: var(--page-top) 72px;
 }
-.product-page header {
+header.product-heading {
   padding-bottom: clamp(56px, 7vw, 115px);
 }
 .product-heading {
@@ -84,30 +85,18 @@ details[open] summary::after {
   margin-block: 12px 24px;
 }
 @media (min-width: 941px) {
-  .product-page section:not(:has(.study)) h2 em {
+  .product-page section h2 em {
     display: block;
   }
 }
 .product-page section h2 + p {
   margin-top: 24px;
 }
-.product-page header .actions {
+header.product-heading .actions {
   gap: 8px 24px;
 }
 .product-page .product-page-links {
   gap: 4px 24px;
-}
-.study canvas {
-  display: block;
-  width: 100%;
-  height: clamp(300px, 34vw, 560px);
-  touch-action: none;
-  cursor: grab;
-  mix-blend-mode: multiply;
-  filter: grayscale(1);
-}
-.study canvas[aria-hidden] {
-  visibility: hidden;
 }
 
 @media (max-width: 940px) {
@@ -122,9 +111,6 @@ details[open] summary::after {
   .product-page section {
     padding-block: 42px;
   }
-  .product-page .exploded-stack {
-    width: min(100%, 420px);
-  }
 }
 @media (max-width: 740px) {
   .product-heading {
@@ -137,10 +123,11 @@ details[open] summary::after {
     align-self: center;
     width: min(95%, 360px);
   }
-  .product-page h1 {
+  .product-heading h1 {
     font-size: clamp(55px, 17vw, 88px);
   }
-  .product-page {
+  .product-page,
+  .works {
     padding-block: 32px 50px;
   }
   .product-page-intro {
@@ -148,106 +135,6 @@ details[open] summary::after {
   }
   summary {
     gap: 12px;
-  }
-}
-.parts-list {
-  width: 100%;
-  border-collapse: collapse;
-}
-.parts-list thead th {
-  padding: 0 24px 14px 0;
-  font-family: var(--mono);
-  font-size: 12px;
-  font-weight: 400;
-  color: var(--muted);
-  text-align: left;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-}
-.parts-list tbody th,
-.parts-list td {
-  padding: 18px 24px 18px 0;
-  font-size: 15px;
-  vertical-align: baseline;
-  text-align: left;
-}
-.parts-list tbody th {
-  width: 38%;
-  font-family: var(--mono);
-  font-size: 14px;
-  font-weight: 600;
-}
-.part-link {
-  text-decoration-color: #544f4866;
-}
-.part-link:hover {
-  text-decoration-color: currentcolor;
-}
-.parts-list td {
-  padding-right: 0;
-  color: var(--muted);
-}
-.exploded-stack {
-  display: block;
-  width: 100%;
-  max-width: 600px;
-  height: auto;
-  margin: 22px auto 0;
-}
-.stack-axis {
-  stroke: var(--muted);
-  stroke-dasharray: 10 4 2 4;
-}
-.stack-plate polygon {
-  stroke: var(--ink);
-  stroke-width: 1.25;
-  stroke-linejoin: round;
-}
-.plate-top {
-  fill: var(--paper);
-}
-.plate-left {
-  fill: var(--plate-left);
-}
-.plate-right {
-  fill: var(--plate-right);
-}
-.stack-plate .plate-inset {
-  fill: none;
-  stroke-width: 1;
-  stroke-dasharray: 3 3;
-}
-.stack-leader {
-  stroke: var(--ink);
-}
-.stack-anchor {
-  fill: var(--ink);
-}
-.stack-tool-name {
-  font-family: var(--book);
-  font-size: 36px;
-  font-style: italic;
-  fill: var(--ink);
-}
-.stack-part-name {
-  font-family: var(--mono);
-  font-size: 22px;
-  fill: var(--ink);
-}
-@media (max-width: 560px) {
-  .parts-list thead {
-    position: absolute;
-    clip-path: inset(50%);
-  }
-  .parts-list tbody th,
-  .parts-list td {
-    display: block;
-    width: 100%;
-    padding: 12px 0;
-  }
-  .parts-list tbody th {
-    padding-bottom: 0;
-    border: none;
   }
 }
 .experiments {

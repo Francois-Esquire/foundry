@@ -1,0 +1,125 @@
+<svg
+  fill="none"
+  height="640"
+  stroke="#241f1a"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+  stroke-width="2.25"
+  viewBox="0 0 640 426.667"
+  width="960"
+  xmlns="http://www.w3.org/2000/svg"
+>
+  <title>A dog whistle with a loop of braided cord</title>
+  <defs>
+    <pattern
+      height="13"
+      id="shade"
+      patternTransform="rotate(27)"
+      patternUnits="userSpaceOnUse"
+      width="5"
+    >
+      <path d="M1 0v13m2-11v5" stroke-width=".95" />
+    </pattern>
+    <pattern height="10" id="knurl" patternUnits="userSpaceOnUse" width="10">
+      <path d="m0 0 10 10M0 10 10 0" stroke-width="1.08" />
+    </pattern>
+    <path
+      d="M536 205C483 147 363 176 264 204 142 238 33 222 33 158 33 94 123 40 231 37 346 33 429 70 524 98 623 128 641 193 543 208"
+      id="lanyard"
+    />
+    <g id="band">
+      <path
+        d="M-11-23q1-5 7-5h11c18 4 18 52 0 56H-4q-5-1-7-5C3 20 3-21-11-23Z"
+        fill="#f4f1ea"
+      />
+      <path
+        d="M-9-26C7-24 8 25-8 26M2-27c15 4 16 49 1 54"
+        stroke-width="1.35"
+      />
+      <path
+        d="M-1 11q-1 9-7 14l5 1 5-4 3-11Z"
+        fill="url(#shade)"
+        stroke="none"
+      />
+    </g>
+  </defs>
+  <g stroke-width="1.12">
+    <path
+      d="M53 381h38m-21 4 23-1m-1-9 40 1m-29 4h15m17-14 35 1m-48 5h28m2-9h45m-26-4h17m7-4 39 1m-25-5h33m-24-5 71 1m-65-5h80m-49-6h27m-23 4h56M314 319h32m5-4 10 1m-30-1 46-2m-20-4h33m-18-4h27m-6-7 41-1m-35 6h17M442 276h38m-27 4h14m25-15h34m-24 4h38"
+    />
+    <path
+      d="M81 378h24m84-20h16m55-21 35 1m79-32h10m100-45 37 1"
+      stroke-width="1.6"
+    />
+  </g>
+  <use href="#lanyard" stroke-width="7.4" />
+  <use href="#lanyard" stroke="#f4f1ea" stroke-width="4.1" />
+  <use
+    href="#lanyard"
+    stroke-dasharray="13 6 3 14 31 28 9 38 14 5 5 41 17 23"
+    stroke-width="1"
+    transform="translate(0 1.35)"
+  />
+  <g transform="translate(70 354) rotate(-16)">
+    <circle cx="450" fill="#f4f1ea" r="32" />
+    <circle cx="450" r="25.4" />
+    <path
+      d="M421-6a30 30 0 0 0 52 25M429-16a26 26 0 0 1 40-3"
+      stroke-width="1.25"
+    />
+    <path d="M381-23l49 13q7 10 0 20l-49 13Z" fill="#f4f1ea" />
+    <path
+      d="M419-12q7 12 0 24m4-23q7 11 1 21m-24-23 16 5m-17 20 18-3m-17 7 15-4"
+      stroke-width="1.3"
+    />
+    <path
+      d="M7-18Q67-22 137-23h195l51-3v52l-51-3H130Q63 23 0 18Z"
+      fill="#f4f1ea"
+    />
+    <path d="m6-18-13 14Q-20 13-3 18q17 3 19-16 3-21-10-20Z" fill="#f4f1ea" />
+    <path d="M7-13Q17-6 8 10Q9-2-2-1Z" fill="#241f1a" stroke-width="1.3" />
+    <path
+      d="M-5 4q-6 8 4 10M13-14q9 7 1 23m6-23 44-1m28-1 31-2M18 11l30-1m9 1 25 1m-63 3 45-1m12 0h39"
+      stroke-width="1.28"
+    />
+    <path
+      d="M67-20Q83-15 79 6l18-1q2-18-8-26Z"
+      fill="#241f1a"
+      stroke-width="1.3"
+    />
+    <path d="M72-17q13 4 16 20l-8 1q3-12-8-21" fill="#f4f1ea" stroke="none" />
+    <path d="M91-20q11 7 8 26l-19 1m-4-27q11 6 15 20" stroke-width="1.3" />
+    <path
+      d="M10 12q95 10 142 2l10 3 143-3 17 3 52-5-1 12H120L0 18Z"
+      fill="url(#shade)"
+      stroke="none"
+    />
+    <path
+      d="M114-18q12 3 8 30m-15-30q11 1 11 15M141-18h70m6 0 77-1m-100 5h49M150 14l54 1 76-3m-101 6 118-2m-47-8 22-1m5 0 26-1m19-23h14m-12 30 18-2m-18 6 22-2"
+      stroke-width="1.28"
+    />
+    <use href="#band" x="130" />
+    <use href="#band" x="310" />
+    <path
+      d="M344-24q0-6 8-6h35c19 0 20 60 0 60h-35q-8 0-8-6c15-3 15-44 0-48Z"
+      fill="#f4f1ea"
+    />
+    <path
+      d="M353-30c18 3 17 58-1 60h27c18-3 18-58 0-60Z"
+      fill="url(#knurl)"
+      stroke-width="1.5"
+    />
+    <path
+      d="M347-29c16 4 17 54 0 58m37-58c17 2 17 56 0 58m-24-46 4 1m-3 6h4m-4 5h4m-3 9h4m-5 5h4m-6 5h5"
+      stroke-width="1.12"
+    />
+  </g>
+  <g fill="#f4f1ea">
+    <path d="M528 202q-6-1-13 8c-6 8 1 15 5 10l15-12Z" />
+    <path d="M535 201c-12-3-25 7-23 14q2 5 6 1 3-6 19-9Z" />
+    <path d="M539 213q8-1 8-11t-11-7Z" />
+    <path d="M531 197q5-9 11 5c4 12-3 17-10 12q8-5-1-17Z" />
+    <path d="M527 201q0-8 6-4c7 4 6 17 0 17l-5-1q6-8-1-12Z" />
+    <path d="M516 210q3-5 11-6m3-3q4 4 1 10m5-14 3 6" stroke-width="1.1" />
+  </g>
+</svg>

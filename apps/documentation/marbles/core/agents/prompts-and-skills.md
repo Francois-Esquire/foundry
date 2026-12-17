@@ -1,10 +1,12 @@
 ---
 title: Prompts & skills
-description: Compose portable prompts across Claude Code, Codex, Pi, Antigravity, Grok, Hermes, OpenCode, and API providers with prompt templates and reusable skills definitions.
+description: Write portable prompts for every Marbles harness and load reusable skills from your project or TypeScript.
 ---
 
-`prompt` and `skills` let you author instructions once and run them cleanly
-across Claude Code, Codex, Pi, Antigravity, Grok, Hermes, OpenCode, and direct API providers.
+A skill holds instructions your team reuses. A [prompt](/prompts) can refer to
+that skill, the files under review, and another agent. Choose a
+[harness](/marbles/core/agents/providers#built-in-providers) on the agent.
+Marbles translates the references when the session opens.
 
 ## Portable prompts (`prompt`)
 

@@ -1,0 +1,129 @@
+---
+import { direct, prompt } from "@foundry/prompts";
+import { review, reviewDownload } from "../examples/review";
+import Arrow from "./arrow.astro";
+import { dialects, portable } from "./prompt-dialects";
+import PromptField from "./prompt-field.astro";
+import PromptText from "./prompt-text.astro";
+
+const request = prompt(review);
+---
+<section id="dialects" aria-labelledby="dialects-heading">
+  <div class="invitation">
+    <h2 id="dialects-heading">Speak <em>their language.</em></h2>
+    <p>Use the <code>$proofread</code> skill on <code>@release.md</code> and ask the <code>editor</code> agent to check the dates. Switch harnesses to see what comes through on the other end.</p>
+  </div>
+  <div class="line-up">
+    <div class="slip sending">
+      <PromptField id="message" label="Your prompt" value={review} parser={portable} />
+      <div class="prompt-actions">
+        <small id="message-help">Your edits stay in this browser.</small>
+        <a class="down" download="review.ts" href={reviewDownload(review)}>Save as TypeScript <Arrow /></a>
+      </div>
+    </div>
+    <svg aria-hidden="true" class="wire" viewBox="0 0 110 95" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round">
+      <path d="M3 19C14 43 20 79 56 77C84 75 81 40 62 47C42 54 69 91 107 21"/>
+      <path d="M4 20C8 30 12 38 12 43M99 35l7-14" stroke-width=".95"/>
+      <g fill="currentColor"><circle cx="3" cy="19" r="2"/><circle cx="107" cy="21" r="2"/></g>
+    </svg>
+    <div class="slip receiving">
+      <fieldset>
+        <legend>Read your prompt in another dialect</legend>
+        {dialects.map(({dialect, note},i) => (
+          <>
+            <input type="radio" name="destination" id={`use-${dialect.id}`} checked={i===0} aria-controls={`out-${dialect.id}`} />
+            <label class="choice" for={`use-${dialect.id}`}>
+              {dialect === direct ? (
+                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+                  <path d="M4 4h16M4 9h12M4 14h16M4 19h9"/>
+                </svg>
+              ) : (
+                <svg aria-hidden="true" fill="currentColor"><use href={`/art/harnesses.svg#${dialect.id}`} /></svg>
+              )}
+              {dialect === direct ? "Text" : dialect.label}
+            </label>
+            <div class="translation">
+              <code class="ruled" id={`out-${dialect.id}`}><PromptText {dialect} {request} /></code>
+              <small>{note}</small>
+            </div>
+          </>
+        ))}
+      </fieldset>
+    </div>
+  </div>
+</section>
+
+<style>
+  #dialects { display: block; }
+  .invitation { display: grid; grid-template-columns: 42% 1fr; gap: 4%; align-items: center; margin-bottom: 50px; }
+  #dialects h2 em { display: inline; }
+  #dialects .invitation p { margin: 0; }
+  .line-up {
+    display: grid;
+    grid-template-columns: minmax(0,1fr) 8% minmax(0,1fr);
+    align-items: start;
+  }
+  .sending { --tilt: -1.35deg; }
+  .receiving { --tilt: 1.1deg; margin-top: 12px; }
+  .wire { z-index: 1; width: 121%; margin-left: -11%; margin-top: 112%; pointer-events: none; }
+  fieldset {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0;
+    margin: 0;
+    border: 0;
+    min-width: 0;
+  }
+  legend, input { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+  .choice {
+    display: flex;
+    align-items: center;
+    gap: .32em;
+    min-height: 38px;
+    color: var(--muted);
+    cursor: pointer;
+    font: italic clamp(18px, 1.56vw, 24px)/1.2 var(--book);
+  }
+  .choice svg { width: .9em; height: .9em; }
+  .choice[for="use-claude-code"] svg { transform: scale(1.18); }
+  .choice[for="use-pi"] svg { transform: scale(.84); }
+  .choice:hover, input:checked + .choice { color: var(--ink); text-decoration: underline; text-underline-offset: 5px; text-decoration-thickness: 1.25px; }
+  input:focus-visible + .choice { outline: 2px solid; outline-offset: 3px; }
+  input:not(:checked) + .choice + .translation { display: none; }
+  .translation { order: 1; width: 100%; min-width: 0; }
+  code.ruled { display: block; white-space: pre-wrap; overflow-wrap: anywhere; min-height: 3lh; max-height: 12lh; overflow-y: auto; }
+  code:empty::after { content: "Type a prompt to see it here."; color: var(--muted); }
+  .slip small, .prompt-actions { font-size: 13px; line-height: 1.55; color: var(--muted); }
+  .translation small { display: block; }
+  .translation small, .prompt-actions { margin-top: 16px; min-height: 3.1em; }
+  .prompt-actions { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; }
+  .prompt-actions a { display: inline-flex; align-items: center; gap: 4px; text-decoration: none; color: var(--ink); }
+  .prompt-actions a:hover { text-decoration: underline; }
+  .prompt-actions :global(svg) { width: 16px; height: 16px; }
+  .sending:has(textarea:read-only) small { display: none; }
+  @media (max-width: 940px) {
+    .invitation { grid-template-columns: 1fr; gap: 16px; margin-bottom: 32px; }
+  }
+  @media (max-width: 880px) {
+    .line-up { grid-template-columns: minmax(0,1fr); }
+    .wire { height: 60px; width: 72px; justify-self: center; margin: -6px 0; transform: rotate(86deg); }
+    .receiving { margin: 0; }
+    .translation small, .prompt-actions { min-height: 0; }
+    fieldset { justify-content: flex-start; column-gap: 6%; }
+    .choice { font-size: 21px; }
+  }
+  @media (max-width: 530px), (min-width: 881px) and (max-width: 1020px) {
+    fieldset { column-gap: 0; }
+    .choice { flex-basis: 50%; font-size: clamp(18px, 5.3vw, 20px); }
+  }
+  @media print {
+    .line-up { display: block; }
+    .wire { display: none; }
+    .choice { width: 100%; }
+    input:not(:checked) + .choice + .translation { display: block; }
+    .translation { order: initial; }
+    code.ruled { max-height: none; }
+  }
+</style>

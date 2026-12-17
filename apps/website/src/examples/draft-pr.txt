@@ -1,0 +1,19 @@
+import { agent, models, step, usage } from "@foundry.sh/marbles";
+
+const writer = agent({
+  prompt: "Draft a pull request description. Do not edit files.",
+});
+
+export const draftPR = step("draft-pr").do(async () => {
+  const left = usage.has("claude-code")
+    ? await usage.share("claude-code", "weekly")
+    : undefined;
+  const provider = (left ?? 0) > 0.2 ? "claude-code" : "codex";
+  if (!models.available({ provider })) {
+    return { provider, status: "unavailable" };
+  }
+
+  const author = writer.extend({ provider });
+  const draft = await author.generate("Summarize `git diff HEAD`.");
+  return { provider, text: draft.text };
+});

@@ -1,0 +1,17 @@
+import { agent, step, worktree } from "@foundry.sh/marbles";
+
+const fixer = agent({
+  prompt: "Edit tracked source files only. Leave tests alone. Do not commit.",
+});
+
+export const tryFix = step("try-fix").do(async () => {
+  await using copy = await worktree.create({ base: "HEAD" });
+  await copy.exec(["bun", "install", "--frozen-lockfile"]);
+
+  const session = await fixer.session({ cwd: copy.root });
+  await session.generate("Run `bun run test` and fix the first failure.");
+
+  await copy.exec(["bun", "run", "test"]);
+  const patch = await copy.exec(["git", "diff", "HEAD"]);
+  return patch.stdout;
+});
