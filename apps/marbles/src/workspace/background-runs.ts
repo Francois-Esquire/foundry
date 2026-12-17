@@ -225,9 +225,10 @@ export class BackgroundRuns {
   }
 
   async #inWorktree(path: string, workspaceTop: string): Promise<boolean> {
+    const { git } = this.#engine.workspaces.current;
     let listed: readonly { readonly root: string }[];
     try {
-      listed = await this.#engine.workspaces.current.git.worktrees();
+      listed = await git.worktrees();
     } catch {
       return false;
     }
@@ -239,7 +240,13 @@ export class BackgroundRuns {
       if (inside(top, workspaceTop) && top !== workspaceTop) {
         continue;
       }
-      if (inside(top, path)) {
+      if (!inside(top, path)) {
+        continue;
+      }
+      const opened = await git
+        .openWorktree(top, { sameRepository: true })
+        .catch(() => undefined);
+      if (opened !== undefined && opened.root === top) {
         return true;
       }
     }

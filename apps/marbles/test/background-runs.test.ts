@@ -160,7 +160,7 @@ it("refuses a dispatch cwd outside the workspace and its Marbles worktrees", asy
 });
 
 it("starts a dispatch in the workspace or one of its Git worktrees, and refuses enclosing ancestors of a subdir workspace", async () => {
-  const { base, engine, finish, root } = await contained();
+  const { base, engine, finish, jobs, root } = await contained();
   try {
     expect(await finish("inner")).toContain(`cwd=${join(root, "inner")}`);
     expect(await finish(root)).toContain(`cwd=${root}`);
@@ -203,6 +203,39 @@ it("starts a dispatch in the workspace or one of its Git worktrees, and refuses 
     await expect(
       subJobs.start({ cwd: siblingSecret, prompt: "Escape" }),
       "subdir workspace inside linked worktree refuses sibling outside workspace root"
+    ).rejects.toThrow("outside the workspace root");
+    const subLinked = await subJobs.start({
+      cwd: tree.root,
+      prompt: "Check linked worktree",
+    });
+    await vi.waitFor(async () =>
+      expect((await subJobs.get(subLinked.runId)).status).toBe("completed")
+    );
+    expect(
+      (await subJobs.get(subLinked.runId)).text,
+      "subdir workspace can dispatch to another registered linked checkout"
+    ).toContain(`cwd=${tree.root}`);
+
+    const stalePath = join(base, "stale-wt");
+    execFileSync(
+      "git",
+      [
+        "-C",
+        root,
+        "worktree",
+        "add",
+        "-b",
+        "feat/stale-dispatch",
+        "--",
+        stalePath,
+        "HEAD",
+      ],
+      { stdio: "pipe" }
+    );
+    await rm(join(stalePath, ".git"), { force: true, recursive: true });
+    await expect(
+      jobs.start({ cwd: stalePath, prompt: "Stale" }),
+      "stale git worktree registration that is now a plain directory is refused"
     ).rejects.toThrow("outside the workspace root");
   } finally {
     await rm(base, { force: true, recursive: true });

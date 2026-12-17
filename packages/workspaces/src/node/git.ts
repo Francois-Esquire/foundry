@@ -27,6 +27,11 @@ const WORKTREE_PREFIX = "worktree ";
 const BRANCH_REFS_HEADS_PREFIX = "branch refs/heads/";
 const BRANCH_HEAD_PREFIX = "# branch.head ";
 const LINE_BREAK = /\r?\n/;
+const TRAILING_LINE_BREAK = /\r?\n$/;
+
+function stripTrailingLineBreak(output: string): string {
+  return output.replace(TRAILING_LINE_BREAK, "");
+}
 const UNSUPPORTED_Z_SWITCH =
   /unknown switch [`'"]?z|usage:\s*git worktree list/i;
 const INVALID_BRANCH_CHARS = /[ ~^:?*[\\]/;
@@ -369,18 +374,21 @@ export class Git implements WorkspaceGit {
     let toplevel: string;
     let targetCommonDir: string;
     try {
-      const output = await this.run(canonicalTarget, [
-        "rev-parse",
-        "--is-inside-work-tree",
-        "--show-toplevel",
-        "--git-common-dir",
-      ]);
-      const [inside, topLine, commonLine] = output.trim().split(LINE_BREAK);
-      if (inside !== "true" || !topLine || !commonLine) {
+      const inside = stripTrailingLineBreak(
+        await this.run(canonicalTarget, ["rev-parse", "--is-inside-work-tree"])
+      );
+      if (inside !== "true") {
         throw new Error(`"${path}" is not inside a git worktree`);
       }
-      toplevel = topLine;
-      targetCommonDir = commonLine;
+      const [topOutput, commonOutput] = await Promise.all([
+        this.run(canonicalTarget, ["rev-parse", "--show-toplevel"]),
+        this.run(canonicalTarget, ["rev-parse", "--git-common-dir"]),
+      ]);
+      toplevel = stripTrailingLineBreak(topOutput);
+      targetCommonDir = stripTrailingLineBreak(commonOutput);
+      if (!(toplevel && targetCommonDir)) {
+        throw new Error(`"${path}" is not inside a git worktree`);
+      }
     } catch (error) {
       if (await isOutsideRepository(canonicalTarget, error)) {
         throw new Error(`"${path}" is not inside a git worktree`, {
@@ -401,7 +409,7 @@ export class Git implements WorkspaceGit {
         "--git-common-dir",
       ]);
       const canonicalOwnCommon = await realpath(
-        resolvePath(this.root, ownCommonOutput.trim())
+        resolvePath(this.root, stripTrailingLineBreak(ownCommonOutput))
       );
       if (canonicalOwnCommon !== canonicalTargetCommon) {
         throw new Error(

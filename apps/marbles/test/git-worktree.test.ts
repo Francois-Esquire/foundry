@@ -19,9 +19,9 @@ import {
   workspace,
   worktree,
 } from "@foundry.sh/marbles";
+import { Catalog } from "@foundry.sh/marbles/lib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { Catalog } from "~/authoring/catalog";
 import { configOf } from "~/authoring/config";
 import { createEngine } from "~/create";
 import { localWorkspaces } from "~/host/workspaces";
@@ -634,16 +634,20 @@ describe("top-level git and worktree resources", () => {
 
     expect(
       configOf("marbles.ts", {
-        worktree: { connect: ".worktrees/static-wt", sameRepository: true },
+        worktree: { connect: ".worktrees/static-wt", sameRepository: false },
       }),
-      "configOf accepts connected worktree policy"
-    ).toBeDefined();
+      "configOf preserves connected worktree path and sameRepository: false"
+    ).toEqual({
+      worktree: { connect: ".worktrees/static-wt", sameRepository: false },
+    });
     expect(
       configOf("marbles.ts", {
-        worktree: { connect: { root: staticWt } },
+        worktree: { connect: { root: `${staticWt} ` } },
       }),
-      "configOf accepts worktree handle object in connect"
-    ).toBeDefined();
+      "configOf preserves worktree handle root without trimming"
+    ).toEqual({
+      worktree: { connect: { root: `${staticWt} ` } },
+    });
     expect(
       () =>
         configOf("marbles.ts", {
@@ -935,6 +939,7 @@ describe("top-level git and worktree resources", () => {
       key: "explicit-mount-warm",
     });
     const filesBox = sandbox({ files: { "a.txt": "hi" } });
+    const noMountBox = sandbox({ image: "img:no-mount", mount: "none" });
 
     const mountTargetOf = (): string | undefined => {
       const mount = driver.handles.at(-1)?.spec.mounts[0];
@@ -971,7 +976,9 @@ describe("top-level git and worktree resources", () => {
       const inlineMount = mountTargetOf();
       await inlineBox.close();
 
-      const wsBox = await sandbox.start(devbox, { mount: workspace.current });
+      const wsBox = await sandbox.start(noMountBox, {
+        mount: workspace.current,
+      });
       const wsMount = mountTargetOf();
       await wsBox.close();
 
@@ -1087,9 +1094,7 @@ describe("top-level git and worktree resources", () => {
     );
 
     const allEvents: DomainEvent<WorktreeEvent>[] = [];
-    const connectedOnly: DomainEvent<
-      Extract<WorktreeEvent, { readonly type: "worktree.connected" }>
-    >[] = [];
+    const connectedOnly: DomainEvent<WorktreeEvent>[] = [];
 
     const allObserver = observe(
       worktree,
@@ -1101,9 +1106,7 @@ describe("top-level git and worktree resources", () => {
     const connectedObserver = observe(
       worktree,
       (event) => {
-        if (event.type === "worktree.connected") {
-          connectedOnly.push(event);
-        }
+        connectedOnly.push(event);
       },
       { name: "connected-worktree-events", types: ["worktree.connected"] }
     );
@@ -1179,9 +1182,15 @@ describe("top-level git and worktree resources", () => {
       "observed-imperative-step",
       {}
     )) as { readonly createdRoot: string; readonly withWtRoot: string };
-    await engine.run("observed-connect-step", {});
-    await engine.run("observed-scoped-connect-step", {});
-    await engine.run("observed-decl-connect-wf", {});
+    const imperativeLaunch = await engine.launch("observed-connect-step", {});
+    await imperativeLaunch.result;
+    const scopedLaunch = await engine.launch(
+      "observed-scoped-connect-step",
+      {}
+    );
+    await scopedLaunch.result;
+    const declLaunch = await engine.launch("observed-decl-connect-wf", {});
+    await declLaunch.result;
 
     // Expected 9 events total:
     // - declarative cut: created + removed (2)
@@ -1273,28 +1282,36 @@ describe("top-level git and worktree resources", () => {
     ]);
 
     expect(
-      byRoot(externalWt),
-      "connect emits connected once per distinct bind and never removed"
+      allEvents
+        .filter((event) => event.data.root === externalWt)
+        .map((event) => ({
+          branch: event.data.branch,
+          owned: event.data.owned,
+          repository: event.data.repository,
+          runId: event.data.runId,
+          type: event.type,
+        })),
+      "connect emits connected once per distinct run (imperative, scoped, declarative) and never removed"
     ).toEqual([
       {
         branch: "feat/observed",
-        hasRunId: true,
         owned: false,
         repository: root,
+        runId: imperativeLaunch.id,
         type: "worktree.connected",
       },
       {
         branch: "feat/observed",
-        hasRunId: true,
         owned: false,
         repository: root,
+        runId: scopedLaunch.id,
         type: "worktree.connected",
       },
       {
         branch: "feat/observed",
-        hasRunId: true,
         owned: false,
         repository: root,
+        runId: declLaunch.id,
         type: "worktree.connected",
       },
     ]);
@@ -1309,7 +1326,7 @@ describe("top-level git and worktree resources", () => {
       "types-filtered observer receives only worktree.connected"
     ).toBe(true);
 
-    // SQLite durability + ManagedWorkspaceRecords + recordedSources("worktrees") check via createEngine.
+    // SQLite-backed delivery within one engine lifetime + ManagedWorkspaceRecords + recordedSources("worktrees") check via createEngine.
     const stateDir = join(tmpdir(), `marbles-observe-sqlite-${Date.now()}`);
     dirs.push(stateDir);
     await mkdir(stateDir, { recursive: true });
@@ -1375,7 +1392,7 @@ describe("top-level git and worktree resources", () => {
   });
 
   it("enforces monorepo trust boundaries, sameRepository: false, scoped env isolation, and ledger cleanup on replay", async () => {
-    const root = await seedRepository();
+    const root = await realpath(await seedRepository());
     dirs.push(root);
     const foreignRepo = await seedRepository();
     dirs.push(foreignRepo);
@@ -1445,19 +1462,68 @@ describe("top-level git and worktree resources", () => {
 
     let scopedBeforeSuspendRuns = 0;
     const clearLedgerStep = step("clear-ledger-step").do(async () => {
-      if (scopedBeforeSuspendRuns === 0) {
-        await worktree.connect(wtB, (wt) => wt.root);
-      }
+      const target = scopedBeforeSuspendRuns === 0 ? wtB : wtA;
       scopedBeforeSuspendRuns += 1;
+      const connectedRoot = await worktree.connect(target, (wt) => wt.root);
       const approval = await run.ask.approval({
         key: "after-scoped-connect",
         title: "Continue after scoped connect?",
       });
       return {
         approved: approval.approved,
+        connectedRoot,
         cwd: run.cwd,
       };
     });
+
+    // Sibling sandbox active guard: connecting workflow checkout while a parallel sibling has an active sandbox fails.
+    let sandboxStarted!: () => void;
+    const sandboxReady = new Promise<void>((resolve) => {
+      sandboxStarted = resolve;
+    });
+    let releaseSibling!: () => void;
+    const siblingDone = new Promise<void>((resolve) => {
+      releaseSibling = resolve;
+    });
+    const siblingSandboxStep = step("sibling-sandbox-step")
+      .config({ sandbox: { image: "img:sibling" } })
+      .do(async () => {
+        await run.sandbox();
+        sandboxStarted();
+        await siblingDone;
+        return run.cwd;
+      });
+    const siblingConnectStep = step("sibling-connect-step").do(async () => {
+      await sandboxReady;
+      try {
+        await worktree.connect(wtA);
+        return "unexpected";
+      } finally {
+        releaseSibling();
+      }
+    });
+    const siblingJoinStep = step("sibling-guard-join").do(() => "joined");
+    const siblingGuardFlow = workflow("sibling-sandbox-guard-wf").build(() =>
+      siblingJoinStep.parallel({
+        a: siblingSandboxStep(),
+        b: siblingConnectStep(),
+      })
+    );
+
+    // Inherited connect after own sandbox started on matching cwd still binds worktree.current.
+    const sameCwdAfterSandboxStep = step("same-cwd-after-sandbox-step")
+      .config({ sandbox: { image: "img:same-cwd" } })
+      .do(async () => {
+        await run.sandbox();
+        const connected = await worktree.connect(".");
+        return {
+          connectedRoot: connected.root,
+          currentRoot: worktree.current?.root ?? null,
+        };
+      });
+    const sameCwdAfterSandboxFlow = workflow("same-cwd-after-sandbox-wf").build(
+      () => sameCwdAfterSandboxStep()
+    );
 
     const engine = await startEngine({
       askable: true,
@@ -1468,6 +1534,12 @@ describe("top-level git and worktree resources", () => {
         scopedIsolationFlow,
         noSandboxScopedStep,
         clearLedgerStep,
+        siblingSandboxStep,
+        siblingConnectStep,
+        siblingJoinStep,
+        siblingGuardFlow,
+        sameCwdAfterSandboxStep,
+        sameCwdAfterSandboxFlow,
       ],
       containers,
       defaults: { sandbox: true },
@@ -1535,13 +1607,28 @@ describe("top-level git and worktree resources", () => {
     await engine.answer(prompt.id, "approve");
     expect(
       await suspended.result,
-      "resuming after completed scoped connect succeeds even after that worktree was removed"
+      "resuming after completed scoped connect clears stale wtB record and opens wtA"
     ).toEqual({
       approved: true,
+      connectedRoot: wtA,
       cwd: root,
     });
 
-    // Monorepo subdirectory workspace: never trust enclosing repo root via connect or explicit mount.
+    await expect(
+      engine.run("sibling-sandbox-guard-wf", {}),
+      "workflow connect rejected while an inheriting sibling step has an active sandbox"
+    ).rejects.toThrow("after a sandbox has already started");
+
+    expect(
+      await engine.run("same-cwd-after-sandbox-wf", {}),
+      "inherited connect on current cwd after own sandbox start still binds worktree.current"
+    ).toEqual({
+      connectedRoot: root,
+      currentRoot: root,
+    });
+
+    // Monorepo subdirectory workspace: never trust enclosing repo root via connect or explicit mount,
+    // while still trusting a separate verified linked checkout.
     const appDir = join(root, "packages", "app");
     const secretDir = join(root, "packages", "secret");
     await mkdir(appDir, { recursive: true });
@@ -1562,8 +1649,12 @@ describe("top-level git and worktree resources", () => {
       await box.close();
       return worktree.current?.root;
     });
+    const subLinkedStep = step("monorepo-subdir-linked-step").do(async () => {
+      const linked = await worktree.connect(wtA);
+      return linked.root;
+    });
     const subEngine = await startEngine({
-      collect: [subStep],
+      collect: [subStep, subLinkedStep],
       containers: subContainers,
       git: {},
       onTrustWorktreeRoot: (dir) => {
@@ -1578,5 +1669,10 @@ describe("top-level git and worktree resources", () => {
       subTrusted,
       "enclosing monorepo root is never trusted for a subdirectory workspace"
     ).toEqual([]);
+    await subEngine.run("monorepo-subdir-linked-step", {});
+    expect(
+      subTrusted,
+      "separate verified linked checkout is still trusted for a subdirectory workspace"
+    ).toEqual([wtA]);
   });
 });

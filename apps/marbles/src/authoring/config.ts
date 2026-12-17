@@ -90,9 +90,12 @@ const cutWorktreePolicySchema = z.strictObject({
   cleanup: z.enum(["always", "on-success", "never"]).optional(),
   ifNotGit: z.enum(["skip", "error"]).optional(),
 });
+const nonBlankPathSchema = z
+  .string()
+  .refine((value) => value.trim().length > 0, "worktree path cannot be blank");
 const worktreeTargetSchema = z.union([
-  z.string().trim().min(1),
-  z.object({ root: z.string().trim().min(1) }),
+  nonBlankPathSchema,
+  z.object({ root: nonBlankPathSchema }),
 ]);
 const connectedWorktreePolicySchema = z.strictObject({
   connect: z.union([

@@ -125,7 +125,7 @@ export interface RunEnvironmentDeps {
   readonly config?: ExecutionConfig;
   readonly defaults?: ExecutionDefaults;
   readonly input?: Readonly<Record<string, unknown>>;
-  readonly kind?: "step" | "workflow";
+  readonly kind?: "step" | "workflow" | "connect";
   readonly ledger: Ledger;
   readonly legacyPath?: readonly string[];
   readonly name: string;
@@ -302,6 +302,11 @@ async function reopenRecordedWorktree(input: {
   let opened: WorkspaceWorktree;
   try {
     opened = await git.openWorktree(recorded.root, { sameRepository });
+    if (!sameRepository && opened.repository !== recorded.repository) {
+      throw new Error(
+        `repository at ${recorded.root} changed from ${recorded.repository}`
+      );
+    }
   } catch (error) {
     if (!owned) {
       throw new Error(
@@ -327,6 +332,8 @@ async function reopenRecordedWorktree(input: {
   };
 }
 
+const worktreeInheritors = new WeakMap<RunEnvironment, Set<() => boolean>>();
+
 export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
   const {
     input: stepInput = {},
@@ -345,11 +352,18 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
     workspaces,
   } = deps;
   const pathKey = `${kind}:${JSON.stringify(path)}`;
-  const legacyPathKey = (legacyPath ?? path).join(".");
+  const legacyPathKey =
+    kind === "connect" ? undefined : (legacyPath ?? path).join(".");
   const worktreeLedgerKey = `marbles:env-worktree:${pathKey}`;
-  const legacyWorktreeLedgerKey = `marbles:env-worktree:${legacyPathKey}`;
+  const legacyWorktreeLedgerKey =
+    legacyPathKey === undefined
+      ? undefined
+      : `marbles:env-worktree:${legacyPathKey}`;
   const sandboxLedgerKey = `marbles:env-sandbox:${pathKey}`;
-  const legacySandboxLedgerKey = `marbles:env-sandbox:${legacyPathKey}`;
+  const legacySandboxLedgerKey =
+    legacyPathKey === undefined
+      ? undefined
+      : `marbles:env-sandbox:${legacyPathKey}`;
 
   const {
     inheritsSandbox,
@@ -376,6 +390,33 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
   let disposed = false;
   const extraInstances = new Map<string, Promise<SandboxHandle>>();
   const extraHandles = new Set<SandboxHandle>();
+  const inheritors = new Set<() => boolean>();
+
+  const anyInheritorHasActiveSandbox = (): boolean => {
+    for (const check of inheritors) {
+      if (check()) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const hasInheritingSandboxActive = (): boolean => {
+    if (disposed || activeWorktree !== null) {
+      return false;
+    }
+    return (
+      ownSandboxPromise !== undefined ||
+      extraInstances.size > 0 ||
+      anyInheritorHasActiveSandbox()
+    );
+  };
+
+  const parentInheritors =
+    inheritsWorktree && parent !== undefined
+      ? worktreeInheritors.get(parent)
+      : undefined;
+  parentInheritors?.add(hasInheritingSandboxActive);
 
   const currentWorktree = (): WorkspaceWorktree | null =>
     activeWorktree ?? (inheritsWorktree ? (parent?.worktree ?? null) : null);
@@ -663,12 +704,44 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
     const sandboxActive =
       ownSandboxPromise !== undefined ||
       extraInstances.size > 0 ||
-      (inheritsSandbox && (parent?.sandboxActive ?? false));
+      (inheritsSandbox && (parent?.sandboxActive ?? false)) ||
+      anyInheritorHasActiveSandbox();
     if (sandboxActive && currentCwd() !== opened.root) {
       throw new Error(
         `cannot connect worktree "${opened.root}" after a sandbox has already started for "${currentCwd()}"; connect before starting the sandbox or use worktree.connect(path, fn)`
       );
     }
+  };
+
+  const bindConnectedCheckout = async (
+    opened: WorkspaceWorktree,
+    sameRepository: boolean,
+    existing: WorkspaceWorktree | null
+  ): Promise<WorkspaceWorktree> => {
+    const alreadyConnectedHere =
+      existing !== null && !isOwnedWorktree() && existing.root === opened.root;
+    if (alreadyConnectedHere) {
+      if (activeWorktree !== null) {
+        return await bindCheckout({
+          cleanup: "never",
+          owned: false,
+          sameRepository,
+          worktree: opened,
+        });
+      }
+      if (sameRepository) {
+        await trustMountRoot?.(opened.root);
+      }
+      return opened;
+    }
+    const bound = await bindCheckout({
+      cleanup: "never",
+      owned: false,
+      sameRepository,
+      worktree: opened,
+    });
+    await emitWorktree({ owned: false, type: "worktree.connected" }, bound);
+    return bound;
   };
 
   const connectInheritedWorktree = async (
@@ -682,18 +755,28 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
       return await parentEnv.connectWorktree(target, options);
     }
     const git = workspaces.gitAt(workspaceRoot);
+    const sameRepository = options?.sameRepository ?? true;
     const opened =
       git === undefined
         ? undefined
         : await git.openWorktree(targetPathOf(target), {
-            sameRepository: options?.sameRepository ?? true,
+            sameRepository,
           });
+    if (disposed) {
+      throw new Error(`environment "${name}" has been disposed`);
+    }
     if (opened === undefined || currentCwd() !== opened.root) {
       throw new Error(
         `cannot connect worktree "${opened?.root ?? targetPathOf(target)}" after a sandbox has already started for "${currentCwd()}"; connect before starting the sandbox or use worktree.connect(path, fn)`
       );
     }
-    return opened;
+    const existing = currentWorktree();
+    if (isOwnedWorktree()) {
+      throw new Error(
+        `cannot connect worktree "${opened.root}" because "${name}" already owns a workflow worktree at "${existing?.root ?? currentCwd()}"`
+      );
+    }
+    return await bindConnectedCheckout(opened, sameRepository, existing);
   };
 
   const connectWorktree = async (
@@ -723,29 +806,10 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
     const existing = currentWorktree();
     const alreadyConnectedHere =
       existing !== null && !isOwnedWorktree() && existing.root === opened.root;
-    if (alreadyConnectedHere) {
-      if (activeWorktree !== null) {
-        return await bindCheckout({
-          cleanup: "never",
-          owned: false,
-          sameRepository,
-          worktree: opened,
-        });
-      }
-      if (sameRepository) {
-        await trustMountRoot?.(opened.root);
-      }
-      return opened;
+    if (!alreadyConnectedHere) {
+      assertCanConnect(opened, existing);
     }
-    assertCanConnect(opened, existing);
-    const bound = await bindCheckout({
-      cleanup: "never",
-      owned: false,
-      sameRepository,
-      worktree: opened,
-    });
-    await emitWorktree({ owned: false, type: "worktree.connected" }, bound);
-    return bound;
+    return await bindConnectedCheckout(opened, sameRepository, existing);
   };
 
   const sandbox = (): Promise<SandboxHandle | null> => {
@@ -806,7 +870,10 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
       return existing;
     }
     const instanceLedgerKey = `marbles:env-sandbox-instance:${pathKey}:${cacheKey}`;
-    const legacyInstanceLedgerKey = `marbles:env-sandbox-instance:${legacyPathKey}:${cacheKey}`;
+    const legacyInstanceLedgerKey =
+      legacyPathKey === undefined
+        ? undefined
+        : `marbles:env-sandbox-instance:${legacyPathKey}:${cacheKey}`;
     const boot = bootSharedSandbox(
       definition,
       instanceLedgerKey,
@@ -837,6 +904,7 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
 
   const dispose = async (outcome: EnvironmentOutcome): Promise<void> => {
     disposed = true;
+    parentInheritors?.delete(hasInheritingSandboxActive);
     const handlesToClose: SandboxHandle[] = [];
     if (ownSandboxHandle !== undefined) {
       handlesToClose.push(ownSandboxHandle);
@@ -881,7 +949,7 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
     await removingWorktree;
   };
 
-  return {
+  const env: RunEnvironment = {
     connectWorktree,
     get cwd() {
       return currentCwd();
@@ -923,4 +991,6 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
       return isOwnedWorktree();
     },
   };
+  worktreeInheritors.set(env, inheritors);
+  return env;
 }

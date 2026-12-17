@@ -842,5 +842,28 @@ describe("Git worktrees", () => {
       repo.openWorktree(filePath),
       "file path rejected"
     ).rejects.toThrow("not a directory");
+
+    if (process.platform !== "win32") {
+      const newlineParent = await tempDirectory("open-wt-newline");
+      const newlinePath = join(newlineParent, "wt\nx");
+      await runGit(
+        canonicalRepo,
+        "worktree",
+        "add",
+        "-b",
+        "feat/newline-path",
+        "--",
+        newlinePath,
+        "HEAD"
+      );
+      const openedNewline = await repo.openWorktree(newlinePath);
+      expect(
+        openedNewline.root,
+        "worktree path containing a newline is preserved"
+      ).toBe(await realpath(newlinePath));
+      expect(openedNewline.branch, "newline worktree branch").toBe(
+        "feat/newline-path"
+      );
+    }
   });
 });

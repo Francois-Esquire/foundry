@@ -305,7 +305,7 @@ export async function withConnectedWorktree<T>(
           : { sameRepository: options.sameRepository }),
       },
     },
-    kind: "step",
+    kind: "connect",
     name: "worktree.connect",
     ...(parentEnv === undefined ? {} : { parent: parentEnv }),
     path: [...store.frame.path, `$connect-${occurrence}`],
@@ -329,7 +329,8 @@ export async function withConnectedWorktree<T>(
   const borrowed = borrowedWorktree(connected);
   let outcome: "complete" | "failed" | "suspended" = "complete";
   try {
-    return await ambient.currentRun.run(childStore, () =>
+    store.frame.signal.throwIfAborted();
+    const result = await ambient.currentRun.run(childStore, () =>
       withinDurableContext(
         [
           "worktree.connect",
@@ -339,8 +340,15 @@ export async function withConnectedWorktree<T>(
         () => Promise.resolve(body(borrowed))
       )
     );
+    if (store.frame.paused !== undefined) {
+      outcome = "suspended";
+    }
+    return result;
   } catch (error) {
-    outcome = isSuspendError(error) ? "suspended" : "failed";
+    outcome =
+      store.frame.paused !== undefined || isSuspendError(error)
+        ? "suspended"
+        : "failed";
     throw error;
   } finally {
     if (outcome === "complete") {

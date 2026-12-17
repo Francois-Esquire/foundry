@@ -19,7 +19,7 @@ import type { Log } from "~/lib/shared/log";
 interface EnvironmentRequest {
   readonly config?: ExecutionConfig;
   readonly input?: Readonly<Record<string, unknown>>;
-  readonly kind?: "step" | "workflow";
+  readonly kind?: "step" | "workflow" | "connect";
   readonly legacyPath?: readonly string[];
   readonly name: string;
   readonly parent?: RunEnvironment;
