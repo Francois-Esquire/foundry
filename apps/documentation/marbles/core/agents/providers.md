@@ -12,7 +12,6 @@ route model calls through Vercel AI Gateway or an OpenAI-compatible gateway.
 | --- | --- | --- | --- |
 | Claude Code (`claude-code`) | `@foundry.sh/marbles/providers/claude-code` | Yes | `claude` on `PATH`, `@anthropic-ai/claude-agent-sdk`, `@anthropic-ai/sdk` |
 | Codex (`codex`) | `@foundry.sh/marbles/providers/codex` | Yes | `codex` on `PATH` |
-| OpenCode (`opencode`) | `@foundry.sh/marbles/providers/opencode` | Yes | `opencode` on `PATH` |
 | Pi (`pi`) | `@foundry.sh/marbles/providers/pi` | Yes | `pi` on `PATH` |
 | OpenCode (`opencode`) | `@foundry.sh/marbles/providers/opencode` | Yes | `opencode` on `PATH` with a model configured |
 | Antigravity (`antigravity`) | `@foundry.sh/marbles/providers/antigravity` | Yes | `agy` on `PATH` |

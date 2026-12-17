@@ -6,6 +6,7 @@ import {
   resolveOpencodeUpstreamEnvKey,
   resolveOpencodeUpstreamProvider,
 } from "@foundry/models/providers/opencode";
+import { opencode as opencodeDialect } from "@foundry/prompts/providers/opencode";
 import { createOpencode as createOpencodeUsage } from "@foundry/usage/providers/opencode";
 import { z } from "zod";
 import {
@@ -176,6 +177,7 @@ export const opencode = configurableProvider<OpencodeSettings>(
         runtimeEnv,
       });
       return {
+        dialect: opencodeDialect,
         execution: buildOpencodeExecution({
           account,
           path,
