@@ -54,23 +54,38 @@ async function newerDatabase(state: string): Promise<void> {
   ).close();
 }
 
-async function holdWriteLock(home: TestHome): Promise<void> {
+async function holdWriteLock(home: TestHome): Promise<() => Promise<void>> {
   const { state } = home.layout;
   (await initializeDatabase(stateDatabase(state))).close();
-  const script = join(state, "..", "hold.ts");
-  writeFileSync(
-    script,
-    `import { openDatabase } from ${JSON.stringify(join(SRC, "database/open.ts"))};
+  const holder = spawn(
+    "bun",
+    [
+      "--no-env-file",
+      "-e",
+      `import { openDatabase } from ${JSON.stringify(join(SRC, "database/open.ts"))};
 const opened = await openDatabase(${JSON.stringify(stateDatabase(state))});
+if (opened === undefined) {
+  throw new Error("missing database");
+}
 const held = await opened.database.$client.transaction("write");
 await held.execute("INSERT INTO marbles_workspaces (first_seen, id, last_seen, root) VALUES ('t', 'holder', 't', '/')");
 process.stdout.write("held\\n");
-await new Promise((done) => setTimeout(done, 30_000));
+await new Promise<void>((done) => {
+  process.stdin.resume();
+  process.stdin.once("end", done);
+  process.stdin.once("close", done);
+});
 // Used after the wait, so the transaction is not collected, and rolled back, before.
 await held.rollback();
-`
+opened.close();
+`,
+    ],
+    {
+      cwd: resolve("."),
+      env: home.env,
+      stdio: ["pipe", "pipe", "pipe"],
+    }
   );
-  const holder = spawn("bun", [script], { cwd: resolve("."), env: home.env });
   home.track(holder.pid, false);
   await new Promise<void>((ready, failed) => {
     holder.stdout?.on("data", (chunk: Buffer) => {
@@ -80,6 +95,15 @@ await held.rollback();
     });
     holder.once("exit", (code) => failed(new Error(`holder exited ${code}`)));
   });
+  return () => {
+    if (holder.exitCode !== null || holder.signalCode !== null) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((done) => {
+      holder.once("exit", () => done());
+      holder.stdin?.end();
+    });
+  };
 }
 
 function toolError(value: unknown): string {
@@ -206,13 +230,20 @@ describe("a task command the database refuses", { timeout: 60_000 }, () => {
     writeFileSync(source, 'import "@foundry.sh/marbles";\n');
     const started = marbles(home, "start", "--source", source);
     expect(started.status, started.stderr).toBe(0);
-    await holdWriteLock(home);
-    const refused = marbles(home, "tasks", "create", "Waiting");
-    expect(refused.status).toBe(1);
-    expect(refused.stderr).toMatch(ONE_LINE);
-    expect(refused.stderr).toMatch(BUSY);
-    const client = await mcp(home);
-    expect(toolError(await change(client, "Waiting"))).toMatch(BUSY);
+    const release = await holdWriteLock(home);
+    try {
+      const refused = marbles(home, "tasks", "create", "Waiting");
+      expect(
+        refused.status,
+        `signal=${String(refused.signal)} error=${String(refused.error)} stderr=${refused.stderr}`
+      ).toBe(1);
+      expect(refused.stderr).toMatch(ONE_LINE);
+      expect(refused.stderr).toMatch(BUSY);
+      const client = await mcp(home);
+      expect(toolError(await change(client, "Waiting"))).toMatch(BUSY);
+    } finally {
+      await release();
+    }
   });
 });
 

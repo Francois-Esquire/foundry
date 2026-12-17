@@ -139,6 +139,34 @@ describe("a serial client", () => {
     ]);
     client.close();
   });
+
+  it("defers re-applying settings until the next operation after a busy failure", async () => {
+    const firstExecuted: string[] = [];
+    const secondExecuted: string[] = [];
+    const failing = fakeTransaction({ execute: () => Promise.reject(busy()) });
+    const client = serialClient(
+      fakeClient(firstExecuted, () => failing),
+      databaseFile(),
+      1000,
+      {
+        connect: () => fakeClient(secondExecuted),
+        settings: ["PRAGMA journal_mode = WAL", "PRAGMA foreign_keys = ON"],
+      }
+    );
+    const transaction = await client.transaction("write");
+    await expect(transaction.execute("INSERT 1")).rejects.toThrow(
+      "database is locked"
+    );
+    await transaction.rollback();
+    expect(secondExecuted).toEqual([]);
+    await client.execute("SELECT 1");
+    expect(secondExecuted).toEqual([
+      "PRAGMA journal_mode = WAL",
+      "PRAGMA foreign_keys = ON",
+      "SELECT 1",
+    ]);
+    client.close();
+  });
 });
 
 describe("a guarded client whose rollback fails", () => {

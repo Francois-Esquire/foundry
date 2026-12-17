@@ -86,25 +86,29 @@ const githubRequests = (requests: readonly string[]) =>
 
 describe("scan page (mocked GitHub, real Chromium, WASM Web Worker)", () => {
   it("serves noindex route without eager engine load, downloads, analyses in a Web Worker, and opens the viewer", async () => {
+    const homeContext = await browser.newContext();
+    try {
+      const homePage = await homeContext.newPage();
+      const homeRequests: string[] = [];
+      homePage.on("request", (request) => homeRequests.push(request.url()));
+      await homePage.goto(`${site.origin}/`);
+      expect(await homePage.locator(`a[href="${SCAN_PATH}"]`).count()).toBe(0);
+      const sitemap = await homePage.request.get(`${site.origin}/sitemap.xml`);
+      expect(await sitemap.text()).not.toContain(SCAN_PATH);
+      expect(homeRequests.some(isEngine)).toBe(false);
+      expect(githubRequests(homeRequests)).toEqual([]);
+    } finally {
+      await homeContext.close();
+    }
+
     const { errors, page, requests } = await open();
-
-    await page.goto(`${site.origin}/`);
-    expect(await page.locator(`a[href="${SCAN_PATH}"]`).count()).toBe(0);
-    const sitemap = await page.request.get(`${site.origin}/sitemap.xml`);
-    expect(await sitemap.text()).not.toContain(SCAN_PATH);
-    expect(requests.some(isEngine)).toBe(false);
-    expect(githubRequests(requests)).toEqual([]);
-
-    const loaded = requests.length;
-    await page.goto(`${site.origin}${SCAN_PATH}`);
     expect(
       await page.locator('meta[name="robots"]').getAttribute("content")
     ).toBe("noindex");
     await page.getByLabel("Public GitHub repository").waitFor();
 
-    const own = requests.slice(loaded);
-    expect(own.length).toBeGreaterThan(0);
-    expectOnlyOfficialOrigins(own, site.origin);
+    expect(requests.length).toBeGreaterThan(0);
+    expectOnlyOfficialOrigins(requests, site.origin);
     expect(requests.some(isEngine)).toBe(false);
     expect(githubRequests(requests)).toEqual([]);
 
@@ -140,10 +144,9 @@ describe("scan page (mocked GitHub, real Chromium, WASM Web Worker)", () => {
         "Preparing the TypeScript program and module graph…",
       ])
     );
-    const scanRequests = requests.slice(loaded);
-    expectOnlyOfficialOrigins(scanRequests, site.origin);
+    expectOnlyOfficialOrigins(requests, site.origin);
 
-    const [engine, ...again] = scanRequests.filter(isEngine);
+    const [engine, ...again] = requests.filter(isEngine);
     expect(engine).toBeDefined();
     expect(again).toEqual([]);
     expect(new URL(engine ?? "").origin).toBe(site.origin);
@@ -151,11 +154,11 @@ describe("scan page (mocked GitHub, real Chromium, WASM Web Worker)", () => {
     expect(served.status()).toBe(200);
     expect(served.headers()["content-type"]).toContain("wasm");
 
-    const api = scanRequests.filter((url) =>
+    const api = requests.filter((url) =>
       url.startsWith("https://api.github.com/")
     );
     expect(api).toHaveLength(3);
-    const raw = scanRequests.filter((url) =>
+    const raw = requests.filter((url) =>
       url.startsWith("https://raw.githubusercontent.com/")
     );
     expect(raw.length).toBeGreaterThan(0);
