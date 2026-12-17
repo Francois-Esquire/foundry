@@ -255,7 +255,7 @@ workflow.statusChanges: ReadableStream<RunStatus>;
 workflow.state: WorkflowState;
 workflow.stateChanges: ReadableStream<WorkflowState>;
 
-workflow.setAuditSink(sink) / setRunId(id);
+workflow.setRunId(id);
 ```
 
 ```typescript

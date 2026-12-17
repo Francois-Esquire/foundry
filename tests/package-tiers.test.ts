@@ -1,5 +1,6 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import {
   APPS_DIR,
@@ -8,6 +9,7 @@ import {
   type PackageManifest,
   packageDirs,
   parseModuleImports,
+  parseSourceFile,
   REPO_ROOT,
   readManifest,
   sourceFiles,
@@ -49,6 +51,19 @@ const LOOP_AGENT_CONSTRUCTOR = /new\s+(?:LoopAgent|ToolLoopAgent)\s*\(/;
 const WORKFLOWS_IMPORT = /^@foundry\/workflows(?:\/|$)/;
 const SANDBOX_IMPORT = /^@foundry\/sandbox(?:\/|$)/;
 const AGENTS_IMPORT = /^@foundry\/agents(?:\/|$)/;
+const FORBIDDEN_OBSERVABILITY_SDKS = [
+  /^evlog$/,
+  /^@opentelemetry\//,
+  /^posthog-(?:js|node)$/,
+  /^@sentry\//,
+  /^(?:pino|winston|bunyan|dd-trace)$/,
+  /^@axiomhq\//,
+] as const;
+const FORBIDDEN_AI_TELEMETRY_IMPORTS = new Set([
+  "Telemetry",
+  "TelemetryOptions",
+  "registerTelemetry",
+]);
 
 function allDependencyNames(manifest: PackageManifest): string[] {
   const names = new Set<string>();
@@ -110,6 +125,74 @@ function importsMatching(
       parseModuleImports(file).some(({ specifier }) => pattern.test(specifier))
     )
     .map((file) => relative(REPO_ROOT, file));
+}
+
+function isAiModuleSpecifier(node: ts.Node | undefined): boolean {
+  return (
+    node !== undefined && ts.isStringLiteralLike(node) && node.text === "ai"
+  );
+}
+
+function forbiddenAiTelemetrySpecifiers(node: ts.Node): readonly string[] {
+  if (
+    ts.isImportDeclaration(node) &&
+    isAiModuleSpecifier(node.moduleSpecifier)
+  ) {
+    const bindings = node.importClause?.namedBindings;
+    if (!(bindings && ts.isNamedImports(bindings))) {
+      return [];
+    }
+    return bindings.elements
+      .map((element) => (element.propertyName ?? element.name).text)
+      .filter((name) => FORBIDDEN_AI_TELEMETRY_IMPORTS.has(name));
+  }
+  if (
+    ts.isExportDeclaration(node) &&
+    isAiModuleSpecifier(node.moduleSpecifier) &&
+    node.exportClause &&
+    ts.isNamedExports(node.exportClause)
+  ) {
+    return node.exportClause.elements
+      .map((element) => (element.propertyName ?? element.name).text)
+      .filter((name) => FORBIDDEN_AI_TELEMETRY_IMPORTS.has(name));
+  }
+  if (
+    ts.isImportTypeNode(node) &&
+    ts.isLiteralTypeNode(node.argument) &&
+    isAiModuleSpecifier(node.argument.literal) &&
+    node.qualifier
+  ) {
+    let { qualifier } = node;
+    while (ts.isQualifiedName(qualifier)) {
+      qualifier = qualifier.left;
+    }
+    return FORBIDDEN_AI_TELEMETRY_IMPORTS.has(qualifier.text)
+      ? [qualifier.text]
+      : [];
+  }
+  return [];
+}
+
+function forbiddenAiTelemetryImports(file: string): string[] {
+  const sourceFile = parseSourceFile(file);
+  const rel = relative(REPO_ROOT, file);
+  const violations: string[] = [];
+
+  const visit = (node: ts.Node): void => {
+    const names = forbiddenAiTelemetrySpecifiers(node);
+    if (names.length > 0) {
+      const { line } = sourceFile.getLineAndCharacterOfPosition(
+        node.getStart(sourceFile)
+      );
+      for (const name of names) {
+        violations.push(`${rel}:${line + 1} imports "${name}" from "ai"`);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+
+  visit(sourceFile);
+  return violations;
 }
 
 describe("package tiers and dependency graph", () => {
@@ -354,5 +437,35 @@ describe("package tiers and dependency graph", () => {
       }
     }
     expect([...found].sort()).toEqual([...allowlist].sort());
+  });
+
+  it("forbids logging, telemetry, and product-analytics SDKs in packages/* manifests (ADR-0004)", () => {
+    const violations: string[] = [];
+    for (const dir of packageDirs()) {
+      const manifest = readManifest(dir);
+      for (const dep of allDependencyNames(manifest)) {
+        if (FORBIDDEN_OBSERVABILITY_SDKS.some((pattern) => pattern.test(dep))) {
+          violations.push(`${relative(REPO_ROOT, dir)} depends on "${dep}"`);
+        }
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it('forbids AI SDK telemetry imports from "ai" in packages/* production source (ADR-0004)', () => {
+    const violations: string[] = [];
+    for (const dir of packageDirs()) {
+      const srcDir = join(dir, "src");
+      if (!existsSync(srcDir)) {
+        continue;
+      }
+      for (const file of sourceFiles(srcDir, {
+        extensions: [".ts", ".tsx"],
+        skipDirs: [...SKIP_DIRS, "test"],
+      })) {
+        violations.push(...forbiddenAiTelemetryImports(file));
+      }
+    }
+    expect(violations).toEqual([]);
   });
 });

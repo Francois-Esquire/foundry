@@ -2,7 +2,6 @@ import type { Authorization } from "@foundry/authorization";
 import type {
   AgentModel,
   AgentSpec as CoreAgentSpec,
-  ObserveTurn,
 } from "@foundry/core/agents";
 import type { ToolSet } from "ai";
 import type { AgentHarnessSettings } from "../harness/agent-harness";
@@ -72,7 +71,6 @@ export interface AgentSurface {
     readonly model?: string;
     readonly provider?: string;
   }) => AgentModel;
-  observe?: ObserveTurn;
   skills?: (names: string[]) => Promise<Skill[]>;
   store?: SessionStore;
   tools?: (names: string[], context: AgentPresetContext) => Promise<ToolSet>;
@@ -167,7 +165,6 @@ async function provisionSpec(
       .filter(Boolean)
       .join("\n\n"),
     model,
-    observe: surface.observe,
     tools: composeTools(skills?.tools, mcpTools, domainTools),
     toolsContext: surface.toolsContext,
   };

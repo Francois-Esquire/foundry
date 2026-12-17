@@ -39,7 +39,7 @@ Three layers, each wrapping the one below. Import at the level you need — a CL
 probably wants `AgentHarness`, an app wants `SessionHarness`.
 
 ```
-LoopAgent          one turn: run the tool loop over one model, observe cost
+LoopAgent          one turn: run the tool loop over one model
   AgentHarness     + tools — whatever you compose (skills, MCP), behind the authorization gate
     SessionHarness + a conversation — identity, history, persistence, compaction
 ```
@@ -107,11 +107,23 @@ caller owns history, use `AgentHarness` directly.
 The returned `SessionStream` is async-iterable and carries its finals:
 
 ```typescript
+interface TurnCall {
+  readonly providerMetadata?: ProviderMetadata;
+  readonly usage: LanguageModelUsage;
+}
+
+interface TurnEnding {
+  readonly calls: readonly TurnCall[];
+  readonly error?: Error;
+  readonly status: "complete" | "failed" | "cancelled";
+}
+
 interface SessionStream extends AsyncIterable<SessionEvent> {
+  readonly ending: Promise<TurnEnding>;
   readonly text: Promise<string>;
   readonly usage: Promise<SessionUsage>;
   readonly message: Promise<SessionMessage>;
-  readonly outcome: Promise<"complete" | "awaiting-approval" | "failed">;
+  readonly outcome: Promise<SessionTurnOutcome>;
   readonly output: Promise<…>; // parsed by the turn's `output`, if any
   readonly partialOutputStream: AsyncIterable<…>;
   readonly result: Promise<StreamTextResult<…> | undefined>; // undefined for a CLI harness
@@ -150,7 +162,7 @@ type AgentHarnessSettings = Omit<LoopAgentSettings, "toolApproval" | "toolsConte
 ```
 
 `LoopAgentSettings` is the AI SDK's `ToolLoopAgent` settings (`instructions`,
-`tools`, `stopWhen`, …) with an `AgentModel` and an optional `observe`.
+`tools`, `stopWhen`, …) with an `AgentModel`.
 
 `toolsContext` is handed to every tool unchanged — the same object, not a copy,
 so a host may freeze or brand it. The harness writes nothing onto it, and
@@ -710,7 +722,6 @@ interface AgentModel extends LanguageModelV4 {
   route?: { id: string; provider?: string; harness?: string };
   limits?: { contextWindow?: number; maxOutputTokens?: number };
 }
-type ObserveTurn = (turn: { sessionId; model: ModelRoute }) => TurnObservation | null;
 ```
 
 ### The model
@@ -721,10 +732,10 @@ on every message, so a session resumes on the same one) and its `limits` (the
 window compaction sizes to). Nothing here resolves ids to models: the host does
 that once, and a per-turn change is a new harness with a different model.
 
-`observe` on the settings opens one observation per call; the agent wraps the
-model with it and settles it from the call's telemetry hooks (end, abort, or
-error), not on `onFinish`. `@foundry/models` ships `observeAgentTurn` in
-exactly this shape.
+Hosts observe turn execution through `SessionStream.ending` (`TurnEnding`),
+which never rejects and settles before `message` with each completed model
+call's usage and `providerMetadata` (`TurnCall`), the terminal status
+(`"complete" | "failed" | "cancelled"`), and any preserved `Error`.
 
 ### Presets
 

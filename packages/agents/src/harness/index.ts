@@ -26,12 +26,10 @@ export type {
   HarnessTurnDriver,
   ModelLimits,
   ModelRoute,
-  ObserveTurn,
   ResolveRuntimeModeOptions,
   RuntimeMode,
   ToolResultSessionPart,
   ToolResultStatus,
-  TurnObservation,
 } from "@foundry/core/agents";
 export {
   RUNTIME_MODES,

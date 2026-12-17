@@ -13,6 +13,7 @@ export function deferredStream<OUTPUT extends Output.Output>(
     async *[Symbol.asyncIterator]() {
       yield* await opening;
     },
+    ending: final((stream) => stream.ending),
     message: final((stream) => stream.message),
     outcome: final((stream) => stream.outcome),
     output: final((stream) => stream.output),

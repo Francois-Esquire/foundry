@@ -49,10 +49,6 @@ describe("settlement, scoped aborts, hooks, bail, and prototype safety", () => {
       reason: "user-stop",
       status: "cancelled",
     });
-    expect(
-      lateComplete.state.telemetry.metrics.values["workflow.completions"],
-      "completion metric not incremented"
-    ).toBeUndefined();
 
     const completed = Workflow.create<null, string>({
       execute: () => Promise.resolve("done"),
@@ -67,10 +63,6 @@ describe("settlement, scoped aborts, hooks, bail, and prototype safety", () => {
       status: "complete",
       value: "done",
     });
-    expect(
-      completed.state.telemetry.metrics.values["workflow.cancellations"],
-      "cancellation metric not incremented"
-    ).toBeUndefined();
 
     const racedResume = Workflow.create<null, boolean>({
       execute: (_input, ctx) =>

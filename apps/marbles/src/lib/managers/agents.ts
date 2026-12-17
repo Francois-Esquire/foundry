@@ -1,4 +1,3 @@
-import type { SharedV4ProviderMetadata } from "@ai-sdk/provider";
 import type { AgentSpec } from "@foundry/agents";
 import { composeTools, createAgentPreset } from "@foundry/agents";
 import type {
@@ -78,10 +77,6 @@ import { withinDurableContext } from "~/lib/durable";
 import { executionArgs } from "~/lib/durable/execution";
 import type { ExecutionObservation } from "~/lib/executions";
 import type { RecordObservation } from "~/lib/executions/observations";
-import {
-  composeObservers,
-  runTurnObserver,
-} from "~/lib/executions/observations";
 import type { TurnExecutorRef } from "~/lib/managers/cli-harnesses";
 import { harnessOf, isCliHarness } from "~/lib/managers/cli-harnesses";
 import {
@@ -112,13 +107,17 @@ import type { HarnessInteractions } from "~/lib/sandbox/interactions";
 import { wrapSession } from "~/lib/sandbox/wrapped-session";
 import { inputSnapshot } from "~/lib/shared/json-data";
 import type {
-  CostMeter,
   RecordedUsageFact,
   ReportedCost,
   TurnSource,
   UsageLedger,
 } from "~/lib/usage";
-import { catalogPrices, costMeter, lostFact, usageFact } from "~/lib/usage";
+import {
+  catalogPrices,
+  lostFact,
+  reportedCostOf,
+  usageFact,
+} from "~/lib/usage";
 import {
   type LiveSession,
   replayedStream,
@@ -1097,7 +1096,6 @@ async function openUnentered<OUTPUT extends Output.Output>(
 async function openSessionHarness(
   deps: AgentsDeps,
   opening: Opening,
-  meter: CostMeter | undefined,
   ensureSession: (() => Promise<void>) | undefined
 ): Promise<SessionHarness | HarnessSession> {
   const harness = opening.options.sandbox
@@ -1110,7 +1108,7 @@ async function openSessionHarness(
         },
         await startedSandbox(opening.options.sandbox)
       )
-    : await openLocalSession(deps, opening, meter);
+    : await openLocalSession(deps, opening);
   if (ensureSession !== undefined) {
     try {
       await ensureSession();
@@ -1190,18 +1188,11 @@ async function openBuilt<OUTPUT extends Output.Output>(
     site,
     skills: compiledSkills,
   };
-  const meter =
-    site.consume &&
-    !options.sandbox &&
-    !execution?.localDriver &&
-    resolution.reportedCallCost
-      ? costMeter(resolution.reportedCallCost)
-      : undefined;
   const ensureSession =
     pinned === undefined
       ? () => fileSession(deps.sessions, site.parent, id)
       : undefined;
-  const harness = await openSessionHarness(deps, opening, meter, ensureSession);
+  const harness = await openSessionHarness(deps, opening, ensureSession);
   if (options.allowHandoff === true && pinned !== undefined) {
     await NativeSessionBindings.quarantineUnscoped(deps.sessions, {
       harness: executor.harness,
@@ -1220,23 +1211,17 @@ async function openBuilt<OUTPUT extends Output.Output>(
     {
       ...stamp,
       input,
-      meter,
       reportedCallCost: resolution.reportedCallCost,
     }
   );
-}
-
-function turnObserver(models: Models, site: SessionSite) {
-  return site.observe
-    ? composeObservers(models.observeAgentTurn, runTurnObserver(site.observe))
-    : models.observeAgentTurn;
 }
 
 function trackDelegatedChild(
   site: SessionSite,
   sessionId: string,
   session: HarnessSession,
-  info: { readonly agentId: string; readonly parentSessionId: string }
+  info: { readonly agentId: string; readonly parentSessionId: string },
+  reportedCallCost: Provider["reportedCallCost"]
 ): HarnessSession {
   const tracker = site.sessions;
   const routeRef: SessionRef = {
@@ -1271,9 +1256,18 @@ function trackDelegatedChild(
     stream: (input, options) => {
       tracker?.setStatus(sessionId, "running");
       const turn = session.stream(input, options);
-      Promise.all([turn.message, turn.usage])
-        .then(async ([message, usage]) => {
-          const fact = await site.consume?.(message, usage, routeRef);
+      Promise.all([turn.message, turn.usage, turn.ending])
+        .then(async ([message, usage, ending]) => {
+          const fact = await site.consume?.(
+            message,
+            usage,
+            routeRef,
+            reportedCostOf(
+              reportedCallCost,
+              ending,
+              message.metadata?.providerOptions
+            )
+          );
           tracker?.recordTurn(sessionId, turnDeltaOf(message, usage, fact));
         })
         .catch(() => undefined)
@@ -1383,13 +1377,18 @@ async function openSandboxSession(
       ? {}
       : { interactiveApprovalHook }),
     modelId: executor.model,
-    observe: turnObserver(deps.models, site),
     ...(site.observe ? { record: site.observe } : {}),
     onActivity: (event) => deps.activities.record(event, source),
     onChildSession: (sessionId, session, info) =>
       deps.activities.attach(
         sessionId,
-        trackDelegatedChild(site, sessionId, session, info),
+        trackDelegatedChild(
+          site,
+          sessionId,
+          session,
+          info,
+          resolution.reportedCallCost
+        ),
         { delegated: true }
       ),
     ...(deps.sandboxGuest?.prepareGuest
@@ -1633,7 +1632,6 @@ async function openLocalDriverSession(
         ),
       ...(providerInstanceId === undefined ? {} : { providerInstanceId }),
       questionForProfile: local.questionForProfile,
-      ...(site.observe === undefined ? {} : { record: site.observe }),
       ...(requestedRuntimeMode === undefined ? {} : { requestedRuntimeMode }),
       ...(deps.runtimeModeCeiling === undefined
         ? {}
@@ -1655,8 +1653,7 @@ async function openLocalDriverSession(
 
 async function openLocalSession(
   deps: AgentsDeps,
-  opening: Opening,
-  meter: CostMeter | undefined
+  opening: Opening
 ): Promise<SessionHarness | HarnessSession> {
   const {
     definition,
@@ -1680,11 +1677,10 @@ async function openLocalSession(
     nativeAutoReview: false,
     supportedRuntimeModes: PLAIN_API_SUPPORTED_RUNTIME_MODES,
   });
-  const opened = heldText(resolution, site, {
+  const model = heldText(resolution, site, {
     ...(limit?.kind === "native" ? { nativeMaxTurns: limit.turns } : {}),
     workingDirectory: options.cwd ?? workingDirectory(site.cwd),
   });
-  const model = meter ? meter.wrap(opened) : opened;
   const spec: AgentSpec = {
     id: definition.id,
     ...(mcp.length === 0 ? {} : { mcp: mcp.map((client) => client.id) }),
@@ -1704,7 +1700,6 @@ async function openLocalSession(
         )
       ),
     model: () => model,
-    observe: turnObserver(deps.models, site),
     skills: () => Promise.resolve(skills),
     store: deps.sessions,
   }).createSession({
@@ -1735,26 +1730,6 @@ async function openLocalSession(
   });
 }
 
-function readReportedCost(
-  read: Provider["reportedCallCost"],
-  metadata: SessionMessage["metadata"]
-): ReportedCost | undefined {
-  if (!(read && metadata?.providerOptions)) {
-    return undefined;
-  }
-  try {
-    const cost = read(metadata.providerOptions as SharedV4ProviderMetadata);
-    return cost &&
-      Number.isFinite(cost.amount) &&
-      cost.amount >= 0 &&
-      cost.reference.trim()
-      ? cost
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 function retainSession<OUTPUT extends Output.Output>(
   harness: SessionHarness | HarnessSession,
   id: string,
@@ -1764,13 +1739,11 @@ function retainSession<OUTPUT extends Output.Output>(
     implementation,
     input,
     instance,
-    meter,
     reportedCallCost,
   }: {
     readonly implementation: string | undefined;
     readonly input: KeptInput;
     readonly instance: string | undefined;
-    readonly meter: CostMeter | undefined;
     readonly reportedCallCost: Provider["reportedCallCost"];
   }
 ): Session<OUTPUT> {
@@ -1821,14 +1794,16 @@ function retainSession<OUTPUT extends Output.Output>(
       ...site,
       ...(consume
         ? {
-            consumed: (message, usage) =>
+            consumed: (message, usage, ending) =>
               consume(
                 message,
                 usage,
                 ref,
-                meter === undefined
-                  ? readReportedCost(reportedCallCost, message.metadata)
-                  : meter.take()
+                reportedCostOf(
+                  reportedCallCost,
+                  ending,
+                  message.metadata?.providerOptions
+                )
               ),
           }
         : {}),

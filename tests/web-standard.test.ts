@@ -49,7 +49,6 @@ const ALLOWED_PORTABLE_EXTERNAL_PACKAGES = new Set([
   "croner",
   "drizzle-orm",
   "effect",
-  "evlog",
   "ignore",
   "just-bash",
   "zod",
@@ -59,7 +58,6 @@ const ALLOWED_PORTABLE_EXTERNAL_SUBPATHS = new Set([
   "@noble/hashes/sha2.js",
   "@noble/hashes/utils.js",
   "drizzle-orm/sqlite-core",
-  "evlog/ai",
 ]);
 
 const ALLOWED_STORE_CONTRACT_EXTERNAL_SPECIFIERS = new Set([
@@ -568,9 +566,7 @@ describe("Web-standard portable exports", () => {
           'import { sql } from "drizzle-orm";',
           'import { text } from "drizzle-orm/sqlite-core";',
           'import { Effect } from "effect";',
-          'import { createLogger } from "evlog";',
-          'import { createAILogger } from "evlog/ai";',
-          "export const used = [sha256, bytesToHex, sql, text, Effect, createLogger, createAILogger];",
+          "export const used = [sha256, bytesToHex, sql, text, Effect];",
         ].join("\n")
       );
       writeFileSync(
@@ -591,11 +587,10 @@ describe("Web-standard portable exports", () => {
           'import { sha256 } from "@noble/hashes/sha2.js";',
           'import { bytesToHex } from "@noble/hashes/utils.js";',
           'import { text } from "drizzle-orm/sqlite-core";',
-          'import { createAILogger } from "evlog/ai";',
           'import { TestClock } from "effect/testing";',
           'import { describe, expect, test } from "vitest";',
           'import * as coreTesting from "@foundry/core/testing";',
-          "export const ok = [sha256, bytesToHex, text, createAILogger, TestClock, describe, expect, test, coreTesting];",
+          "export const ok = [sha256, bytesToHex, text, TestClock, describe, expect, test, coreTesting];",
         ].join("\n")
       );
       const badStoreSuite = join(dir, "src/test/helpers/bad-store.ts");

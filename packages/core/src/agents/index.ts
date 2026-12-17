@@ -55,8 +55,6 @@ export type {
   ModelCostTier,
   ModelLimits,
   ModelRoute,
-  ObserveTurn,
-  TurnObservation,
 } from "./model";
 export { routeOf } from "./model";
 export type {

@@ -6,18 +6,20 @@ import {
   applyHarnessProfile,
   createHarnessActivityRecorder,
   type HarnessSession,
+  type TurnOptions,
 } from "@foundry/agents/harness";
-import { Sessions } from "@foundry/agents/session";
+import { type SessionInput, Sessions } from "@foundry/agents/session";
 import {
   AuthorizationDeniedError,
   AuthorizationStateError,
   type GrantId,
   matchesPrincipal,
 } from "@foundry/authorization";
-import { type Tool, tool } from "ai";
+import { type Output, type Tool, tool } from "ai";
 import { z } from "zod";
+import { observeTurn } from "~/lib/executions/observations";
 import type { SandboxSessionSettings } from "~/lib/sandbox";
-import { observedSession, wrapSession } from "./wrapped-session";
+import { wrapSession } from "./wrapped-session";
 
 export interface DelegationScope {
   budget: { started: number; active: number };
@@ -28,9 +30,43 @@ function observedChild(
   session: HarnessSession,
   record: SandboxSessionSettings["record"]
 ): HarnessSession {
-  return record
-    ? observedSession(session, record, { tools: true, turns: false })
-    : session;
+  if (!record) {
+    return session;
+  }
+  return wrapSession(session, {
+    stream: <OUTPUT extends Output.Output = never>(
+      input: SessionInput,
+      options: TurnOptions<OUTPUT> = {}
+    ) =>
+      observeTurn(
+        record,
+        {
+          model: session.route.id,
+          ...(session.route.provider === undefined
+            ? {}
+            : { provider: session.route.provider }),
+          sessionId: session.sessionId,
+          ...(options.signal ? { signal: options.signal } : {}),
+          tools: true,
+        },
+        (handlers) =>
+          session.stream<OUTPUT>(input, {
+            ...options,
+            onHarnessTool: (event) => {
+              handlers.onHarnessTool?.(event);
+              options.onHarnessTool?.(event);
+            },
+            onToolCall: (event) => {
+              handlers.onToolCall?.(event);
+              options.onToolCall?.(event);
+            },
+            onToolResult: (event) => {
+              handlers.onToolResult?.(event);
+              options.onToolResult?.(event);
+            },
+          })
+      ),
+  });
 }
 
 function isDelegableParentGrant(

@@ -78,11 +78,7 @@ import {
   spendCap,
   window as usageWindow,
 } from "@foundry/usage/provider";
-import {
-  configureModelObservability,
-  formatSelection,
-  Models,
-} from "@foundry/models";
+import { formatSelection, Models } from "@foundry/models";
 import { createCodexDriver } from "@foundry/models/drivers/codex";
 import { createPiDriver } from "@foundry/models/drivers/pi";
 import {
@@ -403,22 +399,7 @@ globalThis.__smokeResult = (async () => {
     },
     models: vcDiscovered,
   });
-  let observedEvents = 0;
-  configureModelObservability({
-    enabled: true,
-    logger: {
-      drain: () => {
-        observedEvents += 1;
-      },
-      silent: true,
-    },
-  });
   const models = new Models({ providers: [gwProvider, vcProvider] });
-  const modelObs = models.beginTurnObservation({
-    model: "openai/gpt-5-mini",
-    provider: "gateway",
-  });
-  modelObs?.emit();
   const codexDriver = createCodexDriver({
     agentId: "iso-agent",
     binPath: "/opt/codex",
@@ -443,7 +424,6 @@ globalThis.__smokeResult = (async () => {
     codexDriverId: codexDriver.id,
     gatewayAvailable: gwProvider.available,
     gatewayDiscovered: gwDiscovered.length,
-    observed: modelObs !== null && observedEvents === 1,
     piDriverId: piDriver.id,
     vercelAvailable: vcProvider.available,
     vercelDiscovered: vcDiscovered.length,
@@ -1549,7 +1529,6 @@ describe("Non-Node V8 isolate smoke test", () => {
         codexDriverId: "codex",
         gatewayAvailable: true,
         gatewayDiscovered: 1,
-        observed: true,
         piDriverId: "pi",
         vercelAvailable: true,
         vercelDiscovered: 1,

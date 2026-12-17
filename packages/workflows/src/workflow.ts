@@ -44,8 +44,8 @@ import type {
 import type { StepSpec } from "./step";
 import { isStepBailError, Step } from "./step";
 import type { SuspensionResolveOptions } from "./suspension-key";
-import type { LogSink, TelemetryLogEntry, TelemetryState } from "./telemetry";
-import { noopSink, Telemetry } from "./telemetry";
+import type { TelemetryLogEntry, TelemetryState } from "./telemetry";
+import { Telemetry } from "./telemetry";
 import type { Bail, RunStatus } from "./types";
 import { isBail } from "./types";
 import type { WorkflowEffectAccess } from "./workflow-effect-access";
@@ -214,9 +214,7 @@ export abstract class Workflow<
   readonly #runtime: WorkflowRuntime<I, O, X> | undefined;
   #definitionPlan: WorkflowDefinitionPlan<I, O, X> | undefined;
   #planningDefinition = false as boolean;
-  #auditSink: LogSink = noopSink;
   #observationCallbacks: WorkflowObservationCallbacks | undefined;
-  #runId: string | undefined;
 
   constructor(args?: WorkflowRuntime<I, O, X>) {
     if (args === undefined) {
@@ -227,7 +225,6 @@ export abstract class Workflow<
     this.persistence = args.persistence ?? { results: "retained" };
     args.root.channels.setLogCallback((entry) => {
       this.#appendLog(entry);
-      this.#auditSink.record(entry);
       this.#observationCallbacks?.onLog(entry);
     });
     args.root.channels.setProgressCallback((value, path) => {
@@ -359,17 +356,13 @@ export abstract class Workflow<
     );
   }
 
-  setAuditSink(sink: LogSink): void {
-    this.#auditSink = sink;
-  }
-
   /** @internal */
   setObservationCallbacks(callbacks: WorkflowObservationCallbacks): void {
     this.#observationCallbacks = callbacks;
   }
 
-  setRunId(runId: string): void {
-    this.#runId = runId;
+  setRunId(_runId: string): void {
+    // Retained for host compatibility; run identity is owned by the queue.
   }
 
   static create<Input, Output, Context extends BaseContext = BaseContext>(
@@ -563,7 +556,6 @@ export abstract class Workflow<
   /** @internal */
   #settle(opts: {
     status: RunStatus;
-    eventMetric: string;
     stateExtra?: Partial<WorkflowState>;
     result: WorkflowResult<O>;
   }): Effect.Effect<boolean> {
@@ -576,25 +568,14 @@ export abstract class Workflow<
       runtime.settledStatus = opts.status;
       runtime.pendingSuspensionKey = undefined;
       const at = isoTimestamp(runtime.clock.current);
-      self.#telemetry.incrementMetric(opts.eventMetric);
-      self.#telemetry.incrementMetric(`workflow.status.${opts.status}`);
-      const telemetrySnapshot = self.#telemetry.snapshot();
       yield* SubscriptionRef.update(self.#state, (row) => ({
         ...row,
         completedAt: row.completedAt ?? at,
         status: opts.status,
-        telemetry: telemetrySnapshot,
         ...opts.stateExtra,
       }));
       yield* SubscriptionRef.set(self.#status, opts.status);
       yield* Deferred.succeed(self.#result, opts.result);
-      yield* Effect.sync(() => {
-        self.#auditSink.settle({
-          at,
-          runId: self.#runId ?? self.root.id,
-          status: opts.status,
-        });
-      });
       return true;
     });
   }
@@ -607,7 +588,6 @@ export abstract class Workflow<
   #settleOrFail<T>(
     opts: {
       status: RunStatus;
-      eventMetric: string;
       stateExtra?: Partial<WorkflowState>;
       result: WorkflowResult<O>;
     },
@@ -641,9 +621,6 @@ export abstract class Workflow<
       if (isSuspendSignal(err)) {
         const at = isoTimestamp(runtime.clock.current);
         runtime.pendingSuspensionKey = err.key;
-        self.#telemetry.incrementMetric("workflow.suspensions");
-        self.#telemetry.incrementMetric("workflow.status.suspended");
-        const telemetrySnapshot = self.#telemetry.snapshot();
         yield* SubscriptionRef.update(self.#state, (row) =>
           runtime.settledStatus === undefined
             ? {
@@ -651,7 +628,6 @@ export abstract class Workflow<
                 status: "suspended" as const,
                 suspendedAt: at,
                 suspension: err.suspension,
-                telemetry: telemetrySnapshot,
               }
             : row
         );
@@ -670,7 +646,6 @@ export abstract class Workflow<
       }
 
       yield* self.#settle({
-        eventMetric: "workflow.failures",
         result: { error: err, status: "failed" },
         stateExtra: { error: errorToShape(err) },
         status: "failed",
@@ -692,15 +667,11 @@ export abstract class Workflow<
       }
       runtime.pendingSuspensionKey = undefined;
       const nextInput = resolveInput(input, self.root.input);
-      self.#telemetry.incrementMetric("workflow.runs");
-      self.#telemetry.incrementMetric("workflow.status.running");
-      const telemetrySnapshot = self.#telemetry.snapshot();
       yield* SubscriptionRef.update(self.#state, (row) =>
         runtime.settledStatus === undefined
           ? {
               ...row,
               input: nextInput,
-              telemetry: telemetrySnapshot,
             }
           : row
       );
@@ -722,7 +693,6 @@ export abstract class Workflow<
         );
         return yield* self.#settleOrFail(
           {
-            eventMetric: "workflow.bails",
             result: { error: bailError, status: "failed" },
             stateExtra: { error: errorToShape(bailError) },
             status: "failed",
@@ -733,7 +703,6 @@ export abstract class Workflow<
 
       return yield* self.#settleOrFail(
         {
-          eventMetric: "workflow.completions",
           result: { status: "complete", value: result },
           stateExtra: { output: result },
           status: "complete",
@@ -774,7 +743,6 @@ export abstract class Workflow<
       }
       self.root.abort(reason);
       yield* self.#settle({
-        eventMetric: "workflow.cancellations",
         result: {
           status: "cancelled",
           ...(reason === undefined ? {} : { reason }),

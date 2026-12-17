@@ -249,8 +249,4 @@ export const WorkflowTelemetrySchema = z.object({
       stepId: z.string().optional(),
     })
   ),
-  metrics: z.object({
-    updatedAt: z.string(),
-    values: recordOf(anyNumber),
-  }),
 });

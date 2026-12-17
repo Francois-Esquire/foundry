@@ -57,6 +57,8 @@ export type {
   StreamHandlers,
   ToolCallResult,
   ToolResultSessionEvent,
+  TurnCall,
+  TurnEnding,
 } from "./events";
 export type { RawMessageMetadata, RawUsage } from "./metadata";
 export { normalizeMessageMetadata } from "./metadata";

@@ -1,7 +1,6 @@
 import {
   AgentHarness,
   type AgentModel,
-  type ObserveTurn,
   SessionHarness,
   type SessionMessage,
   type SessionPart,
@@ -48,24 +47,6 @@ function scriptedModel(
       return Promise.resolve(next);
     },
   });
-}
-
-function recordingObserver() {
-  const settled: { error: unknown; outcome?: string }[][] = [];
-  const observe: ObserveTurn = () => {
-    const outcomes: { error: unknown; outcome?: string }[] = [];
-    settled.push(outcomes);
-    return {
-      emit: (error, outcome) => {
-        if (outcomes.length === 0) {
-          outcomes.push({ error, ...(outcome ? { outcome } : {}) });
-        }
-      },
-      telemetry: { isEnabled: true },
-      wrap: (model) => model,
-    };
-  };
-  return { observe, settled };
 }
 
 const text = (message: { parts: { type: string; text?: string }[] }) =>
@@ -507,9 +488,7 @@ describe("a session whose context fills up", () => {
 });
 
 describe("a turn cut short", () => {
-  it("settles every turn that is aborted, abandoned, disconnected, or fails, once", async () => {
-    const { observe, settled } = recordingObserver();
-    const cancelled = [{ error: undefined, outcome: "cancelled" }];
+  it("settles every turn that is aborted, abandoned, disconnected, or fails", async () => {
     const store = new MemorySessionStore();
     const aborting = new AbortController();
     const session = new SessionHarness({
@@ -517,7 +496,6 @@ describe("a turn cut short", () => {
       model: new MockLanguageModelV4({
         doStream: ({ abortSignal }) => Promise.resolve(unfinished(abortSignal)),
       }),
-      observe,
       sessionId: "cut",
       store,
     });
@@ -534,19 +512,27 @@ describe("a turn cut short", () => {
       expect(session.activity, "idle after aborted turn").toBe("idle")
     );
     expect(await aborted.outcome, "aborted outcome").toBe("complete");
-    expect(settled[0], "aborted turn settled").toEqual(cancelled);
+    expect(await aborted.ending, "aborted turn ending").toMatchObject({
+      calls: [],
+      status: "cancelled",
+    });
 
-    const throwing = await session.generate("again", {
+    const throwingStream = session.stream("again", {
       onText: () => {
         throw new Error("handler failed");
       },
     });
+    const throwing = await throwingStream.message;
     expect(throwing.status, "throwing handler fails the turn").toBe("error");
     expect(throwing.parts.at(-1), "handler error kept").toEqual({
       message: "handler failed",
       type: "error",
     });
-    expect(settled[1], "throwing handler settled").toEqual(cancelled);
+    expect(await throwingStream.ending, "throwing handler ending").toEqual({
+      calls: [],
+      error: expect.objectContaining({ message: "handler failed" }),
+      status: "failed",
+    });
     expect(
       (await store.listMessages("cut")).map((m) => [m.role, m.status]),
       "cut turns kept as errors"
@@ -557,10 +543,25 @@ describe("a turn cut short", () => {
       ["assistant", "error"],
     ]);
 
+    const abandoned = new SessionHarness({
+      instructions: "x",
+      model: scriptedModel([unfinished()], []),
+      sessionId: "abandoned",
+      store,
+    }).stream("go");
+    for await (const event of abandoned) {
+      if (event.type === "text-delta") {
+        break;
+      }
+    }
+    expect(await abandoned.ending, "abandoned stream ending").toMatchObject({
+      calls: [],
+      status: "cancelled",
+    });
+
     const direct = new AgentHarness({
       instructions: "x",
       model: scriptedModel([unfinished(), unfinished()], []),
-      observe,
     });
     const { parts } = await direct.stream({ prompt: "go" });
     for await (const part of parts) {
@@ -568,7 +569,6 @@ describe("a turn cut short", () => {
         break;
       }
     }
-    expect(settled[2], "abandoned stream settled").toEqual(cancelled);
 
     const ui = (await direct.agent.stream({ prompt: "go" }))
       .toUIMessageStream()
@@ -578,9 +578,6 @@ describe("a turn cut short", () => {
       chunk = await ui.read();
     }
     await ui.cancel();
-    await vi.waitFor(() =>
-      expect(settled[3], "disconnected client settled").toEqual(cancelled)
-    );
 
     const failure = new Error("model down");
     const down = new AgentHarness({
@@ -589,25 +586,29 @@ describe("a turn cut short", () => {
         doGenerate: () => Promise.reject(failure),
         doStream: () => Promise.reject(failure),
       }),
-      observe,
     });
     await expect(
       down.generate({ prompt: "go" }),
       "failed generate"
     ).rejects.toThrow("model down");
-    expect(settled[4], "failed generate settled").toEqual([{ error: failure }]);
-    const failedTurn = await new SessionHarness({
+    const failedStream = new SessionHarness({
       instructions: "x",
       model: new MockLanguageModelV4({
         doStream: () => Promise.reject(failure),
       }),
-      observe,
-    }).generate("go");
+    }).stream("go");
+    const failedTurn = await failedStream.message;
+    expect(failedTurn.status, "failed stream status").toBe("error");
     expect(failedTurn.parts.at(-1), "failed stream kept").toEqual({
       message: "model down",
       type: "error",
     });
-    expect(settled.length, "every turn observed").toBe(6);
+    const failedEnding = await failedStream.ending;
+    expect(failedEnding.status, "failed stream ending status").toBe("failed");
+    expect(failedEnding.error, "failed stream preserves error instance").toBe(
+      failure
+    );
+    expect(failedEnding.calls, "failed stream has no calls").toEqual([]);
   });
 });
 

@@ -1,13 +1,21 @@
+import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import type {
   Options,
   Query,
   SDKMessage,
 } from "@anthropic-ai/claude-agent-sdk";
-import type { SessionMessage } from "@foundry/agents/session";
+import {
+  createMemoryAuthorization,
+  HOST_APPROVER,
+} from "@foundry/agents/authorization";
+import { SessionHarness } from "@foundry/agents/harness";
+import type { SessionMessage, TurnCall } from "@foundry/agents/session";
 import type { Provider, ProviderModelDefinition } from "@foundry/models";
 import { Models } from "@foundry/models";
+import { simulateReadableStream, stepCountIs, tool } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { z } from "zod";
 
 const PAYLOAD = {
   models: { "openai/gpt-5-mini": { name: "GPT-5 mini" } },
@@ -54,7 +62,12 @@ const message: SessionMessage = {
 };
 
 import { createModelsDevFeed, modelsDevCatalog } from "@foundry/usage/pricing";
-import { catalogPrices, costMeter, usageFact } from "~/lib/usage";
+import {
+  catalogPrices,
+  readReportedCost,
+  reportedCostOf,
+  usageFact,
+} from "~/lib/usage";
 
 beforeEach(() => {
   vi.stubEnv("FOUNDRY_MODELS_DEV_URL", "http://models-dev.test/catalog.json");
@@ -359,39 +372,101 @@ it("records no Claude Code cost when the settings resume a session", async () =>
   ]);
 });
 
-it("a meter gives a turn the marked figure only when the turn made exactly one call", async () => {
+it("reads provider-reported cost from TurnEnding only for a single valid call", async () => {
   const report: NonNullable<Provider["reportedCallCost"]> = (metadata) => {
     if (!metadata) {
       throw new Error("The provider omitted its charge");
     }
     const amount = metadata.example?.charge;
-    return typeof amount === "number"
-      ? { amount, reference: "example charge" }
-      : undefined;
+    const reference =
+      typeof metadata.example?.reference === "string"
+        ? metadata.example.reference
+        : "example charge";
+    return typeof amount === "number" ? { amount, reference } : undefined;
   };
-  let call = 0;
-  const vendor = new MockLanguageModelV4({
-    doGenerate: () => {
-      call += 1;
+  const emptyUsage: TurnCall["usage"] = {
+    inputTokenDetails: {
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      noCacheTokens: 1,
+    },
+    inputTokens: 1,
+    outputTokenDetails: { reasoningTokens: 0, textTokens: 1 },
+    outputTokens: 1,
+    totalTokens: 2,
+  };
+  const v4Usage = {
+    inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 1, total: 1 },
+    outputTokens: { reasoning: 0, text: 1, total: 1 },
+  };
+  const ping = tool({
+    execute: () => "pong",
+    inputSchema: z.object({}),
+  });
+
+  // Multi-step turn (2 calls) -> rejected by single-call rule
+  let multiStep = 0;
+  const multiModel = new MockLanguageModelV4({
+    doStream: () => {
+      multiStep += 1;
       return Promise.resolve({
-        content: [],
-        finishReason: { raw: undefined, unified: "stop" },
-        providerMetadata:
-          call === 1 ? { example: { charge: 0.12 } } : undefined,
-        usage: {
-          inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 1, total: 1 },
-          outputTokens: { reasoning: 0, text: 1, total: 1 },
-        },
-        warnings: [],
+        stream: simulateReadableStream<LanguageModelV4StreamPart>({
+          chunks:
+            multiStep === 1
+              ? [
+                  {
+                    input: "{}",
+                    toolCallId: "c1",
+                    toolName: "ping",
+                    type: "tool-call",
+                  },
+                  {
+                    finishReason: { raw: undefined, unified: "tool-calls" },
+                    providerMetadata: { example: { charge: 0.12 } },
+                    type: "finish",
+                    usage: v4Usage,
+                  },
+                ]
+              : [
+                  { id: "t", type: "text-start" },
+                  { delta: "done", id: "t", type: "text-delta" },
+                  { id: "t", type: "text-end" },
+                  {
+                    finishReason: { raw: undefined, unified: "stop" },
+                    providerMetadata: { example: { charge: 0.08 } },
+                    type: "finish",
+                    usage: v4Usage,
+                  },
+                ],
+        }),
       });
     },
   });
-  const options = { prompt: [] };
+
+  // Single-step turn (1 call) -> returns reported cost
+  const singleModel = new MockLanguageModelV4({
+    doStream: () =>
+      Promise.resolve({
+        stream: simulateReadableStream<LanguageModelV4StreamPart>({
+          chunks: [
+            { id: "t", type: "text-start" },
+            { delta: "ok", id: "t", type: "text-delta" },
+            { id: "t", type: "text-end" },
+            {
+              finishReason: { raw: undefined, unified: "stop" },
+              providerMetadata: { example: { charge: 0.12 } },
+              type: "finish",
+              usage: v4Usage,
+            },
+          ],
+        }),
+      }),
+  });
 
   const provider: Provider = {
     available: true,
     id: "example",
-    languageModel: () => vendor,
+    languageModel: () => singleModel,
     models: [ROW],
     reportedCallCost: report,
   };
@@ -401,20 +476,52 @@ it("a meter gives a turn the marked figure only when the turn made exactly one c
   if (!reader) {
     throw new Error("Expected the selected provider's cost reader");
   }
-  const meter = costMeter(reader);
-  const model = meter.wrap(route.open());
-  await model.doGenerate(options);
-  await model.doGenerate(options);
-  expect(meter.take()).toBeUndefined();
 
-  call = 0;
-  const single = costMeter(reader);
-  const alone = single.wrap(route.open());
-  await alone.doGenerate(options);
-  expect(single.take()).toEqual({
+  const authorization = createMemoryAuthorization();
+  await authorization.grant({
+    holder: { kind: "any" },
+    issuer: HOST_APPROVER,
+    requestedBy: HOST_APPROVER,
+    scope: { action: "tool.call", target: { kind: "any" } },
+  });
+
+  const multiEnding = await new SessionHarness({
+    authorization,
+    instructions: "x",
+    model: multiModel,
+    stopWhen: stepCountIs(4),
+    tools: { ping },
+  }).stream("run").ending;
+  expect(multiEnding.calls).toHaveLength(2);
+  expect(reportedCostOf(reader, multiEnding)).toBeUndefined();
+
+  const singleEnding = await new SessionHarness({
+    instructions: "x",
+    model: route.open(),
+  }).stream("run").ending;
+  expect(singleEnding.calls).toHaveLength(1);
+  expect(reportedCostOf(reader, singleEnding)).toEqual({
     amount: 0.12,
     reference: "example charge",
   });
-  await alone.doGenerate(options);
-  expect(single.take()).toBeUndefined();
+
+  // Zero calls, missing/throwing metadata, and invalid figures are ignored
+  expect(reportedCostOf(reader, { calls: [] })).toBeUndefined();
+  expect(
+    reportedCostOf(reader, { calls: [{ usage: emptyUsage }] })
+  ).toBeUndefined();
+  expect(
+    readReportedCost(reader, { example: { charge: Number.NaN } })
+  ).toBeUndefined();
+  expect(
+    readReportedCost(reader, { example: { charge: -0.5 } })
+  ).toBeUndefined();
+  expect(
+    readReportedCost(reader, { example: { charge: Number.POSITIVE_INFINITY } })
+  ).toBeUndefined();
+  expect(
+    readReportedCost(reader, {
+      example: { charge: 0.12, reference: "   " },
+    })
+  ).toBeUndefined();
 });

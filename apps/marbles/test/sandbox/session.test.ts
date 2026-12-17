@@ -26,7 +26,6 @@ import { z } from "zod";
 import { GUEST_HARNESSES } from "~/host/guest/credentials";
 import type { AgentDefinition, SandboxHandle } from "~/lib/definitions/types";
 import type { ExecutionObservation } from "~/lib/executions";
-import { runTurnObserver } from "~/lib/executions/observations";
 import { AgentsManager } from "~/lib/managers/agents";
 import {
   type GuestDescriptor,
@@ -153,7 +152,6 @@ async function session(
   network: MockLanguageModelV4,
   overrides: Partial<SandboxSessionOptions> = {},
   context: {
-    observe?: Parameters<typeof createSandboxSession>[0]["observe"];
     store?: MemorySessionStore;
     signal?: AbortSignal;
     write?: (value: unknown) => void;
@@ -170,7 +168,6 @@ async function session(
     instructions: "Make one change and run tests.",
     model: network,
     modelId: "gateway-model",
-    ...(context.observe ? { observe: context.observe } : {}),
     options: {
       authority: { authorization: createMemoryAuthorization() },
       sandbox,
@@ -583,8 +580,7 @@ describe("built-in sandbox session factory", () => {
           mode: "scheduled",
           unresolved: "deny",
         },
-      },
-      { observe: runTurnObserver(record) }
+      }
     );
     const observed = wrapAgentSession(
       harness,

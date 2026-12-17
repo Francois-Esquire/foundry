@@ -140,6 +140,158 @@ function collectStringLiterals(node: ts.Node): string[] {
   return values;
 }
 
+function unwrapExpression(node: ts.Expression): ts.Expression {
+  let current = node;
+  for (;;) {
+    if (
+      ts.isAsExpression(current) ||
+      ts.isSatisfiesExpression(current) ||
+      ts.isParenthesizedExpression(current) ||
+      ts.isNonNullExpression(current)
+    ) {
+      current = current.expression;
+    } else {
+      return current;
+    }
+  }
+}
+
+function stringLiteralText(node: ts.Expression): string | null {
+  const unwrapped = unwrapExpression(node);
+  return ts.isStringLiteral(unwrapped) ||
+    ts.isNoSubstitutionTemplateLiteral(unwrapped)
+    ? unwrapped.text
+    : null;
+}
+
+function moduleVariableInitializers(
+  sourceFile: ts.SourceFile
+): Map<string, ts.Expression> {
+  const vars = new Map<string, ts.Expression>();
+  for (const statement of sourceFile.statements) {
+    if (!ts.isVariableStatement(statement)) {
+      continue;
+    }
+    for (const decl of statement.declarationList.declarations) {
+      if (ts.isIdentifier(decl.name) && decl.initializer !== undefined) {
+        vars.set(decl.name.text, decl.initializer);
+      }
+    }
+  }
+  return vars;
+}
+
+function collectErrorCodes(
+  node: ts.Expression,
+  vars: ReadonlyMap<string, ts.Expression>,
+  seen = new Set<string>()
+): string[] {
+  const expr = unwrapExpression(node);
+  if (ts.isIdentifier(expr)) {
+    if (seen.has(expr.text)) {
+      return [];
+    }
+    const target = vars.get(expr.text);
+    if (target === undefined) {
+      return [];
+    }
+    seen.add(expr.text);
+    return collectErrorCodes(target, vars, seen);
+  }
+  if (ts.isArrayLiteralExpression(expr)) {
+    return collectStringLiterals(expr);
+  }
+  if (ts.isObjectLiteralExpression(expr)) {
+    const codes: string[] = [];
+    for (const prop of expr.properties) {
+      if (!ts.isPropertyAssignment(prop)) {
+        continue;
+      }
+      const value = unwrapExpression(prop.initializer);
+      const direct = stringLiteralText(value);
+      if (direct !== null) {
+        codes.push(direct);
+      } else if (ts.isCallExpression(value) && value.arguments.length > 0) {
+        const [firstArg] = value.arguments;
+        const argCode = firstArg ? stringLiteralText(firstArg) : null;
+        if (argCode !== null) {
+          codes.push(argCode);
+        }
+      }
+    }
+    return codes;
+  }
+  if (ts.isCallExpression(expr)) {
+    if (
+      ts.isPropertyAccessExpression(expr.expression) &&
+      ts.isIdentifier(expr.expression.expression) &&
+      expr.expression.expression.text === "Object" &&
+      expr.expression.name.text === "values" &&
+      expr.arguments[0] !== undefined
+    ) {
+      return collectErrorCodes(expr.arguments[0], vars, seen);
+    }
+    if (
+      ts.isPropertyAccessExpression(expr.expression) &&
+      expr.expression.name.text === "map"
+    ) {
+      return collectErrorCodes(expr.expression.expression, vars, seen);
+    }
+  }
+  return collectStringLiterals(expr);
+}
+
+interface ErrorModuleTarget {
+  readonly dir: string;
+  readonly isBaseDefinition: boolean;
+  readonly name: string;
+  readonly targetPath: string;
+}
+
+function errorModuleTargets(domains: readonly DomainPackage[]): {
+  readonly missing: string[];
+  readonly targets: ErrorModuleTarget[];
+} {
+  const missing: string[] = [];
+  const targets: ErrorModuleTarget[] = [];
+  const seen = new Set<string>();
+
+  for (const { dir, name } of domains) {
+    const errorsPath = join(dir, "src/errors.ts");
+    const domainPath = join(dir, "src/domain.ts");
+    let targetPath: string | null = null;
+    if (existsSync(errorsPath)) {
+      targetPath = errorsPath;
+    } else if (existsSync(domainPath)) {
+      targetPath = domainPath;
+    }
+    if (targetPath === null) {
+      missing.push(`${name}: missing src/errors.ts or src/domain.ts`);
+      continue;
+    }
+    seen.add(targetPath);
+    targets.push({ dir, isBaseDefinition: false, name, targetPath });
+  }
+
+  for (const dir of packageDirs()) {
+    const errorsPath = join(dir, "src/errors.ts");
+    if (!existsSync(errorsPath) || seen.has(errorsPath)) {
+      continue;
+    }
+    const manifest = readManifest(dir);
+    const name = manifest.name ?? basename(dir);
+    seen.add(errorsPath);
+    targets.push({
+      dir,
+      isBaseDefinition: name === "@foundry/core",
+      name,
+      targetPath: errorsPath,
+    });
+  }
+
+  return { missing, targets };
+}
+
 describe("ADR-0003 domain CRUD, store port, and error conventions", () => {
   const domains = domainPackages();
 
@@ -255,46 +407,61 @@ describe("ADR-0003 domain CRUD, store port, and error conventions", () => {
     expect(violations).toEqual([]);
   });
 
-  it("enforces DomainError or Effect Data.TaggedError with snake_case codes in domain error modules", () => {
-    const violations: string[] = [];
+  it("enforces DomainError or Effect Data.TaggedError with snake_case codes in package error modules", () => {
+    const { missing, targets } = errorModuleTargets(domains);
+    const violations: string[] = [...missing];
 
-    for (const { dir, name } of domains) {
-      const errorsPath = join(dir, "src/errors.ts");
-      const domainPath = join(dir, "src/domain.ts");
-      let targetPath: string | null = null;
-      if (existsSync(errorsPath)) {
-        targetPath = errorsPath;
-      } else if (existsSync(domainPath)) {
-        targetPath = domainPath;
-      }
-      if (targetPath === null) {
-        violations.push(`${name}: missing src/errors.ts or src/domain.ts`);
-        continue;
-      }
-
+    for (const { isBaseDefinition, targetPath } of targets) {
       const rel = relative(PACKAGES_DIR, targetPath).replaceAll("\\", "/");
-      const imports = parseModuleImports(targetPath);
-      const usesDomainError = imports.some(
-        ({ specifier }) =>
-          specifier === "@foundry/core/errors" ||
-          specifier === "@foundry/lib/errors"
-      );
-      const usesEffect = imports.some(
-        ({ specifier }) => specifier === "effect"
-      );
-      if (!(usesDomainError || usesEffect)) {
-        violations.push(
-          `${rel}: must base domain errors on @foundry/core/errors, @foundry/lib/errors, or Effect Data.TaggedError`
+      if (!isBaseDefinition) {
+        const imports = parseModuleImports(targetPath);
+        const usesDomainError = imports.some(
+          ({ specifier }) =>
+            specifier === "@foundry/core/errors" ||
+            specifier === "@foundry/lib/errors"
         );
-        continue;
+        const usesEffect = imports.some(
+          ({ specifier }) => specifier === "effect"
+        );
+        if (!(usesDomainError || usesEffect)) {
+          violations.push(
+            `${rel}: must base domain errors on @foundry/core/errors, @foundry/lib/errors, or Effect Data.TaggedError`
+          );
+          continue;
+        }
       }
 
       const sourceFile = parseSourceFile(targetPath);
+      const moduleVars = moduleVariableInitializers(sourceFile);
       for (const statement of sourceFile.statements) {
+        if (ts.isVariableStatement(statement)) {
+          for (const decl of statement.declarationList.declarations) {
+            if (
+              ts.isIdentifier(decl.name) &&
+              decl.name.text.endsWith("_ERROR_CODES") &&
+              decl.initializer !== undefined
+            ) {
+              const codes = collectErrorCodes(decl.initializer, moduleVars);
+              if (codes.length === 0) {
+                violations.push(
+                  `${rel}: ${decl.name.text} yielded no statically verifiable error codes`
+                );
+              }
+              for (const literal of codes) {
+                if (!SNAKE_CASE_CODE.test(literal)) {
+                  violations.push(
+                    `${rel}: ${decl.name.text} contains non-snake_case code "${literal}"`
+                  );
+                }
+              }
+            }
+          }
+        }
         if (!isExported(statement)) {
           continue;
         }
         if (
+          !isBaseDefinition &&
           ts.isClassDeclaration(statement) &&
           statement.name?.text.endsWith("Error")
         ) {
@@ -313,30 +480,14 @@ describe("ADR-0003 domain CRUD, store port, and error conventions", () => {
         if (
           ts.isTypeAliasDeclaration(statement) &&
           statement.name.text.endsWith("ErrorCode") &&
-          ts.isUnionTypeNode(statement.type)
+          (ts.isUnionTypeNode(statement.type) ||
+            ts.isLiteralTypeNode(statement.type))
         ) {
           for (const literal of collectStringLiterals(statement.type)) {
             if (!SNAKE_CASE_CODE.test(literal)) {
               violations.push(
                 `${rel}: ${statement.name.text} contains non-snake_case code "${literal}"`
               );
-            }
-          }
-        }
-        if (ts.isVariableStatement(statement)) {
-          for (const decl of statement.declarationList.declarations) {
-            if (
-              ts.isIdentifier(decl.name) &&
-              decl.name.text.endsWith("_ERROR_CODES") &&
-              decl.initializer !== undefined
-            ) {
-              for (const literal of collectStringLiterals(decl.initializer)) {
-                if (!SNAKE_CASE_CODE.test(literal)) {
-                  violations.push(
-                    `${rel}: ${decl.name.text} contains non-snake_case code "${literal}"`
-                  );
-                }
-              }
             }
           }
         }

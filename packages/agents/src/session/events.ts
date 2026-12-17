@@ -8,7 +8,9 @@ import type {
 import type {
   InferGenerateOutput,
   InferStreamOutput,
+  LanguageModelUsage,
   Output,
+  ProviderMetadata,
   StreamTextResult,
   ToolSet,
 } from "ai";
@@ -76,8 +78,20 @@ export interface StreamHandlers {
   onToolResult?: (event: Omit<ToolResultSessionEvent, "type">) => void;
 }
 
+export interface TurnCall {
+  readonly providerMetadata?: ProviderMetadata;
+  readonly usage: LanguageModelUsage;
+}
+
+export interface TurnEnding {
+  readonly calls: readonly TurnCall[];
+  readonly error?: Error;
+  readonly status: "complete" | "failed" | "cancelled";
+}
+
 export interface SessionStream<OUTPUT extends Output.Output = never>
   extends AsyncIterable<SessionEvent> {
+  readonly ending: Promise<TurnEnding>;
   readonly message: Promise<SessionMessage>;
   readonly outcome: Promise<SessionTurnOutcome>;
   readonly output: Promise<InferGenerateOutput<OUTPUT>>;

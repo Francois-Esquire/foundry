@@ -1,6 +1,6 @@
 # Context Map
 
-See [ADR-0001](./adr/0001-package-architecture-and-runtime-boundaries.md) for package tiers and runtime boundaries, [ADR-0002](./adr/0002-unified-authorization-control-plane.md) for the unified authorization control plane, and [ADR-0003](./adr/0003-domain-crud-and-store-conventions.md) for domain CRUD, store port, error, timestamp, and concurrency conventions.
+See [ADR-0001](./adr/0001-package-architecture-and-runtime-boundaries.md) for package tiers and runtime boundaries, [ADR-0002](./adr/0002-unified-authorization-control-plane.md) for the unified authorization control plane, [ADR-0003](./adr/0003-domain-crud-and-store-conventions.md) for domain CRUD, store port, error, timestamp, and concurrency conventions, and [ADR-0004](./adr/0004-host-owned-telemetry-and-execution-evidence.md) for host-owned telemetry, analytics, and execution evidence.
 
 ## Contexts
 
