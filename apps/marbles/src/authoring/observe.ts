@@ -3,6 +3,7 @@ import type { ArtifactEvent } from "@foundry/artifacts";
 import type { SandboxEvent } from "@foundry/sandbox/store";
 import type { WorkspaceEvent } from "@foundry/workspaces/schema";
 import type { workflow } from "~/authoring/builder";
+import type { worktree } from "~/authoring/git";
 import type {
   agent,
   artifact,
@@ -18,6 +19,7 @@ import type {
   MarblesEvent,
   Observable,
   Source,
+  WorktreeEvent,
 } from "~/lib/events/source";
 import { SOURCE, sourceKey } from "~/lib/events/source";
 import type { RunEvent } from "~/lib/runs/records";
@@ -61,6 +63,11 @@ export function observe(
   source: typeof agent,
   handler: Handler<DomainEvent<SessionChangeEvent>>,
   options?: ObserveOptions<DomainEvent<SessionChangeEvent>>
+): Observer;
+export function observe(
+  source: typeof worktree,
+  handler: Handler<DomainEvent<WorktreeEvent>>,
+  options?: ObserveOptions<DomainEvent<WorktreeEvent>>
 ): Observer;
 export function observe(
   source: unknown,

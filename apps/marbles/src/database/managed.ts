@@ -39,6 +39,7 @@ import { storedAutomation } from "~/lib/automation/store";
 import type { EngineOptions } from "~/lib/engine";
 import type { WorkspaceRecords } from "~/lib/events/records";
 import { RecordsGate } from "~/lib/events/records-gate";
+import type { RawEvent } from "~/lib/events/source";
 import type { DeliveryStore } from "~/lib/events/store";
 import type {
   ExecutionObservation,
@@ -531,6 +532,15 @@ class ManagedWorkspaceRecords implements WorkspaceRecords {
     return this.#gate.run(async () =>
       (await this.#records.get()).releaseDelivery()
     );
+  }
+
+  record(source: string, events: readonly RawEvent[]): Promise<void> {
+    if (events.length === 0) {
+      return Promise.resolve();
+    }
+    return this.#gate.run(async () => {
+      await (await this.#records.get()).record(source, events);
+    });
   }
 
   watch(listener: () => void): () => void {

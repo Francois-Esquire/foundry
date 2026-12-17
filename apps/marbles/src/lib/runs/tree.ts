@@ -115,6 +115,7 @@ async function driveParallel(
 async function resolveStepEnvironment(
   step: StepRecord<Input, unknown>,
   key: string,
+  input: Input,
   frame: Frame,
   scope: RunScope,
   bindings: Bindings,
@@ -137,6 +138,7 @@ async function resolveStepEnvironment(
   }
   const env = bindings.environment({
     config,
+    input,
     kind: "step",
     name: step.name ?? key,
     ...(baseEnv === undefined ? {} : { parent: baseEnv }),
@@ -227,18 +229,23 @@ async function runBody(
   const activeEnv = await resolveStepEnvironment(
     step,
     key,
+    input,
     frame,
     scope,
     bindings,
     workflowScope,
     inheritedEnv
   );
+  const fallbackCwd = workingDirectory(scope.cwd);
   const store = {
     bindings,
-    cwd: activeEnv?.cwd ?? workingDirectory(scope.cwd),
+    get cwd() {
+      return activeEnv?.cwd ?? fallbackCwd;
+    },
     ...(activeEnv === undefined ? {} : { environment: activeEnv }),
     frame,
     run: (called: AnyDefinition, raw: unknown) => {
+      const childEnv = current.getStore()?.environment ?? activeEnv;
       const pending = runChild(
         called,
         raw,
@@ -247,7 +254,7 @@ async function runBody(
         frame,
         bindings,
         workflowScope,
-        activeEnv
+        childEnv
       );
       frame.detached = [...frame.detached, pending];
       pending.catch(() => undefined);
@@ -637,6 +644,7 @@ async function openRun(
           ...(definition.config === undefined
             ? {}
             : { config: definition.config }),
+          input,
           kind: "step",
           name: definition.name ?? name,
           path: [name],
@@ -718,6 +726,7 @@ async function setupTree(
     inheritedEnv ?? parentWorkflow?.environment ?? scope.environment;
   const environment = bindings.environment?.({
     ...(definition.config === undefined ? {} : { config: definition.config }),
+    input,
     kind: "workflow",
     ...(legacyEnvPath === undefined ? {} : { legacyPath: legacyEnvPath }),
     name: definition.name ?? name,

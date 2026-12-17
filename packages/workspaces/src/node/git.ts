@@ -1,11 +1,12 @@
 import { execFile } from "node:child_process";
 import { mkdtemp, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, relative, sep } from "node:path";
+import { join, relative, resolve as resolvePath, sep } from "node:path";
 import { byCodeUnit } from "@foundry/lib/ordering";
 import { errorCode } from "../errors";
 import type { WorkspaceExtension } from "../extension";
 import type {
+  OpenWorktreeOptions,
   WorkspaceGit,
   WorkspaceWorktree,
   WorktreeOptions,
@@ -14,6 +15,7 @@ import type {
 import type { GitPathStatus, GitSnapshot } from "../source-adapter";
 
 export type {
+  OpenWorktreeOptions,
   WorkspaceGit,
   WorkspaceWorktree,
   WorktreeOptions,
@@ -25,6 +27,11 @@ const WORKTREE_PREFIX = "worktree ";
 const BRANCH_REFS_HEADS_PREFIX = "branch refs/heads/";
 const BRANCH_HEAD_PREFIX = "# branch.head ";
 const LINE_BREAK = /\r?\n/;
+const TRAILING_LINE_BREAK = /\r?\n$/;
+
+function stripTrailingLineBreak(output: string): string {
+  return output.replace(TRAILING_LINE_BREAK, "");
+}
 const UNSUPPORTED_Z_SWITCH =
   /unknown switch [`'"]?z|usage:\s*git worktree list/i;
 const INVALID_BRANCH_CHARS = /[ ~^:?*[\\]/;
@@ -276,29 +283,161 @@ export class Git implements WorkspaceGit {
     }
   }
 
-  async worktrees(): Promise<readonly Worktree[]> {
+  async #listWorktreeEntries(
+    cwd: string
+  ): Promise<
+    readonly { readonly branch: string | null; readonly root: string }[]
+  > {
     let listing: string;
     let delimiter: string | RegExp = "\0";
     try {
-      listing = await this.run(this.root, [
-        "worktree",
-        "list",
-        "--porcelain",
-        "-z",
-      ]);
+      listing = await this.run(cwd, ["worktree", "list", "--porcelain", "-z"]);
     } catch (error) {
       if (!isUnsupportedZFlagError(error)) {
         throw error;
       }
       delimiter = LINE_BREAK;
-      listing = await this.run(this.root, ["worktree", "list", "--porcelain"]);
+      listing = await this.run(cwd, ["worktree", "list", "--porcelain"]);
     }
-    return parseWorktreeList(listing, delimiter)
+    return parseWorktreeList(listing, delimiter);
+  }
+
+  async #resolveBranch(
+    root: string,
+    listedBranch: string | null
+  ): Promise<string | null> {
+    if (listedBranch !== null) {
+      return listedBranch;
+    }
+    try {
+      const output = await this.run(root, [
+        "symbolic-ref",
+        "--quiet",
+        "--short",
+        "HEAD",
+      ]);
+      const branch = output.trim();
+      return branch === "" ? null : branch;
+    } catch (error) {
+      if (isExitCodeOne(error)) {
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  async #primaryRepositoryRoot(
+    entries: readonly { readonly root: string }[]
+  ): Promise<string> {
+    const primaryRoot = entries[0]?.root;
+    if (primaryRoot === undefined) {
+      return this.root;
+    }
+    const [canonicalSelf, canonicalPrimary] = await Promise.all([
+      realpath(this.root).catch(() => this.root),
+      realpath(primaryRoot).catch(() => primaryRoot),
+    ]);
+    return canonicalSelf === canonicalPrimary ? this.root : canonicalPrimary;
+  }
+
+  async worktrees(): Promise<readonly Worktree[]> {
+    const entries = await this.#listWorktreeEntries(this.root);
+    const repository = await this.#primaryRepositoryRoot(entries);
+    return entries
       .slice(1)
       .map(
         (entry) =>
-          new Worktree(entry.root, this.root, entry.branch, { run: this.run })
+          new Worktree(entry.root, repository, entry.branch, { run: this.run })
       );
+  }
+
+  async openWorktree(
+    path: string,
+    options: OpenWorktreeOptions = {}
+  ): Promise<Worktree> {
+    if (path.trim() === "") {
+      throw new Error("Worktree path cannot be blank");
+    }
+    const resolved = resolvePath(this.root, path);
+    let canonicalTarget: string;
+    try {
+      canonicalTarget = await realpath(resolved);
+    } catch (error) {
+      throw new Error(`Worktree path "${path}" does not exist`, {
+        cause: error,
+      });
+    }
+    if (!(await directoryExists(canonicalTarget))) {
+      throw new Error(`Worktree path "${path}" is not a directory`);
+    }
+
+    let toplevel: string;
+    let targetCommonDir: string;
+    try {
+      const inside = stripTrailingLineBreak(
+        await this.run(canonicalTarget, ["rev-parse", "--is-inside-work-tree"])
+      );
+      if (inside !== "true") {
+        throw new Error(`"${path}" is not inside a git worktree`);
+      }
+      const [topOutput, commonOutput] = await Promise.all([
+        this.run(canonicalTarget, ["rev-parse", "--show-toplevel"]),
+        this.run(canonicalTarget, ["rev-parse", "--git-common-dir"]),
+      ]);
+      toplevel = stripTrailingLineBreak(topOutput);
+      targetCommonDir = stripTrailingLineBreak(commonOutput);
+      if (!(toplevel && targetCommonDir)) {
+        throw new Error(`"${path}" is not inside a git worktree`);
+      }
+    } catch (error) {
+      if (await isOutsideRepository(canonicalTarget, error)) {
+        throw new Error(`"${path}" is not inside a git worktree`, {
+          cause: error,
+        });
+      }
+      throw error;
+    }
+
+    const [canonicalToplevel, canonicalTargetCommon] = await Promise.all([
+      realpath(toplevel),
+      realpath(resolvePath(canonicalTarget, targetCommonDir)),
+    ]);
+
+    if (options.sameRepository !== false) {
+      const ownCommonOutput = await this.run(this.root, [
+        "rev-parse",
+        "--git-common-dir",
+      ]);
+      const canonicalOwnCommon = await realpath(
+        resolvePath(this.root, stripTrailingLineBreak(ownCommonOutput))
+      );
+      if (canonicalOwnCommon !== canonicalTargetCommon) {
+        throw new Error(
+          `Worktree at "${canonicalToplevel}" belongs to a different git repository than "${this.root}"`
+        );
+      }
+    }
+
+    const entries = await this.#listWorktreeEntries(canonicalToplevel);
+    const canonicalEntries = await Promise.all(
+      entries.map(async (entry) => ({
+        branch: entry.branch,
+        root: await realpath(entry.root).catch(() => entry.root),
+      }))
+    );
+    const matched = canonicalEntries.find(
+      (entry) => entry.root === canonicalToplevel
+    );
+    if (matched === undefined) {
+      throw new Error(
+        `Directory "${canonicalToplevel}" is not a registered git worktree`
+      );
+    }
+    const repository = await this.#primaryRepositoryRoot(canonicalEntries);
+    const branch = await this.#resolveBranch(canonicalToplevel, matched.branch);
+    return new Worktree(canonicalToplevel, repository, branch, {
+      run: this.run,
+    });
   }
 
   async worktree(options: WorktreeOptions = {}): Promise<Worktree> {

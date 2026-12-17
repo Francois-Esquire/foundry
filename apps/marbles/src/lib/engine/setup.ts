@@ -13,6 +13,7 @@ import type { Exec } from "~/lib/commands";
 import type { Bindings, HostBindings } from "~/lib/definitions/bindings";
 import type { AgentLike } from "~/lib/definitions/types";
 import type { EngineOptions } from "~/lib/engine";
+import type { WorktreeEvent } from "~/lib/events/source";
 import type { Executions } from "~/lib/executions";
 import type { ExecutionStore } from "~/lib/executions/store";
 import { MemoryExecutionStore } from "~/lib/executions/store";
@@ -230,10 +231,12 @@ export function bindingsOf(
     readonly artifacts: ArtifactsManager;
     readonly catalogue?: HostBindings["catalogue"];
     readonly context: ExecutionContext;
+    readonly emitWorktreeEvent?: (event: WorktreeEvent) => Promise<void>;
     readonly print: (line: string) => void;
     readonly runs: RunsSource;
     readonly sandboxes: SandboxesManager;
     readonly triggers: TriggerStore;
+    readonly trustWorktreeRoot?: (canonicalRoot: string) => Promise<void>;
     readonly workspaces: WorkspacesManager;
   }
 ): Bindings {
@@ -242,24 +245,34 @@ export function bindingsOf(
     agents: (args) => parts.agents.scoped(args),
     artifacts: (args) => parts.artifacts.scoped(args),
     context,
+    ...(parts.emitWorktreeEvent === undefined
+      ? {}
+      : { emitWorktreeEvent: parts.emitWorktreeEvent }),
     environment: (request) =>
       createRunEnvironment({
         ...(request.config === undefined ? {} : { config: request.config }),
         ...(options.defaults === undefined
           ? {}
           : { defaults: options.defaults }),
+        ...(request.input === undefined ? {} : { input: request.input }),
         ...(request.kind === undefined ? {} : { kind: request.kind }),
         ...(request.legacyPath === undefined
           ? {}
           : { legacyPath: request.legacyPath }),
         ledger: request.scope.ledger,
         name: request.name,
+        ...(parts.emitWorktreeEvent === undefined
+          ? {}
+          : { onWorktreeEvent: parts.emitWorktreeEvent }),
         ...(request.parent === undefined ? {} : { parent: request.parent }),
         path: request.path,
         root: options.cwd ?? options.root,
         runId: request.scope.id,
         sandboxes: parts.sandboxes,
         signal: () => request.scope.signal,
+        ...(parts.trustWorktreeRoot === undefined
+          ? {}
+          : { trustMountRoot: parts.trustWorktreeRoot }),
         workspaces: parts.workspaces,
       }),
     exec: ({ frame, scope, write }) => {

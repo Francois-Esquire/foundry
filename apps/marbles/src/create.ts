@@ -55,7 +55,7 @@ import { GUEST_HARNESSES } from "~/host/guest/credentials";
 import { FIRST_PARTY_DRIVERS } from "~/host/guest/drivers";
 import { prepareGuest } from "~/host/guest/prepare";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
-import { allowedMountRoots } from "~/host/mounts";
+import { allowedMountRoots, isTrustedWorktreeMount } from "~/host/mounts";
 import { workspacePromptSources } from "~/host/prompt-sources";
 import { skillResolver } from "~/host/skills";
 import { createGatedUsage } from "~/host/usage-access";
@@ -473,6 +473,7 @@ function containersFor(
   }: CreateEngineOptions,
   worktreeHome: string,
   provisionCowMountHome: () => string | undefined,
+  trustedWorktreeRoots: () => readonly string[],
   store: ContainerStore | undefined
 ): () => Promise<Containers> {
   const resolveDriver = async (): Promise<Driver> => {
@@ -488,12 +489,14 @@ function containersFor(
       "@foundry/sandbox/providers/microsandbox"
     );
     return createMicrosandboxDriver({
-      allowedMountRoots: allowedMountRoots([
-        root,
-        worktreeHome,
-        ...(cowMountHome === undefined ? [] : [cowMountHome]),
-        ...declared,
-      ]),
+      allowedMountRoots: () =>
+        allowedMountRoots([
+          root,
+          worktreeHome,
+          ...(cowMountHome === undefined ? [] : [cowMountHome]),
+          ...declared,
+          ...trustedWorktreeRoots(),
+        ]),
     });
   };
   return async () =>
@@ -554,6 +557,7 @@ export function createEngine(options: CreateEngineOptions): Engine {
     ...(options.stateDir === undefined ? {} : { state: options.stateDir }),
   });
   const worktrees = PublishedEngine.worktreesFor(state);
+  const extraWorktreeRoots = new Set<string>();
   const declaredWorkspaces = [...catalog.workspaces].map((path) =>
     resolve(root, path)
   );
@@ -607,6 +611,7 @@ export function createEngine(options: CreateEngineOptions): Engine {
       options,
       worktrees,
       provisionCowMountHome,
+      () => [...extraWorktreeRoots],
       containerStore
     ),
     createMcpClient: createNodeMcpClient,
@@ -614,6 +619,11 @@ export function createEngine(options: CreateEngineOptions): Engine {
     gitAt: nodeGitAt(),
     home,
     ...hostRuntimeOptions(options),
+    onTrustWorktreeRoot: (dir) => {
+      if (isTrustedWorktreeMount(dir, root)) {
+        extraWorktreeRoots.add(dir);
+      }
+    },
     ...(outputSink === undefined ? {} : { outputSink }),
     ...(parentScope === undefined ? {} : { parentScope }),
     ...(options.log ? { log: options.log } : {}),
@@ -642,6 +652,7 @@ export function createEngine(options: CreateEngineOptions): Engine {
         root,
         worktrees,
         ...declaredWorkspaces,
+        ...extraWorktreeRoots,
       ]);
       await resolveHostMountSpecs(
         [
@@ -703,7 +714,9 @@ function recordedSources(
     return "all";
   }
   return new Set(
-    state === undefined ? ["tasks"] : ["runs", "sessions", "tasks"]
+    state === undefined
+      ? ["tasks", "worktrees"]
+      : ["runs", "sessions", "tasks", "worktrees"]
   );
 }
 

@@ -48,6 +48,7 @@ export type {
   WorkspaceFileSystemCapabilities,
 } from "./file-system";
 export type {
+  OpenWorktreeOptions,
   WorkspaceGit,
   WorkspaceWorktree,
   WorktreeOptions,

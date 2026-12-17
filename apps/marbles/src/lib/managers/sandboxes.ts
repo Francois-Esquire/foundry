@@ -9,11 +9,15 @@ import type {
 } from "@foundry/sandbox";
 import { SandboxError } from "@foundry/sandbox";
 import type { ManagerArgs } from "~/lib/definitions/bindings";
+import { SANDBOX_PERSISTENT } from "~/lib/definitions/handles";
+import { normalizeSandboxMount } from "~/lib/definitions/sandbox-mount";
 import type {
   SandboxDefinition,
   Sandboxes,
   SandboxHandle,
+  SandboxMount,
   SandboxSpec,
+  SandboxStartOptions,
 } from "~/lib/definitions/types";
 import { executionArgs } from "~/lib/durable/execution";
 import {
@@ -57,7 +61,63 @@ export interface SandboxesDeps {
   readonly containers: () => Promise<Containers>;
   readonly root: string;
   readonly stageCopyOnWrite?: CopyOnWriteStager;
+  readonly trustMount?: (sourcePath: string) => Promise<void>;
   readonly workspaceMaterialization?: WorkspaceMaterialization;
+}
+
+function withPersistentMeta<T extends SandboxDefinition | SandboxSpec>(
+  target: T,
+  source: SandboxDefinition | SandboxSpec
+): T {
+  const persistent = persistentMetaOf(source);
+  return persistent === undefined
+    ? target
+    : Object.defineProperty(target, SANDBOX_PERSISTENT, {
+        enumerable: false,
+        value: persistent,
+      });
+}
+
+function hasExplicitRootMount(
+  sandbox: SandboxDefinition | SandboxSpec
+): boolean {
+  return (
+    !("files" in sandbox) &&
+    typeof sandbox.mount === "object" &&
+    sandbox.mount !== null &&
+    "root" in sandbox.mount
+  );
+}
+
+function applyStartOptions(
+  sandbox: SandboxDefinition | SandboxSpec,
+  options?: SandboxStartOptions
+): SandboxDefinition | SandboxSpec {
+  const overrideMount = options?.mount;
+  if (overrideMount === undefined) {
+    if (hasExplicitRootMount(sandbox) && !("files" in sandbox)) {
+      return withPersistentMeta(
+        {
+          ...sandbox,
+          mount: normalizeSandboxMount(sandbox.mount as SandboxMount),
+        },
+        sandbox
+      );
+    }
+    return sandbox;
+  }
+  if ("files" in sandbox) {
+    throw new Error(
+      "sandbox.start(): cannot pass mount override with a files sandbox"
+    );
+  }
+  return withPersistentMeta(
+    {
+      ...sandbox,
+      mount: normalizeSandboxMount(overrideMount),
+    },
+    sandbox
+  );
 }
 
 const KIND = "sandboxes.start";
@@ -510,9 +570,16 @@ export class SandboxesManager implements Sandboxes {
     signal?: AbortSignal,
     overrideMountSource?: string
   ): Promise<Container> {
-    const { workspaceMaterialization } = this.#deps;
+    const { trustMount, workspaceMaterialization } = this.#deps;
     const { dirs, persistent, resolvedAccess, resolvedMount } =
       this.#validateStart(sandbox, overrideMountSource);
+    if (
+      trustMount !== undefined &&
+      hasExplicitRootMount(sandbox) &&
+      resolvedMount !== "none"
+    ) {
+      await trustMount(resolvedMount);
+    }
     const containers = await this.containers();
 
     if (persistent !== undefined) {
@@ -834,9 +901,11 @@ export class SandboxesManager implements Sandboxes {
   }
 
   async start(
-    sandbox: SandboxDefinition | SandboxSpec
+    sandbox: SandboxDefinition | SandboxSpec,
+    options?: SandboxStartOptions
   ): Promise<SandboxHandle> {
-    return this.#handle(await this.#start(sandbox), {
+    const resolved = applyStartOptions(sandbox, options);
+    return this.#handle(await this.#start(resolved), {
       signal: () => undefined,
     });
   }
@@ -859,11 +928,12 @@ export class SandboxesManager implements Sandboxes {
         const { signal } = args.frame;
         return attach(await this.#open(id, signal), args, signal);
       },
-      start: async (sandbox) => {
+      start: async (sandbox, options) => {
+        const resolved = applyStartOptions(sandbox, options);
         const args = executionArgs(fallback);
         const { frame, scope } = args;
         const { signal } = frame;
-        this.#validateStart(sandbox);
+        this.#validateStart(resolved);
         const { key } = scope.claim(frame, KIND);
         const containers = await this.containers();
         const recorded = scope.ledger.get<string>(key);
@@ -871,7 +941,7 @@ export class SandboxesManager implements Sandboxes {
           const reopened = await this.#tryReopenRecorded(
             containers,
             recorded,
-            sandbox,
+            resolved,
             signal
           );
           if (reopened !== undefined) {
@@ -879,7 +949,7 @@ export class SandboxesManager implements Sandboxes {
           }
           scope.ledger.set(key, undefined);
         }
-        const container = await this.#start(sandbox, signal);
+        const container = await this.#start(resolved, signal);
         const handle = await attach(container, args, signal);
         scope.ledger.set(key, container.id);
         return handle;
