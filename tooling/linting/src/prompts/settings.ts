@@ -1,17 +1,15 @@
 import { readdirSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import type { Dialect, PromptNames, Surface } from "@foundry/prompts";
-import { claudeCode } from "@foundry/prompts/providers/claude-code";
-import { codex } from "@foundry/prompts/providers/codex";
-import { pi } from "@foundry/prompts/providers/pi";
+import {
+  STOCK_DIALECTS,
+  type StockDialectKey,
+} from "@foundry/prompts/providers";
 
-const STOCK_DIALECTS: Readonly<Record<string, Dialect>> = {
-  claude: claudeCode,
-  codex,
-  pi,
-};
-
-type StockDialectKey = "claude" | "codex" | "pi";
+const STOCK_KEYS = Object.keys(STOCK_DIALECTS);
+const STOCK_KEY_LIST = `${STOCK_KEYS.slice(0, -1)
+  .map((k) => `"${k}"`)
+  .join(", ")}, or "${STOCK_KEYS.at(-1)}"`;
 
 export interface PromptsSettings {
   readonly agents?: readonly string[];
@@ -40,6 +38,10 @@ function fail(message: string): never {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isStockDialectKey(value: unknown): value is StockDialectKey {
+  return typeof value === "string" && Object.hasOwn(STOCK_DIALECTS, value);
 }
 
 function stringList(value: unknown, key: string): readonly string[] {
@@ -106,16 +108,15 @@ function dialectsFrom(value: unknown): Record<string, Dialect> {
     return dialects;
   }
   if (!isRecord(value)) {
-    fail('"dialects" must map member names to "claude", "codex", or "pi".');
+    fail(`"dialects" must map member names to ${STOCK_KEY_LIST}.`);
   }
   for (const [member, key] of Object.entries(value)) {
-    const dialect = typeof key === "string" ? STOCK_DIALECTS[key] : undefined;
-    if (dialect === undefined) {
+    if (!isStockDialectKey(key)) {
       fail(
-        `"dialects.${member}" must be "claude", "codex", or "pi", not ${JSON.stringify(key)}.`
+        `"dialects.${member}" must be ${STOCK_KEY_LIST}, not ${JSON.stringify(key)}.`
       );
     }
-    dialects[member] = dialect;
+    dialects[member] = STOCK_DIALECTS[key];
   }
   return dialects;
 }

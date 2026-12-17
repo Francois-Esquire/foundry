@@ -1,0 +1,15 @@
+---
+import type { Dialect, Prompt } from "@foundry/prompts";
+import { promptInk } from "./prompt-ink";
+
+interface Props {
+  dialect: Dialect;
+  request: Prompt;
+}
+const { dialect, request } = Astro.props;
+const { tokens } = request.render(dialect);
+---
+{tokens.map(({kind, text}) => {
+  const ink = promptInk.get(kind);
+  return ink ? <span style={{ color: ink.color, fontWeight: ink.bold ? "bold" : "normal" }}>{text}</span> : text;
+})}

@@ -14,6 +14,8 @@ import {
   SCHEDULE_META,
 } from "~/lib/definitions/handles";
 import type {
+  ConnectedWorktreePolicy,
+  CutWorktreePolicy,
   PermissionProfile,
   SandboxPolicy,
   WorktreePolicy,
@@ -74,22 +76,41 @@ const sandboxPolicySchema = z.custom<SandboxPolicy>(
     typeof value === "boolean" || (typeof value === "object" && value !== null),
   "sandbox must be a boolean, sandbox spec, or sandbox() instance"
 );
+const cutWorktreePolicySchema = z.strictObject({
+  base: z.string().trim().min(1).optional(),
+  branch: z
+    .union([
+      z.string().trim().min(1),
+      z.custom<NonNullable<CutWorktreePolicy["branch"]>>(
+        (value) => typeof value === "function",
+        "branch must be a string or function"
+      ),
+    ])
+    .optional(),
+  cleanup: z.enum(["always", "on-success", "never"]).optional(),
+  ifNotGit: z.enum(["skip", "error"]).optional(),
+});
+const nonBlankPathSchema = z
+  .string()
+  .refine((value) => value.trim().length > 0, "worktree path cannot be blank");
+const worktreeTargetSchema = z.union([
+  nonBlankPathSchema,
+  z.object({ root: nonBlankPathSchema }),
+]);
+const connectedWorktreePolicySchema = z.strictObject({
+  connect: z.union([
+    worktreeTargetSchema,
+    z.custom<ConnectedWorktreePolicy["connect"]>(
+      (value) => typeof value === "function",
+      "connect must be a path, worktree handle, or function"
+    ),
+  ]),
+  sameRepository: z.boolean().optional(),
+});
 const worktreePolicySchema = z.union([
   z.boolean(),
-  z.strictObject({
-    base: z.string().trim().min(1).optional(),
-    branch: z
-      .union([
-        z.string().trim().min(1),
-        z.custom<NonNullable<WorktreePolicy["branch"]>>(
-          (value) => typeof value === "function",
-          "branch must be a string or function"
-        ),
-      ])
-      .optional(),
-    cleanup: z.enum(["always", "on-success", "never"]).optional(),
-    ifNotGit: z.enum(["skip", "error"]).optional(),
-  }),
+  connectedWorktreePolicySchema,
+  cutWorktreePolicySchema,
 ]);
 const profileSchema = z.custom<PermissionProfile>(
   (value) => isPermissionProfile(value),

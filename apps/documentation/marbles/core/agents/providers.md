@@ -3,24 +3,49 @@ title: Providers
 description: Configure built-in CLI and API agent providers in Marbles, enable opt-in gateways, resolve model names, and write custom provider plugins.
 ---
 
-Marbles separates your agent definitions from the provider that runs each turn.
-You can switch between Claude Code, Codex, Pi, Vercel AI Gateway, or an
-OpenAI-compatible gateway without rewriting prompts or workflows.
+Choose a harness for each agent with its `provider` setting. You can also
+route model calls through Vercel AI Gateway or an OpenAI-compatible gateway.
 
 ## Built-in providers
 
 | Provider | Subpath | Auto-detected? | Requirements |
 | --- | --- | --- | --- |
-| Claude Code (`claude-code`) | `@foundry.sh/marbles/providers/claude-code` | Yes | `claude` on `PATH`, `@anthropic-ai/claude-agent-sdk` |
+| Claude Code (`claude-code`) | `@foundry.sh/marbles/providers/claude-code` | Yes | `claude` on `PATH`, `@anthropic-ai/claude-agent-sdk`, `@anthropic-ai/sdk` |
 | Codex (`codex`) | `@foundry.sh/marbles/providers/codex` | Yes | `codex` on `PATH` |
 | OpenCode (`opencode`) | `@foundry.sh/marbles/providers/opencode` | Yes | `opencode` on `PATH` |
 | Pi (`pi`) | `@foundry.sh/marbles/providers/pi` | Yes | `pi` on `PATH` |
+| OpenCode (`opencode`) | `@foundry.sh/marbles/providers/opencode` | Yes | `opencode` on `PATH` with a model configured |
+| Antigravity (`antigravity`) | `@foundry.sh/marbles/providers/antigravity` | Yes | `agy` on `PATH` |
+| Hermes (`hermes`) | `@foundry.sh/marbles/providers/hermes` | Yes | `hermes-acp` or the Hermes Agent CLI on `PATH` |
+| Grok Build (`cursor`) | `@foundry.sh/marbles/providers/cursor` | Yes | `@cursor/sdk` and a Grok Build login or API key |
 | Vercel AI Gateway (`vercel`) | `@foundry.sh/marbles/providers/vercel` | Opt-in | `AI_GATEWAY_API_KEY` in environment |
 | OpenAI-compatible gateway (`gateway`) | `@foundry.sh/marbles/providers/gateway` | Opt-in | Configured `baseURL` and optional API key env var |
 
-Claude Code, Codex, and Pi are detected automatically whenever their CLI (and
-`@anthropic-ai/claude-agent-sdk` for Claude Code) is installed. Authentication stays with each CLI (`claude`,
-`codex`, or `pi auth`).
+For Grok Build, use `provider: "cursor"` because Marbles connects through the Cursor SDK.
+
+## Use OpenCode for one step
+
+Say you already work in Claude Code and want a second opinion from OpenCode.
+Install the OpenCode CLI, connect it to a model, and set `provider` on the
+reviewer in [Before you push](/marbles#before-you-push).
+
+```ts
+import { agent, prompt } from "@foundry.sh/marbles";
+
+export const reviewer = agent({
+  name: "diff-reviewer",
+  provider: "opencode",
+  prompt: prompt`Read @CONTRIBUTING.md. Report bugs by file and line. Do not edit files.`,
+});
+```
+
+Use a path that exists in the project. When the review starts, Marbles
+renders the [file reference](/marbles/core/agents/prompts-and-skills) for
+OpenCode. The lint and test steps still run as shell commands.
+
+You can also work in the other direction. To ask OpenCode to start the whole
+workflow, [register Marbles as an MCP server](/marbles/get-started/mcp-shortcuts).
+The reviewer can use a different harness from the one that started the run.
 
 ## Named provider instances
 

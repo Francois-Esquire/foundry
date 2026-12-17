@@ -1,7 +1,7 @@
 import { ownedWrite } from "@foundry/lib/plain-json";
 import type { TaskStore, TaskStoreWrite } from "@foundry/tasks";
 import { MemoryTaskStore, scopedTaskStore } from "@foundry/tasks/store/memory";
-import type { MarblesEvent } from "~/lib/events/source";
+import type { MarblesEvent, RawEvent } from "~/lib/events/source";
 import {
   assertEventScope,
   sourceKey,
@@ -15,6 +15,7 @@ import { EmitListeners, RecordsGate } from "./records-gate";
 export interface WorkspaceRecords extends DeliveryLease {
   close(): Promise<void>;
   readonly deliveries: DeliveryStore;
+  record?(source: string, events: readonly RawEvent[]): Promise<void>;
   readonly taskStore: TaskStore;
   watch(listener: () => void): () => void;
 }
@@ -207,6 +208,25 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
     return this.#hub.store
       .records()
       .filter((r) => r.receivers.includes(this.#scope));
+  }
+
+  record(source: string, events: readonly RawEvent[]): Promise<void> {
+    if (events.length === 0) {
+      return Promise.resolve();
+    }
+    return this.#gate.run(() => {
+      const prepared = events.map((raw) => toMarblesEvent(raw, this.#scope));
+      const woken = this.#hub.store.record(
+        source,
+        prepared,
+        [this.#scope],
+        Date.now()
+      );
+      for (const receiver of woken) {
+        this.#hub.listeners.get(receiver)?.emit();
+      }
+      return Promise.resolve();
+    });
   }
 
   watch(listener: () => void): () => void {

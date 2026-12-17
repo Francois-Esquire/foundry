@@ -30,16 +30,31 @@ The front-facing wooden printing block is Foundry’s default emblem. The F and 
 - Use [the PNG](../../packages/assets/brand/foundry.png) on unknown backgrounds, including the repository README and the Foundry Prompts extension. Only the corners are transparent.
 - Use [the simplified block](../../packages/assets/brand/favicon.svg) in browser tabs and [the padded icon](../../packages/assets/brand/apple-touch-icon.png) on home screens.
 
+## Art direction
+
+### Scenes
+
+Give the reader a sense of place at the start of a journey, at a turning point, or on the way home. Think of the kite above the fence, the barn beside the grass, or the open range that begins and ends Field Notes. Let the drawing spread to the edge of the page. Use a softer touch for clouds, water and distant grass. Leave the light on the paper.
+
+### Spot illustrations
+
+A simple nineteenth-century American wood engraving from a Midwestern school primer. Single-color relief printing on warm, unbleached paper. Confident outlines, sparse directional hatching, occasional stippling, generous untouched paper. Familiar objects drawn with practical accuracy and a quiet sense of childhood ingenuity. Modest, tactile, instructional and slightly imperfect.
+
+Use a familiar object for product introductions, shorter notes and inline examples. Follow the [Works sandbox](./public/art/sandbox.svg) and [building blocks](./public/art/blocks.svg). Leave broad faces clear. Tuck a few strokes under a lip, inside a recess or where two things meet. Check the drawing at reading size. If the hatching looks like a gray patch, take some out.
+
 ## Composition
 
 - Use ink on warm paper across the site. Vary the density of the ink for depth. Leave the brightest parts of the sky the color of the page.
 - Leave room on the left for the headline and a short introduction. On a phone, keep the kite and fence above the text.
 - Set headings in a book serif. Use the emblem alone for the home link. Set prose and step labels in Inter and code in monospace. Keep links and navigation in the same ink.
-- Let the grass run into a barn cropped by the right edge of the homepage. Save the open range and its receding fences for the opening of Field Notes. Follow the barn with a tin can telephone for Prompts and wooden blocks for Tools & Libraries. Beside the quickstart, the wide chalk court alternates single and paired squares.
+- Follow the Marbles narrative and flywheel watermill scene with a tin can telephone for Prompts, wooden blocks for Tools & Libraries, and a barn cropped by the right edge of the homepage for Field Notes.
 - Put the footer links above the pond. Look across the full-width pond at 45°. Keep the far bank low and open in the middle, with upright tufts of grass and reeds at the sides. Let a few small strokes, the boat’s reflection and its wake suggest water on the paper. Draw crests from the simulated surface so the wake keeps spreading when the boat turns.
-- Check the stills as well as the live WebGPU scenes. Both show the same objects against the paper. The foreground drawing stays still as the clouds and kite move. Its three marbles reappear in the workflow controls. A marble marks the reader’s place on the hopscotch court. The wooden marble run shows how a trigger starts work and a gate waits for approval. Use the drawing as the control and keep its caption useful without motion. Carry the paper grain across the illustrations, code, and water. Leave open space between sections without horizontal rules.
-- Carry the objects through to the other pages. A jar spills marbles, a swing set stands in the grass for Works, and a spyglass lies on a folded map. On Tools, a stack of wooden blocks leads into the exploded library diagram.
+- Check the stills as well as the live WebGPU scenes. Both show the same objects against the paper. The foreground drawing stays still as the clouds and kite move. On Marbles, the wooden marble run shows how a trigger starts work, opens a task, and waits at a gate for approval. Use the drawing as the control and keep its caption useful without motion. Carry the paper grain across the illustrations, code, and water. Leave open space between sections without horizontal rules.
+- Carry the objects through to the other pages. A jar spills marbles, a pail and spade sit in a wooden sandbox for Works, and a spyglass lies on a folded map. On Tools, a stack of wooden blocks leads into the exploded library diagram. Leave the broad faces clear and save the hatching for the arch and the seams between blocks.
+- On Prompts, let the telephone wire join two lightly ruled slips of paper. Give the slips a narrow hatched shadow. A wooden pencil box with a sliding lid introduces skills between the editable prompt and the VS Code example.
+- Give each Module a world of its own. On Works, a windmill fits into the house alongside a printing press and a music box. On Tools, a homework machine engraving introduces `@foundry/modules` alongside the sandboxed capability model.
+- On Works, let readers try the new button on a stack of interview notes. The key in the tin bird’s back shows how a Module can have AI built in. The two scenes in a traveling theater show how teams can build different versions of the same app.
 
 ## Reading the code
 
-The five marbles show steps, an agent, a workflow, a CLI invocation and a call from Claude Code over MCP. Print the code directly on the page, using weight, italics and ink density to distinguish TypeScript tokens. Link excerpts to their original lines in the repository and provide downloads for standalone examples. The library drawing and list use the same data in `src/site.ts`. Keep both aligned with the packages Marbles imports.
+The five marbles show checks, docs drift, isolated fixes in worktrees, usage routing, and human approvals. Print the code directly on the page, using weight, italics and ink density to distinguish TypeScript tokens. Link excerpts to their original lines in the repository and provide downloads for standalone examples. The library drawing and list use the same data in `src/site.ts`. Keep both aligned with the packages Marbles imports.

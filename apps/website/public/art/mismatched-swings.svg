@@ -1,0 +1,176 @@
+<svg
+  fill="none"
+  height="640"
+  stroke="#241f1a"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+  stroke-width="2.25"
+  viewBox="0 0 640 426.667"
+  width="960"
+  xmlns="http://www.w3.org/2000/svg"
+>
+  <title>A board swing and a tire hung from one timber frame</title>
+  <defs>
+    <pattern
+      height="15"
+      id="cut"
+      patternTransform="rotate(26)"
+      patternUnits="userSpaceOnUse"
+      width="4.4"
+    >
+      <path d="M.8 0v15m2-10v7" stroke-width=".86" />
+    </pattern>
+    <pattern
+      height="13"
+      id="dark"
+      patternTransform="rotate(-28)"
+      patternUnits="userSpaceOnUse"
+      width="3.8"
+    >
+      <path d="M.8 0v13m1.9-12v9" stroke-width="1.35" />
+    </pattern>
+    <pattern
+      height="11"
+      id="laid"
+      patternTransform="rotate(-2)"
+      patternUnits="userSpaceOnUse"
+      width="54"
+    >
+      <path d="M0 1h54M2 4h37m5 0h8M0 7h23m2 0h29M13 9h34" stroke-width=".86" />
+    </pattern>
+    <pattern
+      height="56"
+      id="upright"
+      patternTransform="rotate(17)"
+      patternUnits="userSpaceOnUse"
+      width="4.6"
+    >
+      <path d="M1 0v56m2-43v29" stroke-width="1.08" />
+    </pattern>
+    <pattern
+      height="9"
+      id="beam"
+      patternTransform="rotate(4.6)"
+      patternUnits="userSpaceOnUse"
+      width="57"
+    >
+      <path d="M0 1h57M2 4h9m2 0h33M0 7h30m9 0h18" stroke-width="1.1" />
+    </pattern>
+    <g id="leg">
+      <path d="m3 0 84 249h16l7-4L25-3Z" fill="#f4f1ea" />
+      <path d="m3 0 84 249h16l7-4L25-3Z" fill="url(#cut)" />
+      <path d="m17-1 86 250 7-4L25-3Z" fill="url(#dark)" stroke-width="1.4" />
+      <path d="M-8-6h19l8 1-87 306-8 3h-19Z" fill="#f4f1ea" />
+      <path d="m11-6 8 1-87 306-8 3Z" fill="url(#dark)" stroke-width="1.45" />
+      <path d="M-7-1 8 0 5 12l-15 2Z" fill="url(#cut)" stroke-width="1.5" />
+      <path
+        d="m-3 31-13 48m-4 16-18 64m26-99-22 80m-4 26-16 59m-25 39-10 35m27-36-9 30m-9-13-4 18m100-268 23 66m17 40 9 31m11 39 12 35"
+        stroke-width="1"
+      />
+      <path d="m-66 205 148-46 3 12-154 49Z" fill="#f4f1ea" />
+      <path
+        d="m-66 205 148-46 3 4-152 47Z"
+        fill="url(#dark)"
+        stroke-width="1"
+      />
+      <path d="m-42 207 74-24m10-3 21-6M-61 217l125-40" stroke-width=".96" />
+      <path d="m-57 212 1 0m129-42h1" stroke-width="3.7" />
+    </g>
+    <g id="binding">
+      <path d="M-5 10q-6-28-1-34l10-3q4 3 1 31L1 14Z" fill="#f4f1ea" />
+      <path d="M-4-23-2 7M0-24 1 5M4-23 3 5" stroke-width="1.3" />
+      <path d="m-4 7 8-2m-8 5 8-2m-8 5 8-2m-6 5 4-1" stroke-width="2.05" />
+    </g>
+    <g id="rope">
+      <path d="M0 14v215" stroke-width="3.6" />
+      <path
+        d="M-.2 17v210"
+        stroke="#f4f1ea"
+        stroke-dasharray="2 3"
+        stroke-width="1.15"
+      />
+      <use href="#binding" />
+    </g>
+  </defs>
+  <g transform="translate(15 7) scale(.965)">
+    <path
+      d="m7 354 86-9 80 3-79 12-42-1-36 2Zm85-42 82-16 115 7-92 8-47-1Zm39 23 63-6 128-1 38 4-46 8-78-1-33 4Zm185 28 119-11 52 9-87 10-67-3Zm39 25 64-13 92 3-16 7-35-1-30 11Zm149-49 64-12 55 6-40 8Z"
+      fill="url(#laid)"
+      stroke="none"
+    />
+    <path
+      d="m11 365 54-4m-12 6 59-5m29-49 24-1m-36-6 56-3m20 43 53-3m-2-6 90-4m-12 36 53-2m-6 30 65-6m-24 3 59-4m56-47 43-2m-34-8 74-4"
+      stroke-width=".9"
+    />
+    <use href="#leg" transform="translate(92 50) scale(.715 1)" />
+    <use href="#leg" transform="translate(524 85) scale(.715 1)" />
+    <path d="M57 35l18-6 497 40v22l-18 6L57 57Z" fill="#f4f1ea" />
+    <path d="M57 35l18-6 497 40-18 6Z" fill="url(#beam)" />
+    <path d="m554 75 18-6v22l-18 6Z" fill="url(#dark)" />
+    <path
+      d="m60 54 493 40m-466-53 85 7m-55-1 32 3m-15-5 92 8m-13 3 29 2m44 2 90 7m-16-4 59 5m-125-2 71 5m53 7 94 7m-25-7 31 2"
+      stroke-width="1"
+    />
+    <path d="m92 49h.1m432 35h.1" stroke-width="5" />
+    <g transform="translate(10 -1)">
+      <path d="m172 281 33-11 114 9-33 12Z" fill="#f4f1ea" />
+      <path d="m172 281 33-11 114 9-33 12Z" fill="url(#cut)" />
+      <path d="m172 281 114 10v9l-114-10Z" fill="#f4f1ea" />
+      <path d="m286 291 33-12v9l-33 12Z" fill="url(#dark)" />
+      <path d="m179 287 93 8m-65-22 58 5m-71 15h5m81 7h4" stroke-width="1.45" />
+      <use href="#rope" transform="translate(199 69) scale(1 .913)" />
+      <use href="#rope" transform="translate(290 76) scale(1 .913)" />
+    </g>
+    <path d="M401 99v146" stroke-width="4" />
+    <path
+      d="M401 99v145"
+      stroke="#f4f1ea"
+      stroke-dasharray="2 3"
+      stroke-width="1.3"
+    />
+    <use href="#binding" x="401" y="85" />
+    <g transform="translate(393 278)">
+      <ellipse cx="15" cy="-5" fill="#241f1a" rx="53" ry="64" />
+      <ellipse
+        cx="15"
+        cy="-5"
+        rx="52"
+        ry="63"
+        stroke="#f4f1ea"
+        stroke-dasharray=".3 3.7"
+        stroke-width="2.8"
+      />
+      <ellipse cx="7" cy="-2.5" fill="#241f1a" rx="52" ry="63" />
+      <ellipse
+        cx="7"
+        cy="-2.5"
+        rx="52"
+        ry="63"
+        stroke="#f4f1ea"
+        stroke-dasharray="1.1 3"
+        stroke-width="1.6"
+      />
+      <ellipse fill="#241f1a" rx="52" ry="63" />
+      <ellipse rx="50" ry="61" stroke="#f4f1ea" stroke-width="1.25" />
+      <ellipse
+        fill="#f4f1ea"
+        rx="39"
+        ry="46"
+        stroke="#f4f1ea"
+        stroke-width="2.2"
+      />
+      <path d="M6-45C-34-35-36 36 3 46C-49 49-55-47 6-45Z" fill="#241f1a" />
+      <path d="M5-45C-36-37-40 37 3 45" stroke="#f4f1ea" stroke-width="1.15" />
+      <path
+        d="M-45-10Q-38-47-6-55M-38-28Q-30-44-17-47M-34 34q13 20 36 20m3 2q28-5 37-36"
+        stroke="#f4f1ea"
+        stroke-width="1.5"
+      />
+      <path d="M4-78Q-2-39 8-39c9 0 9-28 4-39Z" fill="#f4f1ea" />
+      <path
+        d="M8-74v32m-4-30 8-3m-8 0 8-3m-8 0 8-3m-6 16 4 14"
+        stroke-width="1.6"
+      />
+    </g>
+  </g>
+</svg>

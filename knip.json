@@ -16,7 +16,6 @@
     "apps/marbles": {
       "ignoreDependencies": ["@ai-sdk/openai-compatible", "croner"],
       "entry": [
-        "one-time/move-run-output.ts",
         "src/providers/*.ts",
         "!src/providers/{cli,credential,defaults,installed}.ts",
         "stories/**/*.stories.tsx",

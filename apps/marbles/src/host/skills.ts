@@ -4,6 +4,7 @@ import { basename, join, relative, resolve, sep } from "node:path";
 import type { Skill, SkillFile } from "@foundry/agents/skills";
 import { defineSkill } from "@foundry/agents/skills";
 import { globToRegExp } from "@foundry/lib/glob";
+import { STOCK_DIALECT_LIST } from "@foundry/prompts/providers";
 
 import type { SkillOp, SkillSet } from "~/lib/definitions/types";
 
@@ -12,8 +13,20 @@ export interface SkillRoots {
   readonly workspace: string;
 }
 
-const HOME_SKILL_DIRS = [".agents/skills", ".claude/skills", ".foundry/skills"];
-const WORKSPACE_SKILL_DIRS = [".agents/skills", ".claude/skills", "skills"];
+const HOME_SKILL_DIRS = [
+  ...new Set([
+    ".agents/skills",
+    ...STOCK_DIALECT_LIST.flatMap((d) => d.locations.skills?.home ?? []),
+    ".foundry/skills",
+  ]),
+];
+const WORKSPACE_SKILL_DIRS = [
+  ...new Set([
+    ".agents/skills",
+    ...STOCK_DIALECT_LIST.flatMap((d) => d.locations.skills?.workspace ?? []),
+    "skills",
+  ]),
+];
 const SKILL_MANIFEST = "SKILL.md";
 const MAX_DEPTH = 8;
 const SKIPPED = new Set(["node_modules", ".git"]);

@@ -28,7 +28,7 @@ import type { StoreDatabase } from "~/database/types";
 
 import type { WorkspaceRecords } from "~/lib/events/records";
 import { RecordsGate } from "~/lib/events/records-gate";
-import { sourceKey, TASKS } from "~/lib/events/source";
+import { type RawEvent, sourceKey, TASKS } from "~/lib/events/source";
 import type { DeliveryStore } from "~/lib/events/store";
 import type { OwnerLiveness } from "~/lib/recovery/liveness";
 import { PORTABLE_OWNER_LIVENESS } from "~/lib/recovery/liveness";
@@ -239,6 +239,17 @@ export class DatabaseWorkspaceRecords implements WorkspaceRecords {
       throw busyError(error) ?? error;
     }
     this.#claimed = false;
+  }
+
+  record(source: string, events: readonly RawEvent[]): Promise<void> {
+    if (events.length === 0) {
+      return Promise.resolve();
+    }
+    return this.#call(() =>
+      this.#database.transaction(async (transaction) => {
+        await this.changes.record(transaction, source, events);
+      })
+    );
   }
 
   watch(listener: () => void): () => void {

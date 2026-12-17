@@ -5,11 +5,11 @@
       "dependsOn": ["@foundry.sh/spyglass#build:wasm"],
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/packages/prompts/package.json",
+        "$TURBO_ROOT$/apps/marbles/package.json",
+        "$TURBO_ROOT$/packages/*/package.json",
         "$TURBO_ROOT$/packages/prompts/src/**",
         "$TURBO_ROOT$/apps/spyglass/src/**",
         "$TURBO_ROOT$/apps/spyglass/README.md",
-        "$TURBO_ROOT$/modules/template/template/packages/database/src/schema.ts",
         "$TURBO_ROOT$/packages/assets/**"
       ]
     },
@@ -22,11 +22,11 @@
       "dependsOn": [],
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/packages/prompts/package.json",
+        "$TURBO_ROOT$/apps/marbles/package.json",
+        "$TURBO_ROOT$/packages/*/package.json",
         "$TURBO_ROOT$/packages/prompts/src/**",
         "$TURBO_ROOT$/apps/spyglass/src/**",
         "$TURBO_ROOT$/apps/spyglass/README.md",
-        "$TURBO_ROOT$/modules/template/template/packages/database/src/schema.ts",
         "$TURBO_ROOT$/packages/assets/**"
       ]
     }

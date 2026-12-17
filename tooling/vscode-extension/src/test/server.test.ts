@@ -12,7 +12,9 @@ import {
   FileChangeType,
   InitializedNotification,
   InitializeRequest,
+  SemanticTokensRequest,
 } from "vscode-languageserver/node";
+import { SEMANTIC_TOKEN_TYPES } from "../language-server";
 import {
   installedServer,
   launchServer,
@@ -173,6 +175,30 @@ describe("template diagnostics", () => {
       ],
       paths: [".pi/prompts/draft.md"],
     },
+    {
+      dialect: "OpenCode",
+      found: [
+        '"$review" is Codex notation; OpenCode has no notation for a skill.',
+        '"/review" is Claude Code notation; OpenCode has no notation for a skill.',
+      ],
+      paths: [".opencode/commands/draft.md"],
+    },
+    {
+      dialect: "Grok",
+      found: [
+        '"$review" is Codex notation; Grok reads a skill as "/review".',
+        '"/review" is Claude Code notation; Grok reads a skill as "/review".',
+      ],
+      paths: [".cursor/commands/draft.md"],
+    },
+    {
+      dialect: "Hermes",
+      found: [
+        '"$review" is Codex notation; Hermes reads a skill as "/review".',
+        '"/review" is Claude Code notation; Hermes reads a skill as "/review".',
+      ],
+      paths: [".hermes/skills/audit/SKILL.md"],
+    },
   ])("reads $paths as $dialect templates", async ({ found, paths }) => {
     const { editor, open } = await openWorkspace(CLAUDE_WORKSPACE);
     for (const path of paths) {
@@ -284,5 +310,114 @@ describe("what exists", () => {
       await messages(inSecond),
       "a file outside every folder is not questioned"
     ).toEqual([]);
+  });
+});
+
+function decodeSemanticTokens(
+  text: string,
+  data: readonly number[]
+): { readonly text: string; readonly type: string }[] {
+  const lines = text.split("\n");
+  const decoded: { readonly text: string; readonly type: string }[] = [];
+  let line = 0;
+  let char = 0;
+  for (let i = 0; i < data.length; i += 5) {
+    const deltaLine = data[i] ?? 0;
+    const deltaStart = data[i + 1] ?? 0;
+    const length = data[i + 2] ?? 0;
+    const typeIndex = data[i + 3] ?? 0;
+    line += deltaLine;
+    char = deltaLine === 0 ? char + deltaStart : deltaStart;
+    const slice = (lines[line] ?? "").slice(char, char + length);
+    decoded.push({
+      text: slice,
+      type: SEMANTIC_TOKEN_TYPES[typeIndex] ?? "unknown",
+    });
+  }
+  return decoded;
+}
+
+describe("semantic tokens for markdown templates", () => {
+  it("highlights harness template files in their own dialect while leaving plain markdown and code spans untouched", async () => {
+    const { editor, open } = await openWorkspace({
+      ".opencode/agents/reviewer.md": "Reviews changes.\n",
+      ".opencode/skills/audit/SKILL.md": "Audit.\n",
+    });
+
+    const opencodeBody = [
+      "---",
+      "description: Review @ignored and $1 in frontmatter",
+      "---",
+      "Inspect $1 with $ARGUMENTS on @src/auth.ts via @reviewer and @explore.",
+      "Diff: !`git diff` and `@src/ignored.ts`.",
+      "```sh",
+      "@src/fenced.ts $1",
+      "```",
+      "```",
+      "```",
+      "After empty fence: @src/after-empty.ts",
+    ].join("\n");
+    const opencodeUri = await open(
+      ".opencode/commands/review.md",
+      opencodeBody
+    );
+    const opencodeTokens = await editor.connection.sendRequest(
+      SemanticTokensRequest.type,
+      { textDocument: { uri: opencodeUri } }
+    );
+    expect(
+      decodeSemanticTokens(opencodeBody, opencodeTokens?.data ?? []),
+      "OpenCode command template semantic tokens"
+    ).toEqual([
+      { text: "$1", type: "promptArgument" },
+      { text: "$ARGUMENTS", type: "promptArgument" },
+      { text: "@src/auth.ts", type: "promptFile" },
+      { text: "@reviewer", type: "promptAgent" },
+      { text: "@explore", type: "promptAgent" },
+      { text: "!`git diff`", type: "promptShell" },
+      { text: "@src/after-empty.ts", type: "promptFile" },
+    ]);
+
+    const leadingCodeBody = "`example` /compact\n";
+    const leadingCodeUri = await open(
+      ".opencode/commands/leading.md",
+      leadingCodeBody
+    );
+    const leadingCodeTokens = await editor.connection.sendRequest(
+      SemanticTokensRequest.type,
+      { textDocument: { uri: leadingCodeUri } }
+    );
+    expect(
+      decodeSemanticTokens(leadingCodeBody, leadingCodeTokens?.data ?? []),
+      "leading inline code preserves start-of-message boundary"
+    ).toEqual([]);
+
+    const codexBody = "Use $audit on @src/auth.ts with $FILE costing $$5.\n";
+    const codexUri = await open(".codex/prompts/draft.md", codexBody);
+    const codexTokens = await editor.connection.sendRequest(
+      SemanticTokensRequest.type,
+      { textDocument: { uri: codexUri } }
+    );
+    expect(
+      decodeSemanticTokens(codexBody, codexTokens?.data ?? []),
+      "Codex prompt template semantic tokens"
+    ).toEqual([
+      { text: "$audit", type: "promptSkill" },
+      { text: "@src/auth.ts", type: "promptFile" },
+      { text: "$FILE", type: "promptArgument" },
+      { text: "$$", type: "promptEscape" },
+    ]);
+
+    const readmeUri = await open(
+      "README.md",
+      "Use $audit and /review on @src/auth.ts.\n"
+    );
+    const readmeTokens = await editor.connection.sendRequest(
+      SemanticTokensRequest.type,
+      { textDocument: { uri: readmeUri } }
+    );
+    expect(readmeTokens?.data ?? [], "plain markdown stays untouched").toEqual(
+      []
+    );
   });
 });

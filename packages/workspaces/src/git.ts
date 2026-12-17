@@ -7,10 +7,18 @@ export interface WorktreeOptions {
   readonly reuse?: boolean;
 }
 
+export interface OpenWorktreeOptions {
+  readonly sameRepository?: boolean;
+}
+
 export interface WorkspaceGit {
   hasBranch(name: string): Promise<boolean>;
   head(): Promise<string>;
   isDirty(): Promise<boolean>;
+  openWorktree(
+    path: string,
+    options?: OpenWorktreeOptions
+  ): Promise<WorkspaceWorktree>;
   readonly root: string;
   status(): Promise<GitSnapshot>;
   withWorktree<T>(

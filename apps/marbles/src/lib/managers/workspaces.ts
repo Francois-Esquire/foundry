@@ -10,6 +10,7 @@ import type {
   WorktreeOptions,
 } from "~/lib/definitions/types";
 import { withinDurableContext } from "~/lib/durable";
+import { type WorktreeEvent, worktreeEvent } from "~/lib/events/source";
 import {
   bindWorkspaceMethods,
   DISPOSE_EPHEMERAL_WORKSPACE,
@@ -51,6 +52,7 @@ export interface WorkspacesDeps {
   readonly context?: ExecutionContext;
   readonly ensureDir?: (path: string) => void;
   readonly gitAt?: (root: string) => WorkspaceGit | undefined;
+  readonly onWorktreeEvent?: (event: WorktreeEvent) => Promise<void>;
   readonly root: string;
   readonly worktreeHome?: string;
 }
@@ -96,7 +98,8 @@ function wrapGit<G extends WorkspaceGit>(
   target: G,
   worktreeHome: string | undefined,
   context: ExecutionContext | undefined,
-  ensureDir: ((path: string) => void) | undefined
+  ensureDir: ((path: string) => void) | undefined,
+  onWorktreeEvent: ((event: WorktreeEvent) => Promise<void>) | undefined
 ): G {
   const withHome = (options: WorktreeOptions = {}): WorktreeOptions => {
     const home = options.home ?? worktreeHome;
@@ -107,12 +110,31 @@ function wrapGit<G extends WorkspaceGit>(
     return { ...options, home };
   };
   const wrap = <W extends WorkspaceGit>(worktree: W) =>
-    wrapGit(worktree, worktreeHome, context, ensureDir);
+    wrapGit(worktree, worktreeHome, context, ensureDir, onWorktreeEvent);
   const overrides: Partial<WorkspaceGit> = {
-    withWorktree: (options, body) =>
-      target.withWorktree(withHome(options), (worktree) => {
-        const wrapped = wrap(worktree);
-        const store = current.getStore();
+    openWorktree: async (path, options) =>
+      wrap(await target.openWorktree(path, options)),
+    withWorktree: async (options, body) => {
+      const worktree = await target.worktree(withHome(options));
+      const wrapped = wrap(worktree);
+      const store = current.getStore();
+      const ownRun =
+        store !== undefined &&
+        (context === undefined || store.bindings?.context === context);
+      const runId =
+        (ownRun ? store.scope?.id : undefined) ??
+        ambient.currentWorkflow.get()?.id;
+      const meta = {
+        branch: worktree.branch,
+        repository: worktree.repository,
+        root: worktree.root,
+        ...(runId === undefined ? {} : { runId }),
+      };
+      await onWorktreeEvent?.(
+        worktreeEvent({ ...meta, owned: true, type: "worktree.created" })
+      );
+      let bodyFailed = false;
+      try {
         const run = () =>
           withinDurableContext(
             [
@@ -123,11 +145,30 @@ function wrapGit<G extends WorkspaceGit>(
             ],
             () => body(wrapped)
           );
-        return store &&
-          (context === undefined || store.bindings.context === context)
-          ? current.run({ ...store, cwd: worktree.root }, run)
-          : withinContext(context, run);
-      }),
+        return ownRun
+          ? await current.run({ ...store, cwd: worktree.root }, run)
+          : await withinContext(context, run);
+      } catch (error) {
+        bodyFailed = true;
+        throw error;
+      } finally {
+        let removed = false;
+        if (bodyFailed) {
+          removed = await worktree
+            .remove()
+            .then(() => true)
+            .catch(() => false);
+        } else {
+          await worktree.remove();
+          removed = true;
+        }
+        if (removed) {
+          await onWorktreeEvent?.(
+            worktreeEvent({ ...meta, owned: true, type: "worktree.removed" })
+          );
+        }
+      }
+    },
     worktree: async (options?: WorktreeOptions) =>
       wrap(await target.worktree(withHome(options))),
     worktrees: async () => (await target.worktrees()).map(wrap),
@@ -149,7 +190,8 @@ function handle(
   gitOf: () => WorkspaceGit | undefined,
   worktreeHome: string | undefined,
   context: ExecutionContext | undefined,
-  ensureDir: ((path: string) => void) | undefined
+  ensureDir: ((path: string) => void) | undefined,
+  onWorktreeEvent: ((event: WorktreeEvent) => Promise<void>) | undefined
 ): WorkspaceHandle {
   const target: Record<string | symbol, unknown> = { root };
   bindWorkspaceMethods(target, loaded);
@@ -162,7 +204,7 @@ function handle(
           `${root} is not a git repository; workspaces.*.git needs one`
         );
       }
-      return wrapGit(found, worktreeHome, context, ensureDir);
+      return wrapGit(found, worktreeHome, context, ensureDir, onWorktreeEvent);
     },
   });
   return target as unknown as WorkspaceHandle;
@@ -184,7 +226,8 @@ export class WorkspacesManager implements ScopedWorkspaces {
       () => deps.gitAt?.(deps.root),
       deps.worktreeHome,
       deps.context,
-      deps.ensureDir
+      deps.ensureDir,
+      deps.onWorktreeEvent
     );
   }
 
@@ -210,7 +253,8 @@ export class WorkspacesManager implements ScopedWorkspaces {
           git,
           this.#deps.worktreeHome,
           this.#deps.context,
-          this.#deps.ensureDir
+          this.#deps.ensureDir,
+          this.#deps.onWorktreeEvent
         );
   }
 
@@ -226,7 +270,8 @@ export class WorkspacesManager implements ScopedWorkspaces {
       () => gitOverride ?? this.#deps.gitAt?.(resolved),
       this.#deps.worktreeHome,
       this.#deps.context,
-      this.#deps.ensureDir
+      this.#deps.ensureDir,
+      this.#deps.onWorktreeEvent
     );
   }
 
@@ -247,7 +292,8 @@ export class WorkspacesManager implements ScopedWorkspaces {
         () => workspace.git,
         this.#deps.worktreeHome,
         this.#deps.context,
-        this.#deps.ensureDir
+        this.#deps.ensureDir,
+        this.#deps.onWorktreeEvent
       ),
       { id: workspace.id, source: workspace.source }
     );

@@ -5,6 +5,60 @@ import type { TaskEvent } from "@foundry/tasks";
 import type { WorkspaceEvent } from "@foundry/workspaces/schema";
 import type { RunEvent } from "~/lib/runs/records";
 
+export type WorktreeEvent =
+  | {
+      readonly at: string;
+      readonly branch: string | null;
+      readonly id: string;
+      readonly owned: true;
+      readonly repository: string;
+      readonly root: string;
+      readonly runId?: string;
+      readonly type: "worktree.created";
+    }
+  | {
+      readonly at: string;
+      readonly branch: string | null;
+      readonly id: string;
+      readonly owned: false;
+      readonly repository: string;
+      readonly root: string;
+      readonly runId?: string;
+      readonly type: "worktree.connected";
+    }
+  | {
+      readonly at: string;
+      readonly branch: string | null;
+      readonly id: string;
+      readonly owned: boolean;
+      readonly repository: string;
+      readonly root: string;
+      readonly runId?: string;
+      readonly type: "worktree.removed";
+    };
+
+export type WorktreeEventInput =
+  | Omit<
+      Extract<WorktreeEvent, { readonly type: "worktree.created" }>,
+      "at" | "id"
+    >
+  | Omit<
+      Extract<WorktreeEvent, { readonly type: "worktree.connected" }>,
+      "at" | "id"
+    >
+  | Omit<
+      Extract<WorktreeEvent, { readonly type: "worktree.removed" }>,
+      "at" | "id"
+    >;
+
+export function worktreeEvent(input: WorktreeEventInput): WorktreeEvent {
+  return {
+    at: new Date().toISOString(),
+    id: crypto.randomUUID(),
+    ...input,
+  };
+}
+
 declare const payloadType: unique symbol;
 
 export type MarblesEventData = Readonly<Record<string, unknown>>;
@@ -105,6 +159,8 @@ export const SESSIONS: Source<DomainEvent<SessionChangeEvent>> =
   defineSource("sessions");
 export const WORKSPACES: Source<DomainEvent<WorkspaceEvent>> =
   defineSource("workspaces");
+export const WORKTREES: Source<DomainEvent<WorktreeEvent>> =
+  defineSource("worktrees");
 
 export function observable<O extends object, T extends MarblesEvent>(
   target: O,

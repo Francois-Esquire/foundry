@@ -1,0 +1,45 @@
+---
+import { site } from "../site";
+import Arrow from "./arrow.astro";
+import HomeworkMachine from "./homework-machine.astro";
+---
+<section id="package-modules" aria-labelledby="cabinet-title">
+  <div>
+    <h2 id="cabinet-title">Modules <em>in Works.</em></h2>
+    <p><a href={`${site.repository}/tree/main/packages/modules`}><code>@foundry/modules</code></a> packages small, sandboxed apps as versioned artifacts and connects them to host capabilities through explicit grants.</p>
+    <p>In Works, each module declares what it wants to touch in its manifest and waits for approval before it runs. Artifact reads, workflow runs, and network access stay limited to what you grant.</p>
+    <div class="product-page-links">
+      <a class="text-link" href="/works/#modules">Explore Works <Arrow /></a>
+      <a class="text-link" href={`${site.docs}research/works/modules`}>How Modules work <Arrow /></a>
+      <a class="text-link" href={`${site.repository}/tree/main/packages/modules`}>View source <Arrow /></a>
+    </div>
+  </div>
+  <div class="machine">
+    <HomeworkMachine />
+  </div>
+</section>
+
+<style>
+  #package-modules {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+    gap: 24px 6%;
+    align-items: center;
+  }
+  .machine {
+    width: 100%;
+  }
+  .machine :global(svg) {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+  @media (max-width: 940px) {
+    #package-modules {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .machine {
+      max-width: 445px;
+      margin-inline: auto;
+    }
+  }
+</style>

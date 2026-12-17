@@ -3,15 +3,15 @@ title: Linting
 description: Check prompt skill, agent, file, and command references statically as you write code with @foundry/linting rules for ESLint, Oxlint, and Biome.
 ---
 
-`@foundry/linting` checks prompts without running the code. The linter
-parses the file and walks it; the rules pick out the prompts, hand their
-text to the prompts parser, and report each finding where it was written.
-One plugin loads in ESLint and in Oxlint, and a generated GritQL file does
-the name-free half of the work in Biome. The editor extension for any of
-them shows the findings inline.
+Your project renamed a skill from `review-checklist` to `cart-review`.
+TypeScript still accepts the old name inside a string. Give
+`@foundry/linting` your skill directory and it can point to the stale
+reference without running the agent.
 
-The package is the home for every Foundry lint rule, grouped by domain.
-Prompts are the first domain; its rules are `foundry/prompts/<code>`.
+The rules read the dialects of Claude Code, Codex, Pi, OpenCode,
+Antigravity, Hermes, and Grok Build. ESLint and Oxlint can resolve names
+against your project. Biome checks the rules that only need the text of
+the prompt.
 
 <Tabs syncKey="theme">
   <Tab title="Dark">
@@ -37,7 +37,8 @@ Prompts are the first domain; its rules are `foundry/prompts/<code>`.
 ## What is checked
 
 The rules read tagged templates and calls on a member named after a stock
-dialect, on any object: `prompts.claude`, `mine.codex("…")`, `x.pi`. A call
+dialect, on any object: `prompts.claude`, `mine.codex("…")`, `x.pi`,
+`prompts.antigravity`, `prompts.grok`, `prompts.hermes`, `prompts.opencode`. A call
 counts when its only argument is a string literal or a template literal
 with no substitutions. A `${}` inside a tagged template is a hole, and
 nothing is ever reported across one: a reference built at runtime is
