@@ -40,6 +40,11 @@
       "types": "./src/providers/openai.ts",
       "import": "./src/providers/openai.ts",
       "default": "./src/providers/openai.ts"
+    },
+    "./providers/opencode": {
+      "types": "./src/providers/opencode.ts",
+      "import": "./src/providers/opencode.ts",
+      "default": "./src/providers/opencode.ts"
     }
   },
   "scripts": {

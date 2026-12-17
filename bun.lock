@@ -235,6 +235,18 @@
         "vitest": "^5.1.2",
       },
     },
+    "examples/opencode-reviewer": {
+      "name": "@foundry/opencode-reviewer",
+      "version": "0.0.0",
+      "dependencies": {
+        "@foundry.sh/marbles": "workspace:*",
+      },
+      "devDependencies": {
+        "@foundry/tsconfig": "workspace:*",
+        "@types/bun": "1.4.5",
+        "typescript": "^6.0.3",
+      },
+    },
     "modules/agentic-kit": {
       "name": "@foundry/agentic-kit",
       "version": "0.1.0",
@@ -1139,6 +1151,8 @@
     "@foundry/module-template": ["@foundry/module-template@workspace:modules/template"],
 
     "@foundry/modules": ["@foundry/modules@workspace:packages/modules"],
+
+    "@foundry/opencode-reviewer": ["@foundry/opencode-reviewer@workspace:examples/opencode-reviewer"],
 
     "@foundry/prompts": ["@foundry/prompts@workspace:packages/prompts"],
 
