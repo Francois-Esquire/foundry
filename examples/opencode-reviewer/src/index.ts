@@ -23,12 +23,12 @@ export async function runReviewer(promptText?: string): Promise<string> {
   );
   const models = new Models();
   const providers = new ProviderConfiguration({
+    declared: [opencode.configure({ id: "opencode" }).entry],
     environment,
     models,
     plugins: [opencode],
   });
-  await providers.read();
-  providers.load();
+  await providers.refresh();
 
   const engine = new Engine({
     artifacts: new Artifacts({ store: new MemoryArtifactStore() }),

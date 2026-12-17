@@ -1,12 +1,13 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { nodeCliSpawn } from "@foundry/models/node";
 import {
   buildOpencodeEnvironment,
   OPENCODE_STRIPPED_ACCOUNT_ENV_KEYS,
   type OpencodeUpstreamEnvKey,
   type OpencodeUpstreamProvider,
 } from "@foundry/models/providers/opencode";
-import { isolatedAccountDir, localSpawn } from "~/host/local/drivers";
+import { isolatedAccountDir } from "~/host/local/drivers";
 import type { LocalDriver } from "~/lib/providers/plugins";
 import { withoutVariables } from "~/providers/cli";
 
@@ -88,7 +89,7 @@ export function createLocalOpencodeDriver(options: {
       instructions: input.instructions,
       mcpTransport: options.mcpTransport ?? "http",
       modelId: input.modelId,
-      spawn: localSpawn(opencodeEnv),
+      spawn: nodeCliSpawn(),
       ...(options.account.upstreamProvider === undefined
         ? {}
         : { upstreamProvider: options.account.upstreamProvider }),

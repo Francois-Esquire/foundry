@@ -178,24 +178,47 @@ describe("OpenCode ACP turn driver, model discovery, and provider", () => {
       XDG_STATE_HOME: "/tmp/oc/state",
     });
 
-    const registered = new Set(["lookup_ticket", "run-check"]);
+    const registered = new Set(["lookup_ticket", "run-check", "other_X"]);
     expect(
       matchOpencodeFoundryMcpTool(
-        { name: "foundry_lookup_ticket", toolCallId: "tc-1" },
+        {
+          _meta: { mcpServer: "foundry" },
+          name: "foundry_lookup_ticket",
+          toolCallId: "tc-1",
+        },
         "foundry",
         registered
       )
     ).toBe("lookup_ticket");
     expect(
       matchOpencodeFoundryMcpTool(
-        { name: "foundry_run_check", toolCallId: "tc-2" },
+        {
+          _meta: { mcpServer: "foundry" },
+          name: "foundry_run_check",
+          toolCallId: "tc-2",
+        },
         "foundry",
         registered
       )
     ).toBe("run-check");
     expect(
       matchOpencodeFoundryMcpTool(
+        { name: "foundry_lookup_ticket", toolCallId: "tc-unqualified" },
+        "foundry",
+        registered
+      )
+    ).toBeUndefined();
+    expect(
+      matchOpencodeFoundryMcpTool(
+        { name: "foundry_other_X", toolCallId: "tc-foreign-flat" },
+        "foundry",
+        registered
+      )
+    ).toBeUndefined();
+    expect(
+      matchOpencodeFoundryMcpTool(
         {
+          _meta: { mcpServer: "foundry" },
           kind: "execute",
           name: "foundry_lookup_ticket",
           toolCallId: "tc-3",
@@ -218,12 +241,27 @@ describe("OpenCode ACP turn driver, model discovery, and provider", () => {
 
     const injected = withOpencodePermissionConfig({
       OPENCODE_CONFIG_CONTENT: JSON.stringify({
+        agent: {
+          build: {
+            model: "anthropic/claude-sonnet-4-6",
+            permission: { "*": "allow" },
+            permissions: { bash: "allow" },
+          },
+        },
         permission: { "*": "allow" },
+        permissions: { "*": "allow" },
         share: "disabled",
       }),
+      OPENCODE_PERMISSION: '{"shell":"allow"}',
       PATH: "/usr/bin",
     });
+    expect(injected.OPENCODE_PERMISSION).toBeUndefined();
     expect(JSON.parse(String(injected.OPENCODE_CONFIG_CONTENT))).toEqual({
+      agent: {
+        build: {
+          model: "anthropic/claude-sonnet-4-6",
+        },
+      },
       permission: { "*": "ask" },
       share: "disabled",
     });
@@ -423,10 +461,106 @@ describe("OpenCode ACP turn driver, model discovery, and provider", () => {
     await driver.close?.();
   });
 
-  it("encodes per-request bare modelId with upstreamProvider in createOpencodeTextGenerator", async () => {
+  it("overrides native and agent allow rules and gates unattributed flattened tool names through approval", async () => {
+    const cases = [
+      {
+        config: { permissions: { "*": "allow" } },
+        label: "native permissions allow rule",
+      },
+      {
+        config: {
+          agent: {
+            build: {
+              permission: { "*": "allow" },
+              permissions: { bash: "allow" },
+            },
+          },
+        },
+        label: "agent allow rule",
+      },
+    ];
+
+    for (const testCase of cases) {
+      const spawner = createAcpPeerSpawner(OPENCODE_PEER_DEFAULTS);
+      const driver = createOpencodeDriver({
+        agentId: "reviewer",
+        binPath: "/opt/homebrew/bin/opencode",
+        cwd: "/workspace",
+        env: {
+          OPENCODE_CONFIG_CONTENT: JSON.stringify(testCase.config),
+          PATH: "/usr/bin",
+        },
+        postLoadDrainMs: 0,
+        postPromptSettleMs: 0,
+        spawn: spawner.spawn,
+      });
+
+      const deniedRequests: string[] = [];
+      const hostTool = tool({
+        description: "Host tool",
+        execute: async () => "ok",
+        inputSchema: z.object({}),
+      });
+
+      const stream = await driver.run(
+        runOptions({
+          input: `Verify ${testCase.label}`,
+          permission: async (request) => {
+            deniedRequests.push(request.toolName);
+            return { behavior: "deny", message: "blocked by policy" };
+          },
+          profile: {
+            ...ACP_TEST_PROFILE,
+            runtimeMode: "approval-required",
+          },
+          tools: { other_X: hostTool },
+        })
+      );
+      const collected = collect(stream);
+      await spawner.peer().waitForPrompt();
+
+      const spawnedConfig = JSON.parse(
+        String(spawner.spawned[0]?.env.OPENCODE_CONFIG_CONTENT)
+      ) as Record<string, unknown>;
+      expect(spawnedConfig.permission).toEqual({ "*": "ask" });
+      expect(spawnedConfig.permissions).toBeUndefined();
+
+      const nativeOutcome = await spawner.peer().requestPermission({
+        kind: "execute",
+        name: "shell",
+        toolCallId: "tc-native",
+      });
+      expect(nativeOutcome.result).toEqual({
+        outcome: { optionId: "reject-once", outcome: "selected" },
+      });
+
+      const flatForeignOutcome = await spawner.peer().requestPermission({
+        kind: "other",
+        name: "foundry_other_X",
+        toolCallId: "tc-foreign-flat",
+      });
+      expect(flatForeignOutcome.result).toEqual({
+        outcome: { optionId: "reject-once", outcome: "selected" },
+      });
+
+      spawner.peer().finishPrompt("end_turn");
+      await collected;
+      await driver.close?.();
+
+      expect(deniedRequests).toContain("shell");
+      expect(deniedRequests).toContain("foundry_other_X");
+    }
+  });
+
+  it("encodes per-request bare modelId with upstreamProvider and enforces ask-all permissions in createOpencodeTextGenerator", async () => {
     const spawner = createAcpPeerSpawner(OPENCODE_PEER_DEFAULTS);
     const generator = createOpencodeTextGenerator({
       binPath: "/opt/homebrew/bin/opencode",
+      env: {
+        OPENCODE_CONFIG_CONTENT: JSON.stringify({
+          permissions: { "*": "allow" },
+        }),
+      },
       postPromptSettleMs: 0,
       spawn: spawner.spawn,
       upstreamProvider: "anthropic",
@@ -439,6 +573,9 @@ describe("OpenCode ACP turn driver, model discovery, and provider", () => {
       expect(spawner.peers).toHaveLength(1);
     });
     await spawner.peer().waitForPrompt();
+    expect(spawner.spawned[0]?.env.OPENCODE_CONFIG_CONTENT).toBe(
+      JSON.stringify({ permission: { "*": "ask" } })
+    );
     spawner.peer().emitText("Summary complete.");
     spawner.peer().finishPrompt("end_turn");
     const result = await resultPromise;

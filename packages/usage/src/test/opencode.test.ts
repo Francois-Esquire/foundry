@@ -193,4 +193,32 @@ describe("OpenCode usage provider", () => {
     expect(snapshot?.failed).toBeUndefined();
     expect(snapshot?.consumption).toBeUndefined();
   });
+
+  it("resolves HOME from machine.env when machine.home is omitted", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "foundry-opencode-home-"));
+    try {
+      const expectedDataDir = join(dir, ".local", "share");
+      await mkdir(join(expectedDataDir, "opencode"), { recursive: true });
+      await writeFile(
+        join(expectedDataDir, "opencode", "auth.json"),
+        "{}",
+        "utf8"
+      );
+
+      const spawner = fakeSpawn({ stdout: "{}" });
+      const opencode = createOpencode({
+        env: { HOME: dir },
+        spawn: spawner.spawn,
+      });
+
+      const usage = createUsage();
+      usage.use(opencode);
+      await usage.initialize();
+      const snapshots = await usage.query({ since: new Date() });
+      expect(snapshots).toHaveLength(1);
+      expect(spawner.calls[0]?.env.XDG_DATA_HOME).toBe(expectedDataDir);
+    } finally {
+      await rm(dir, { force: true, recursive: true });
+    }
+  });
 });

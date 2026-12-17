@@ -5,6 +5,7 @@ import {
   OPENCODE_UPSTREAM_ENV_KEYS,
   type OpencodeUpstreamEnvKey,
   type OpencodeUpstreamProvider,
+  withOpencodePermissionConfig,
 } from "@foundry/models/providers/opencode";
 import { DEFAULT_SANDBOX_WORKING_DIRECTORY } from "@foundry/sandbox";
 import { guestSpawn } from "~/host/guest/drivers";
@@ -96,15 +97,17 @@ export function createOpencodeGuestDescriptor(
     authenticate: async (authOptions) =>
       authenticateOpencodeGuest(options, authOptions),
     env: (state, auth) =>
-      buildOpencodeEnvironment(
-        { [auth.envKey]: auth.apiKey },
-        {
-          cacheDir: `${state}/opencode/cache`,
-          configDir: `${state}/opencode/config`,
-          dataDir: `${state}/opencode/data`,
-          disableProjectConfig: true,
-          stateDir: `${state}/opencode/state`,
-        }
+      withOpencodePermissionConfig(
+        buildOpencodeEnvironment(
+          { [auth.envKey]: auth.apiKey },
+          {
+            cacheDir: `${state}/opencode/cache`,
+            configDir: `${state}/opencode/config`,
+            dataDir: `${state}/opencode/data`,
+            disableProjectConfig: true,
+            stateDir: `${state}/opencode/state`,
+          }
+        )
       ),
     prebakedExecutable: OPENCODE_PREBAKED_EXECUTABLE,
     async prepare({ container, signal, state }) {
@@ -142,16 +145,17 @@ export function createOpencodeGuestDriver(options?: {
     const { createOpencodeDriver } = await import(
       "@foundry/models/providers/opencode"
     );
+    const environment = withOpencodePermissionConfig(guest.environment);
     return createOpencodeDriver({
       ...(options?.agent === undefined ? {} : { agent: options.agent }),
       agentId: settings.agentId,
       binPath: guest.executable,
       cwd: DEFAULT_SANDBOX_WORKING_DIRECTORY,
-      env: guest.environment,
+      env: environment,
       instructions: settings.instructions,
       mcpTransport: "acp",
       modelId: settings.modelId,
-      spawn: guestSpawn(settings, guest.environment),
+      spawn: guestSpawn(settings, environment),
       ...(options?.upstreamProvider === undefined
         ? {}
         : { upstreamProvider: options.upstreamProvider }),

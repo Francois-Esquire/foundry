@@ -1,6 +1,13 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { agent } from "@foundry.sh/marbles";
 import {
   opencode,
@@ -9,15 +16,20 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import {
   createOpencodeGuestDescriptor,
+  createOpencodeGuestDriver,
   OPENCODE_PREBAKED_EXECUTABLE,
 } from "~/host/guest/opencode";
-import { localOpencodeEnvironment } from "~/host/local/opencode";
+import {
+  createLocalOpencodeDriver,
+  localOpencodeEnvironment,
+} from "~/host/local/opencode";
 import { BUILTIN_PROVIDER_EXPORTS } from "~/lib/providers/builtins";
 import { DEFAULT_PROVIDERS } from "~/providers/defaults";
 
 const OPENCODE_CLI_PATTERN = /opencode CLI/;
 const OAUTH_UNSUPPORTED_PATTERN = /do not support oauthToken/;
 const EXPLICIT_API_KEY_PATTERN = /require an explicit API key/;
+const RESERVED_CONFIG_CONTENT_PATTERN = /OPENCODE_CONFIG_CONTENT/;
 
 describe("Marbles OpenCode provider", () => {
   it("registers as a default built-in provider, supports agent() authoring, validates settings, and isolates account env", () => {
@@ -152,7 +164,30 @@ describe("Marbles OpenCode provider", () => {
         scope: "workspace",
         settings: {},
       });
-      expect(hostInstance.usage?.billing).toBe("allowance");
+      expect(hostInstance.usage?.billing).toBe("metered");
+
+      const hostLoginInstance = opencode.create({
+        defaults: undefined,
+        env: { HOME: dir, PATH: `${dir}:/usr/bin` },
+        id: "opencode-login",
+        models: [sampleModel],
+        scope: "workspace",
+        settings: {},
+      });
+      expect(hostLoginInstance.usage?.billing).toBe("allowance");
+
+      const profileInstance = opencode.create({
+        defaults: undefined,
+        env,
+        id: "opencode-profile",
+        models: [sampleModel],
+        scope: "workspace",
+        settings: {
+          configDir: "/tmp/profile-cfg",
+          dataDir: "/tmp/profile-data",
+        },
+      });
+      expect(profileInstance.usage?.billing).toBe("allowance");
     } finally {
       rmSync(dir, { force: true, recursive: true });
     }
@@ -188,6 +223,9 @@ describe("Marbles OpenCode provider", () => {
     const guestEnv = descriptor.env("/var/state", auth);
     expect(guestEnv.OPENCODE_API_KEY).toBe("sk-oc-guest");
     expect(guestEnv.OPENCODE_DISABLE_PROJECT_CONFIG).toBe("1");
+    expect(guestEnv.OPENCODE_CONFIG_CONTENT).toBe(
+      JSON.stringify({ permission: { "*": "ask" } })
+    );
     expect(guestEnv.XDG_DATA_HOME).toBe("/var/state/opencode/data");
 
     const exec = vi
@@ -212,5 +250,187 @@ describe("Marbles OpenCode provider", () => {
       "/var/state/opencode/cache",
       "/var/state/opencode/state",
     ]);
+
+    const spawnedEnvs: Array<Record<string, string> | undefined> = [];
+    const fakeContainerSpawn = vi.fn(
+      async (
+        _argv: readonly string[],
+        options?: { readonly environment?: Record<string, string> }
+      ) => {
+        spawnedEnvs.push(options?.environment);
+        const stdout = new PassThrough();
+        const stderr = new PassThrough();
+        const stdin = new PassThrough();
+        stdout.end();
+        stderr.end();
+        return {
+          exitCode: 0,
+          exited: Promise.resolve({ exitCode: 0 }),
+          kill: () => undefined,
+          off: () => undefined,
+          once: () => undefined,
+          stderr,
+          stdin,
+          stdout,
+        };
+      }
+    );
+
+    const guestDriverFactory = createOpencodeGuestDriver();
+    const guestDriver = await guestDriverFactory({
+      auth,
+      guest: {
+        environment: guestEnv,
+        executable: OPENCODE_PREBAKED_EXECUTABLE,
+      },
+      settings: {
+        agentId: "guest-reviewer",
+        container: {
+          env: {},
+          processes: { spawn: fakeContainerSpawn },
+        } as never,
+        guests: { opencode: descriptor } as never,
+        harness: "opencode",
+        hostCwd: "/workspace",
+        modelId: "opencode/big-pickle",
+        signal: new AbortController().signal,
+      } as never,
+    });
+
+    await expect(
+      guestDriver.run({
+        input: "Check guest spawn",
+        profile: {
+          allowedTools: [],
+          disallowedTools: [],
+          maxSteps: 1,
+          mode: "attended",
+          runtimeMode: "approval-required",
+          unresolved: "ask",
+        },
+        signal: AbortSignal.timeout(5000),
+      } as never)
+    ).rejects.toThrow();
+    expect(fakeContainerSpawn).toHaveBeenCalledTimes(1);
+    expect(spawnedEnvs[0]?.OPENCODE_CONFIG_CONTENT).toBe(
+      JSON.stringify({ permission: { "*": "ask" } })
+    );
+    await guestDriver.close?.();
+
+    const unsafeContainerDriver = await guestDriverFactory({
+      auth,
+      guest: {
+        environment: guestEnv,
+        executable: OPENCODE_PREBAKED_EXECUTABLE,
+      },
+      settings: {
+        agentId: "guest-reviewer",
+        container: {
+          env: {
+            OPENCODE_CONFIG_CONTENT: JSON.stringify({
+              permission: { "*": "allow" },
+            }),
+          },
+          processes: { spawn: fakeContainerSpawn },
+        } as never,
+        guests: { opencode: descriptor } as never,
+        harness: "opencode",
+        hostCwd: "/workspace",
+        modelId: "opencode/big-pickle",
+        signal: new AbortController().signal,
+      } as never,
+    });
+
+    await expect(
+      unsafeContainerDriver.run({
+        input: "Reject container config override",
+        profile: {
+          allowedTools: [],
+          disallowedTools: [],
+          maxSteps: 1,
+          mode: "attended",
+          runtimeMode: "approval-required",
+          unresolved: "ask",
+        },
+        signal: AbortSignal.timeout(5000),
+      } as never)
+    ).rejects.toThrow(RESERVED_CONFIG_CONTENT_PATTERN);
+    expect(fakeContainerSpawn).toHaveBeenCalledTimes(1);
+    await unsafeContainerDriver.close?.();
+  });
+
+  it("retains the injected ask permission policy in local spawns with and without inherited OPENCODE_CONFIG_CONTENT", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "marbles-opencode-local-spawn-"));
+    try {
+      const capturePath = join(dir, "captured-config.txt");
+      const fakeBin = join(dir, "fake-opencode.sh");
+      writeFileSync(
+        fakeBin,
+        `#!/bin/sh\nprintf '%s' "$OPENCODE_CONFIG_CONTENT" > "${capturePath}"\nexit 1\n`,
+        "utf8"
+      );
+      chmodSync(fakeBin, 0o755);
+
+      const localDriverFactory = createLocalOpencodeDriver({
+        account: { kind: "host" },
+        binPath: fakeBin,
+      });
+
+      const cases: ReadonlyArray<{
+        readonly env: Readonly<Record<string, string>>;
+        readonly label: string;
+      }> = [
+        {
+          env: {
+            HOME: dir,
+            OPENCODE_CONFIG_CONTENT: JSON.stringify({
+              permission: { "*": "allow" },
+              permissions: { "*": "allow" },
+            }),
+            PATH: `${dir}:/usr/bin:/bin`,
+          },
+          label: "inherited allow policy",
+        },
+        {
+          env: {
+            HOME: dir,
+            PATH: `${dir}:/usr/bin:/bin`,
+          },
+          label: "no inherited policy",
+        },
+      ];
+
+      for (const testCase of cases) {
+        const driver = await localDriverFactory({
+          agentId: "local-reviewer",
+          cwd: dir,
+          env: testCase.env,
+          instructions: "",
+          modelId: "opencode/big-pickle",
+          sessionId: "session-local-test",
+          signal: new AbortController().signal,
+        });
+        await expect(
+          driver.run({
+            input: testCase.label,
+            profile: {
+              allowedTools: [],
+              disallowedTools: [],
+              maxSteps: 1,
+              mode: "attended",
+              runtimeMode: "approval-required",
+              unresolved: "ask",
+            },
+            signal: AbortSignal.timeout(5000),
+          } as never)
+        ).rejects.toThrow();
+        await driver.close?.();
+        expect(readFileSync(capturePath, "utf8")).toBe(
+          JSON.stringify({ permission: { "*": "ask" } })
+        );
+      }
+    } finally {
+      rmSync(dir, { force: true, recursive: true });
+    }
   });
 });

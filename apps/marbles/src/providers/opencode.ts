@@ -97,8 +97,14 @@ function buildOpencodeUsageAccount(options: {
   });
   const dataDir = runtimeEnv.XDG_DATA_HOME;
   const configDir = runtimeEnv.XDG_CONFIG_HOME;
+  let auth: "env" | "login" | undefined;
+  if (account.kind === "apiKey") {
+    auth = "env";
+  } else if (account.kind === "profile") {
+    auth = "login";
+  }
   return usageProvider({
-    auth: account.kind === "apiKey" ? "env" : "login",
+    ...(auth === undefined ? {} : { auth }),
     ...(configDir ? { configDir } : {}),
     ...(dataDir ? { dataDir } : {}),
     env: runtimeEnv,

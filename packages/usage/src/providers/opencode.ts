@@ -59,7 +59,7 @@ const spawnOpencode: SpawnOpencode = (command, args, options) =>
 export const createOpencode = (machine: OpencodeMachine = {}) => {
   const envOf = (override?: Env): Env => override ?? machine.env ?? process.env;
   const homeOf = (override?: Env): string =>
-    machine.home ?? (override?.HOME?.trim() || homedir());
+    machine.home ?? (envOf(override).HOME?.trim() || homedir());
   const dataDirOf = (
     dataDir: string | undefined,
     env: Env,

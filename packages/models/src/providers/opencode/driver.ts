@@ -5,6 +5,7 @@ import type {
 import { createAcpDriver } from "../acp/driver";
 import {
   hasConflictingAcpServerProvenance,
+  hasMatchingAcpMetaServer,
   matchFoundryMcpToolCall,
   registerAcpToolMatcherDialect,
 } from "../acp/ledger";
@@ -14,6 +15,7 @@ import type {
   AcpPermissionToolCall,
   AcpToolCallDialect,
 } from "../acp/types";
+import { record } from "../harness/payload";
 import { withOpencodePermissionConfig } from "./env";
 
 const OPENCODE_DEFAULT_POST_LOAD_DRAIN_MS = 100;
@@ -153,7 +155,8 @@ export function matchOpencodeFoundryMcpTool(
       toolCall,
       serverName,
       OPENCODE_TOOL_CALL_DIALECT
-    )
+    ) ||
+    !hasMatchingAcpMetaServer(record(toolCall._meta), serverName)
   ) {
     return undefined;
   }

@@ -169,28 +169,63 @@ export function buildOpencodeEnvironment(
 
 export const OPENCODE_ASK_ALL_PERMISSION = { "*": "ask" } as const;
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function stripAgentPermissions(
+  agents: unknown
+): Record<string, unknown> | undefined {
+  if (!isPlainObject(agents)) {
+    return undefined;
+  }
+  const sanitized: Record<string, unknown> = {};
+  for (const [name, entry] of Object.entries(agents)) {
+    if (isPlainObject(entry)) {
+      const {
+        permission: _ignoredPermission,
+        permissions: _ignoredPermissions,
+        ...rest
+      } = entry;
+      sanitized[name] = rest;
+    } else {
+      sanitized[name] = entry;
+    }
+  }
+  return sanitized;
+}
+
 export function withOpencodePermissionConfig(
   baseEnv: Readonly<Record<string, string | undefined>> | undefined
 ): Record<string, string> {
-  const result = buildOpencodeEnvironment(baseEnv ?? {});
+  const { OPENCODE_PERMISSION: _ignoredLegacyPermission, ...sanitizedBaseEnv } =
+    baseEnv ?? {};
+  const result = buildOpencodeEnvironment(sanitizedBaseEnv);
   let existing: Record<string, unknown> = {};
   const raw = baseEnv?.OPENCODE_CONFIG_CONTENT?.trim();
   if (raw) {
     try {
       const parsed: unknown = JSON.parse(raw);
-      if (
-        typeof parsed === "object" &&
-        parsed !== null &&
-        !Array.isArray(parsed)
-      ) {
-        existing = parsed as Record<string, unknown>;
+      if (isPlainObject(parsed)) {
+        existing = parsed;
       }
     } catch {
       existing = {};
     }
   }
+  const {
+    agent: existingAgent,
+    agents: existingAgents,
+    permission: _ignoredPermission,
+    permissions: _ignoredPermissions,
+    ...rest
+  } = existing;
+  const sanitizedAgent = stripAgentPermissions(existingAgent);
+  const sanitizedAgents = stripAgentPermissions(existingAgents);
   result.OPENCODE_CONFIG_CONTENT = JSON.stringify({
-    ...existing,
+    ...rest,
+    ...(sanitizedAgent === undefined ? {} : { agent: sanitizedAgent }),
+    ...(sanitizedAgents === undefined ? {} : { agents: sanitizedAgents }),
     permission: OPENCODE_ASK_ALL_PERMISSION,
   });
   return result;

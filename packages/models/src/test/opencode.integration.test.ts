@@ -60,7 +60,7 @@ describe.skipIf(!OPENCODE_AVAILABLE)("OpenCode live ACP integration", () => {
         cwd: workDir,
         env,
         modelId,
-        spawn: nodeCliSpawn({ baseEnv: env }),
+        spawn: nodeCliSpawn(),
       });
 
       const permissionRequests: string[] = [];

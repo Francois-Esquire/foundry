@@ -2,6 +2,7 @@ import type { TextGenerator } from "../../text-generator";
 import { createAcpTextGenerator } from "../acp/text-generator";
 import type { CliSpawn } from "../harness/cli-process";
 import { encodeOpencodeModelId } from "./driver";
+import { withOpencodePermissionConfig } from "./env";
 
 const DEFAULT_TIMEOUT_MS = 120_000;
 
@@ -28,7 +29,7 @@ export function createOpencodeTextGenerator(
       : encodeOpencodeModelId(options.modelId, upstreamProvider);
   const inner = createAcpTextGenerator({
     argv: options.argv === undefined ? ["acp"] : [...options.argv],
-    env: options.env ?? {},
+    env: withOpencodePermissionConfig(options.env),
     executable: options.binPath ?? "opencode",
     id: options.id ?? "opencode",
     ...(options.initializeTimeoutMs === undefined
