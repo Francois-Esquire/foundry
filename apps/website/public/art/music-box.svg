@@ -70,11 +70,6 @@
   </g>
   <g transform="translate(55 268) rotate(5.5)">
     <path
-      d="M1 87 92 77l364-95-70 115-356-4Z"
-      fill="url(#shade)"
-      stroke="none"
-    />
-    <path
       d="M70-108Q65-108 66-115L85-244q1-5 7-8l8-3h370q10 0 10 8l-19 129q-1 6-10 10Z"
       fill="#f4f1ea"
     />

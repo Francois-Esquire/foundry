@@ -54,7 +54,7 @@ const phases = [
 <section id="release-run" aria-labelledby="release-heading">
   <div class="invitation">
     <h2 id="release-heading">Who opens <em>the gate?</em></h2>
-    <p>Pick a trigger to start a review of the release notes. Follow the marble as the workflow opens a task and waits for your approval.</p>
+    <p>Pick a trigger to start a review of the release notes. Follow the marble as the workflow opens a task and waits at the gate for your approval.</p>
   </div>
   <div class="toy">
     <div class="board">
@@ -96,6 +96,7 @@ const phases = [
     ))}
     <a class="text-link down" href={`data:text/plain;charset=utf-8,${encodeURIComponent(source)}`} download="review-notes.ts">Download the example <Arrow /></a>
   </div>
+  <slot />
 </section>
 
 <script>

@@ -71,6 +71,9 @@
   color: var(--muted);
   letter-spacing: 0;
 }
+.tui-views code {
+  color: var(--ink);
+}
 .step-copy code {
   display: block;
   margin-top: 5px;
@@ -85,7 +88,7 @@
 .example label:not(:has(:checked)) + .example-source {
   display: none;
 }
-.example-source .external {
+.product-page .source .external {
   display: inline-flex;
   gap: 9px;
 }

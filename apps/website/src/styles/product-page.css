@@ -92,6 +92,9 @@ details[open] summary::after {
 .product-page section h2 + p {
   margin-top: 24px;
 }
+header.product-heading .install {
+  margin-bottom: 18px;
+}
 header.product-heading .actions {
   gap: 8px 24px;
 }
