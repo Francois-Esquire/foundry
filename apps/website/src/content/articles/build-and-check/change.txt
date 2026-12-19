@@ -1,0 +1,72 @@
+import { agent, step, tasks, workflow, worktree } from "@foundry.sh/marbles";
+import { z } from "zod";
+
+export const work = z.object({ task: z.string() });
+export const branchOf = (task: string) => `ranch/${task}`;
+export const trunk = "main";
+
+const builder = agent({
+  name: "builder",
+  prompt:
+    "Write a failing test for each criterion in the task, then make the tests pass. If findings from an earlier attempt are attached, fix those first. Follow the repository's instructions. Commit your work. Do not push.",
+});
+
+export const build = step("build")
+  .input(work)
+  .config({ timeout: "30m" })
+  .do(async ({ task: id }) => {
+    const task = await tasks.get(id);
+    if (!task) {
+      throw new Error(`Task ${id} no longer exists.`);
+    }
+    const brief = [`# ${task.title}`, task.description ?? ""];
+    if (task.metadata.findings) {
+      brief.push(`The last attempt was sent back.\n${task.metadata.findings}`);
+    }
+    await using wt = await worktree.create({
+      base: trunk,
+      branch: branchOf(id),
+      reuse: true,
+    });
+    const start = await wt.git.head();
+    const session = await builder.session({ cwd: wt.root });
+    await session.generate(brief.join("\n\n"));
+    const commit = await wt.git.head();
+    const ahead = await wt.exec(
+      ["git", "merge-base", "--is-ancestor", start, commit],
+      { throwOnError: false }
+    );
+    if (commit === start || ahead.exitCode !== 0 || (await wt.git.isDirty())) {
+      throw new Error(
+        "Expected a new commit on the branch and a clean checkout."
+      );
+    }
+    return { commit };
+  });
+
+const commands = [
+  ["bun", "install", "--frozen-lockfile"],
+  ["bun", "run", "lint"],
+  ["bun", "run", "typecheck"],
+  ["bun", "run", "test"],
+];
+
+export const verify = step("verify")
+  .input(z.object({ commit: z.string() }))
+  .do(async ({ commit }) => {
+    await using wt = await worktree.create({ base: commit });
+    for (const command of commands) {
+      const result = await wt.exec(command, { throwOnError: false });
+      if (result.exitCode !== 0) {
+        return {
+          commit,
+          failed: command.join(" "),
+          log: `${result.stdout}${result.stderr}`.slice(-4000),
+          passed: false,
+        };
+      }
+    }
+    return { commit, failed: "", log: "", passed: true };
+  });
+
+export const change = workflow("change").next(build).next(verify);

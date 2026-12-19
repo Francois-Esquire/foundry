@@ -1,0 +1,30 @@
+import { agent, step, workflow } from "@foundry.sh/marbles";
+import { z } from "zod";
+import { check } from "./checks";
+
+const cause = z.object({
+  file: z.string(),
+  quote: z.string().min(10),
+  summary: z.string(),
+});
+
+const reader = agent({
+  name: "failure-reader",
+  prompt:
+    "Read the output of a failed check. Name the file at fault, quote the one line of output that shows it, and say what broke in a sentence. Do not suggest a fix.",
+});
+
+const explain = step("explain")
+  .input(z.object({ healthy: z.boolean(), log: z.string() }))
+  .do(async ({ healthy, log }) => {
+    if (healthy) {
+      return { healthy };
+    }
+    const { output } = await reader.generate(log, { output: cause });
+    if (!log.includes(output.quote)) {
+      throw new Error("The quoted line is not in the log.");
+    }
+    return { healthy, ...output };
+  });
+
+export const whatBroke = workflow("what-broke").next(check).next(explain);
