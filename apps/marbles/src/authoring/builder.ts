@@ -46,6 +46,8 @@ import {
 } from "./pipeline";
 import { synthesizePipelineSchema } from "./pipeline-schema";
 import type {
+  ArgumentOutputs,
+  ArgumentRecord,
   ChainedConflict,
   ChainedInput,
   Empty,
@@ -271,11 +273,12 @@ function templateCommand(
     fillArgv(args, (values ?? {}) as Readonly<Record<string, unknown>>);
 }
 
-export function step<I = Empty, X = unknown>(
-  name: string,
+export function step<I = Empty, X = unknown, const N extends string = string>(
+  name: N,
   fn: StepFn<I, X>
 ): StepDefinition<I, Exclude<X, Bail<unknown>>, I> & {
   readonly input?: undefined;
+  readonly name: N;
 };
 export function step(name: string): StepBuilder;
 export function step(name: string, fn?: StepFn<never, unknown>): unknown {
@@ -289,6 +292,16 @@ export function step(name: string, fn?: StepFn<never, unknown>): unknown {
 type InlineBranches<P> = Readonly<
   Record<string, StepDefinition<P, unknown, P>>
 >;
+
+type InlineArguments<P> = readonly [
+  StepDefinition<P, unknown, P>,
+  ...StepDefinition<P, unknown, P>[],
+];
+
+type BranchArguments<P> = readonly [
+  StepDefinition<P, unknown, P> | PipelineTarget,
+  ...(StepDefinition<P, unknown, P> | PipelineTarget)[],
+];
 
 interface WorkflowFields {
   readonly config?: WorkflowConfig;
@@ -324,6 +337,18 @@ export interface WorkflowPipeline<I = Empty, O = unknown, R = I>
     RecordInputs<I, B, O>,
     RecordOutputs<B>,
     RecordInputs<R, B, O>
+  >;
+  parallel<const B extends InlineArguments<O>>(
+    ...branches: B | InlineArguments<O>
+  ): WorkflowPipeline<I, ArgumentOutputs<B>, R>;
+  parallel<const B extends BranchArguments<O>>(
+    ...branches: [RecordBranchConflict<R, ArgumentRecord<B>, O>] extends [never]
+      ? B | BranchArguments<O>
+      : [InputConflictError<RecordBranchConflict<R, ArgumentRecord<B>, O>>]
+  ): WorkflowPipeline<
+    RecordInputs<I, ArgumentRecord<B>, O>,
+    ArgumentOutputs<B>,
+    RecordInputs<R, ArgumentRecord<B>, O>
   >;
 }
 
@@ -372,7 +397,25 @@ class WorkflowBuilder<I = Empty, R = Empty> {
     RecordOutputs<B>,
     RecordInputs<R, B, Empty, I>
   >;
-  parallel(branches: unknown): unknown {
+  parallel<const B extends InlineArguments<I>>(
+    ...branches: B | InlineArguments<I>
+  ): WorkflowPipeline<I, ArgumentOutputs<B>, R>;
+  parallel<const B extends BranchArguments<I>>(
+    ...branches: [
+      RecordBranchConflict<R, ArgumentRecord<B>, Empty, I>,
+    ] extends [never]
+      ? B | BranchArguments<I>
+      : [
+          InputConflictError<
+            RecordBranchConflict<R, ArgumentRecord<B>, Empty, I>
+          >,
+        ]
+  ): WorkflowPipeline<
+    RecordInputs<I, ArgumentRecord<B>, Empty, I>,
+    ArgumentOutputs<B>,
+    RecordInputs<R, ArgumentRecord<B>, Empty, I>
+  >;
+  parallel(...branches: readonly unknown[]): unknown {
     return finishPipeline(this.#fields, [toParallelStage(branches)]);
   }
 
@@ -423,8 +466,47 @@ function toNextStage(target: unknown): PipelineStage {
   return { kind: "next", target };
 }
 
-function toParallelStage(branches: unknown): PipelineStage {
-  const record = branches as Readonly<Record<string, unknown>>;
+const RECORD_FORM_HINT =
+  "use the record form to choose keys, as in .parallel({ first: a, second: b })";
+
+function branchesByName(
+  branches: readonly unknown[]
+): Readonly<Record<string, unknown>> {
+  const named = new Map<string, unknown>();
+  for (const branch of branches) {
+    if (!isPipelineTarget(branch)) {
+      throw new TypeError(
+        'workflow.parallel(): every argument is a step or a workflow, as in .parallel(step("Lint", () => ...), step("Run tests", () => ...))'
+      );
+    }
+    const { name } = unwrapTarget(branch);
+    if (name === undefined) {
+      throw new TypeError(
+        `workflow.parallel(): a workflow without a name has no key; ${RECORD_FORM_HINT}`
+      );
+    }
+    if (named.has(name)) {
+      throw new TypeError(
+        `workflow.parallel(): two branches are named ${JSON.stringify(name)}; ${RECORD_FORM_HINT}`
+      );
+    }
+    named.set(name, branch);
+  }
+  return Object.fromEntries(named);
+}
+
+function toParallelStage(branches: readonly unknown[]): PipelineStage {
+  const [first] = branches;
+  if (Array.isArray(first)) {
+    throw new TypeError(
+      "workflow.parallel(): branches are not passed as an array; write .parallel(a, b) or .parallel({ a, b })"
+    );
+  }
+  const record = (
+    branches.length > 1 || isPipelineTarget(first)
+      ? branchesByName(branches)
+      : (first ?? {})
+  ) as Readonly<Record<string, unknown>>;
   const entries = Object.entries(record);
   if (entries.length === 0) {
     throw new Error("workflow.parallel(): expected at least one branch");
@@ -520,7 +602,7 @@ function finishPipeline<I, O, R>(
     parallel: {
       configurable: true,
       enumerable: true,
-      value: (branches: unknown) => {
+      value: (...branches: readonly unknown[]) => {
         trackLockedDeclaration(definition);
         return finishPipeline(fields, [...stages, toParallelStage(branches)]);
       },

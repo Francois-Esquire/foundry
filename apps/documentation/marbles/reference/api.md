@@ -143,6 +143,10 @@ workflow(name)
   .next(target);
 
 workflow(name)
+  .parallel(step("Lint", lint), step("Run tests", test))
+  .next(step("Verdict", (results) => results["Run tests"]));
+
+workflow(name)
   .input(schema)
   .do(async (input) => result);
 ```
@@ -153,6 +157,9 @@ of both forms and the rules for what each stage receives.
 
 - **`.parallel({ a, b })`.** Runs a record of steps or workflows concurrently
   and produces `{ a: OutA; b: OutB }`.
+- **`.parallel(a, b)`.** Takes the branches as arguments and keys the result
+  by each branch's own name. Pass arguments when the step names are the keys
+  you want, and use the record form to choose keys.
 - **`.next(target)`.** Chains one step, workflow, or `.with(...)` binding after
   the previous stage.
 - **`.do(async (input) => ...)`.** Runs the whole workflow as one durable body.

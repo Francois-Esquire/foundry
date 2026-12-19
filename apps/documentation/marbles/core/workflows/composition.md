@@ -56,6 +56,22 @@ export const checks = workflow("checks")
   parallel branch fails, Marbles aborts its siblings and waits for them to
   settle before reporting the failure. A branch that suspends on `run.ask`
   suspends the parent while siblings finish.
+- **`.parallel(a, b)`.** Takes the branches as arguments and keys the result
+  by each branch's own name. Pass arguments when the step names are the keys
+  you want, and use the record form to choose keys.
+
+  ```ts
+  workflow("checks")
+    .parallel(
+      step("Lint", () => run.exec(["bun", "run", "lint"])),
+      step("Run tests", () => run.exec(["bun", "run", "test"]))
+    )
+    .next(
+      step("Verdict", (results) => ({
+        passed: results.Lint.exitCode + results["Run tests"].exitCode === 0,
+      }))
+    );
+  ```
 - **Binding arguments with `step.with(...)`.** Pre-bind static arguments
   (`buildPkg.with({ name: "core" })`) or derive them from workflow input
   (`runTests.with((input: { headSha: string }) => ({ commit: input.headSha }))`)

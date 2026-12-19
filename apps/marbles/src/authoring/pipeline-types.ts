@@ -121,6 +121,21 @@ export type RecordOutputs<B extends Readonly<Record<string, PipelineTarget>>> =
     -readonly [K in keyof B]: TargetOutput<B[K]>;
   }>;
 
+type BranchName<T> = T extends { readonly name: infer N extends string }
+  ? N
+  : string;
+
+export type ArgumentRecord<B extends readonly PipelineTarget[]> = {
+  readonly [K in keyof B & `${number}`]: B[K];
+};
+
+export type ArgumentOutputs<B extends readonly PipelineTarget[]> =
+  string extends BranchName<B[number]>
+    ? Record<string, TargetOutput<B[number]>>
+    : Simplify<{
+        [T in B[number] as BranchName<T>]: TargetOutput<T>;
+      }>;
+
 type PrevRecordKeys<PrevO> =
   IsEmptyInput<PrevO> extends true
     ? never

@@ -20,6 +20,12 @@ const REQUIRED_LABEL = /label/;
 const NEXT_NOT_A_STEP = "workflow.next(): give it a step or a workflow";
 const BRANCH_NOT_A_STEP =
   'workflow.parallel(): branch "diff" is not a step or a workflow';
+const BRANCHES_SHARE_A_NAME =
+  'workflow.parallel(): two branches are named "Same"; use the record form to choose keys';
+const BRANCH_HAS_NO_NAME =
+  "workflow.parallel(): a workflow without a name has no key; use the record form to choose keys";
+const BRANCHES_AS_ARRAY =
+  "workflow.parallel(): branches are not passed as an array";
 const STEP_NEEDS_NAME = "step(): give it a name";
 const WORKFLOW_NEEDS_NAME = "workflow(): give it a name, as in";
 const EXPECTED_NUMBER = /Expected number|expected number/i;
@@ -393,6 +399,47 @@ describe("workflow pipeline composition", () => {
       >
     >();
 
+    const pickSize = step("Pick size")
+      .input(z.object({ Size: z.number() }))
+      .do(({ Size }) => Size * 2);
+    const named = workflow("named")
+      .input(z.object({ seed: z.number() }))
+      .parallel(
+        step("Lint", ({ seed }) => seed + 1),
+        step("Run tests", ({ seed }) => `ran ${seed}`)
+      )
+      .next(
+        step("Sum up", (checks) => {
+          expectTypeOf(checks).toEqualTypeOf<{
+            Lint: number;
+            "Run tests": string;
+          }>();
+          return { text: `${checks["Run tests"]} after ${checks.Lint}` };
+        })
+      )
+      .parallel(
+        step("Size", (summary) => summary.text.length),
+        step("Echo", (summary) => summary.text)
+      )
+      .next(pickSize);
+    expectTypeOf(named).toMatchTypeOf<
+      WorkflowPipeline<{ seed: number }, number, { seed: number }>
+    >();
+    const namedMixed = workflow("named-mixed")
+      .next(step("Draft", () => ({ text: "draft" })))
+      .parallel(
+        shout,
+        chain.with({ pr: 3 }),
+        step("Measure", (draft) => draft.text.length)
+      );
+    expectTypeOf(namedMixed).toMatchTypeOf<
+      WorkflowPipeline<
+        Record<string, never>,
+        Record<string, number | string>,
+        Record<string, never>
+      >
+    >();
+
     const countLines = step(
       "Count lines",
       (diff: { stdout: string }) => diff.stdout.split("\n").length
@@ -500,6 +547,19 @@ describe("workflow pipeline composition", () => {
       // @ts-expect-error branch `a` is a number
       .next(step("B", ({ a }) => a.toUpperCase()));
 
+    workflow("wrong-named-branch")
+      .parallel(step("A", () => 1))
+      // @ts-expect-error no branch is named `B`
+      .next(step("C", (results) => results.B));
+    workflow("wrong-named-fan")
+      .next(step("Number", () => 3))
+      // @ts-expect-error a number is not the string the first branch takes
+      .parallel(takeText, takeNumber);
+    workflow("short-named-fan")
+      .next(step("Half", () => ({ a: 1 })))
+      // @ts-expect-error the previous result has no `b`, and no schema asks the workflow for it
+      .parallel(takePair, tag);
+
     const notAStep = () => 1;
     expect(
       // @ts-expect-error a bare function is not a step
@@ -521,6 +581,28 @@ describe("workflow pipeline composition", () => {
       () => chain.parallel({ diff: notAStep }),
       "bare function branch mid-chain"
     ).toThrow(BRANCH_NOT_A_STEP);
+    expect(
+      () =>
+        workflow("same-names").parallel(
+          step("Same", () => 1),
+          step("Same", () => 2)
+        ),
+      "two argument branches with one name"
+    ).toThrow(BRANCHES_SHARE_A_NAME);
+    expect(
+      () => chain.parallel(workflow().next(step("Inner", () => 1)), shout),
+      "an argument branch that is a workflow without a name"
+    ).toThrow(BRANCH_HAS_NO_NAME);
+    expect(
+      // @ts-expect-error a parallel stage has at least one branch
+      () => workflow("no-branches").parallel(),
+      "no branches at all"
+    ).toThrow("workflow.parallel(): expected at least one branch");
+    expect(
+      // @ts-expect-error branches are arguments or a record, never an array
+      () => workflow("array-branches").parallel([takeText]),
+      "branches in an array"
+    ).toThrow(BRANCHES_AS_ARRAY);
     expect(() => step(""), "empty step name").toThrow(STEP_NEEDS_NAME);
     expect(() => step("  "), "blank step name").toThrow(STEP_NEEDS_NAME);
     for (const blank of ["", "   ", 7 as unknown as string]) {
@@ -541,7 +623,16 @@ describe("workflow pipeline composition", () => {
     ).toBeUndefined();
 
     const engine = await startEngine({
-      collect: [chain, fan, body, mixed, byReference, givenInput],
+      collect: [
+        chain,
+        fan,
+        body,
+        mixed,
+        named,
+        namedMixed,
+        byReference,
+        givenInput,
+      ],
       print: () => undefined,
       root,
     });
@@ -567,6 +658,14 @@ describe("workflow pipeline composition", () => {
       engine.run("mixed", {}),
       "the schema branch's workflow input key is required at launch"
     ).rejects.toThrow(REQUIRED_LABEL);
+    expect(
+      await engine.run("named", { seed: 4 }),
+      "argument branches are keyed by their names, for an inline step and for a schema step"
+    ).toBe(26);
+    expect(
+      await engine.run("named-mixed", {}),
+      "a schema step, a bound workflow and an inline step as argument branches"
+    ).toEqual({ chain: "9 characters", Measure: 5, Shout: "DRAFT" });
     expect(
       await engine.run("by-reference", {}),
       "a step without a schema passed by reference takes the previous result"
