@@ -3,7 +3,6 @@ import { z } from "zod";
 
 import { step, workflow } from "~/authoring/builder";
 import { Catalog } from "~/authoring/catalog";
-import { isLockedNode } from "~/lib/definitions";
 import { declared } from "../helpers/engine";
 
 const ALREADY_REGISTERED = /already registered/;
@@ -30,8 +29,8 @@ describe("definitions and locking", () => {
       .input(z.object({ a: z.number() }))
       .do((input) => input.a);
     const outer = workflow("outer").parallel({ a: inner }).next(parent);
-    const node = await outer.setup({});
-    expect(isLockedNode(node)).toBe(true);
+    const node = outer.setup({});
+    expect(node.kind).toBe("node");
     expect(node.mode).toBe("parallel");
     expect(
       node.children.map(([key, child]) => [key, child.definition])

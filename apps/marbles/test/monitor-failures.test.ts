@@ -2,7 +2,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { monitor, run, step } from "@foundry.sh/marbles";
+import { monitor, run, step, workflow } from "@foundry.sh/marbles";
 import { Catalog } from "@foundry.sh/marbles/lib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -14,7 +14,6 @@ import { triggerRows } from "~/tui/state/dashboard-rows";
 import { hostWorkspace } from "~/workspace/host";
 
 import { declared, startEngine } from "./helpers/engine";
-import { locked, lockedWorkflow } from "./helpers/locked";
 import {
   createMonitorHarness,
   httpSpec,
@@ -80,19 +79,20 @@ describe("monitor failure tracking and retries", () => {
     const root = temporaryDirectory("marbles-mon-");
     const state = temporaryDirectory("marbles-mon-state-");
     writeFileSync(join(root, "guide.md"), "one\n");
-    let setups = 0;
+    let checks = 0;
     const bodies: string[] = [];
     const ship = step("ship").do(() => {
       bodies.push("shipped");
       return "shipped";
     });
-    const flaky = lockedWorkflow("flaky", () => {
-      setups += 1;
-      if (setups === 1) {
-        throw new Error("not yet");
-      }
-      return locked(ship);
-    });
+    const flaky = workflow("flaky")
+      .input(
+        z.object({}).refine(() => {
+          checks += 1;
+          return checks > 1;
+        }, "not yet")
+      )
+      .next(ship);
     const watched = monitor("**/*.md").do(flaky);
     const collected = Catalog.collect([ship, flaky, watched]);
     harness.hostIn(root, state);
@@ -111,7 +111,11 @@ describe("monitor failure tracking and retries", () => {
         rollSchedule(engine, schedule, { print: () => undefined })
       ).rejects.toThrow("not yet");
       expect(await harness.hosted.triggers.monitorState(key)).toMatchObject({
-        failure: { count: 1, error: "not yet", stage: "launch" },
+        failure: {
+          count: 1,
+          error: '"flaky" input: not yet',
+          stage: "launch",
+        },
         pending: { workflow: "flaky" },
       });
       await expect(

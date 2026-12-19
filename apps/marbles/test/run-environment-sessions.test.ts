@@ -36,7 +36,7 @@ import { Ledger } from "~/lib/runs/ledger";
 import { RunScopes } from "~/lib/runs/scope";
 import { startEngine } from "./helpers/engine";
 import { openFeed } from "./helpers/feed";
-import { locked, lockedWorkflow } from "./helpers/locked";
+import { lockedWorkflow } from "./helpers/locked";
 import { temporaryDirectory } from "./helpers/temporary";
 
 const engines: Engine[] = [];
@@ -48,6 +48,16 @@ afterEach(async () => {
     releaseEngine(engine);
   }
 });
+
+function worktreesOf(repo: string): string[] {
+  return execFileSync("git", ["worktree", "list", "--porcelain"], {
+    cwd: repo,
+    encoding: "utf8",
+  })
+    .split("\n")
+    .filter((line) => line.startsWith("worktree "))
+    .map((line) => line.slice("worktree ".length));
+}
 
 function initGitRepo(dir: string): void {
   mkdirSync(dir, { recursive: true });
@@ -1488,19 +1498,13 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
 
     const wsB = workspace({ path: "../repo-b" });
 
-    let childSetupWorkspaceRoot: string | undefined;
     const childLeaf = step("child-leaf").do(() => ({
       cwd: run.cwd,
       ws: workspace.current.root,
     }));
-    const childWfB = lockedWorkflow(
-      "child-wf-b",
-      () => {
-        childSetupWorkspaceRoot = workspace.current.root;
-        return locked(childLeaf);
-      },
-      { config: { sandbox: false, workspace: wsB, worktree: false } }
-    );
+    const childWfB = workflow("child-wf-b")
+      .config({ sandbox: false, workspace: wsB, worktree: false })
+      .next(childLeaf);
 
     const plainDynamicStep = step("plain-dynamic-step").do(() => ({
       cwd: run.cwd,
@@ -1540,11 +1544,14 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
       .parallel({ fromA: callerInA, fromOverride: overriddenCaller })
       .next(collectStep);
 
+    let knownWorktrees: readonly string[] = [];
+    const newWorktree = () =>
+      worktreesOf(repoA).find((path) => !knownWorktrees.includes(path));
     let failedAlwaysWt: string | undefined;
     const failSetupAlwaysWf = lockedWorkflow(
       "fail-setup-always",
       () => {
-        failedAlwaysWt = worktree.current?.root;
+        failedAlwaysWt = newWorktree();
         throw new Error("boom in always setup");
       },
       { config: { sandbox: false, worktree: { cleanup: "always" } } }
@@ -1553,7 +1560,7 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     const failSetupOnSuccessWf = lockedWorkflow(
       "fail-setup-on-success",
       () => {
-        failedOnSuccessWt = worktree.current?.root;
+        failedOnSuccessWt = newWorktree();
         throw new Error("boom in on-success setup");
       },
       { config: { sandbox: false, worktree: { cleanup: "on-success" } } }
@@ -1617,10 +1624,6 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
       };
     };
     expect(parentOut.fromA.callerWs).toBe(repoA);
-    expect(
-      childSetupWorkspaceRoot,
-      "dynamic child workflow setup saw its own workspace (repoB)"
-    ).toBe(repoB);
     expect(parentOut.fromA.childBOut.ws).toBe(repoB);
     expect(
       parentOut.fromOverride.dynStepOut,
@@ -1631,6 +1634,7 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
       "dynamically invoked workflow inherited calling step override (repoB)"
     ).toEqual({ cwd: repoB, ws: repoB });
 
+    knownWorktrees = worktreesOf(repoA);
     await expect(run.invoke(failSetupAlwaysWf)).rejects.toThrow(
       "boom in always setup"
     );
@@ -1643,6 +1647,7 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
       "cleanup: always removed worktree when initial setup threw"
     ).toBe(false);
 
+    knownWorktrees = worktreesOf(repoA);
     await expect(run.invoke(failSetupOnSuccessWf)).rejects.toThrow(
       "boom in on-success setup"
     );

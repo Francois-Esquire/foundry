@@ -160,14 +160,14 @@ describe("a workflow locked inside another", () => {
     const shout = step("shout")
       .input(z.object({ text: z.string() }))
       .do((input) => input.text.toUpperCase());
-    const greet = lockedWorkflow(
-      "greet",
-      (input: { name: string }) => {
-        order.push(`setup ${input.name}`);
-        return locked<string>(shout, {}, { text: `hi ${input.name}` });
-      },
-      { input: z.object({ name: z.string() }) }
-    );
+    const greet = workflow("greet")
+      .input(z.object({ name: z.string() }))
+      .next(
+        shout.with((input) => {
+          order.push(`setup ${input.name}`);
+          return { text: `hi ${input.name}` };
+        })
+      );
     const wrap = step("wrap", (greeting: string) => `[${greeting}]`);
     const outer = workflow("greeting")
       .parallel({ name: fetchName })
@@ -321,7 +321,7 @@ describe("a workflow locked inside another", () => {
 
 describe("a nested workflow's run", () => {
   function suspendingTree() {
-    const counts = { approve: 0, before: 0, prep: 0, setup: 0 };
+    const counts = { approve: 0, before: 0, prep: 0 };
     const before = step("before").do(() => {
       counts.before += 1;
       return "ready";
@@ -337,18 +337,10 @@ describe("a nested workflow's run", () => {
         const { approved } = await run.ask.approval({ title: "Ship it?" });
         return `${input.state} ${input.prepared}: ${approved ? "shipped" : "held"}`;
       });
-    const gate = lockedWorkflow(
-      "gate",
-      (input: { state: string }) => {
-        counts.setup += 1;
-        return locked<string>(
-          approve,
-          { prepared: locked(prep) },
-          { state: input.state }
-        );
-      },
-      { input: z.object({ state: z.string() }) }
-    );
+    const gate = workflow("gate")
+      .input(z.object({ state: z.string() }))
+      .parallel({ prepared: prep })
+      .next(approve);
     const report = step("report")
       .input(z.object({ outcome: z.string() }))
       .do((input) => `report ${input.outcome}`);
@@ -393,7 +385,7 @@ describe("a nested workflow's run", () => {
       ).toBe("suspended")
     );
     await one.dispose();
-    expect(first.counts).toEqual({ approve: 1, before: 1, prep: 1, setup: 1 });
+    expect(first.counts).toEqual({ approve: 1, before: 1, prep: 1 });
 
     first = suspendingTree();
     const lines: string[] = [];
@@ -414,7 +406,7 @@ describe("a nested workflow's run", () => {
       expect(record?.status).toBe("complete");
       expect(record?.output).toBe("report ready prepared: shipped");
     });
-    expect(first.counts).toEqual({ approve: 1, before: 0, prep: 0, setup: 1 });
+    expect(first.counts).toEqual({ approve: 1, before: 0, prep: 0 });
   });
 
   it("uses saved outputs from sequential synchronous children after restart", async () => {

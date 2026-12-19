@@ -19,7 +19,6 @@ import { TASKS } from "~/lib/events/source";
 import { testEngine } from "./helpers/engine";
 import { CODEX } from "./helpers/harnesses";
 import { testHome } from "./helpers/home";
-import { locked, lockedWorkflow } from "./helpers/locked";
 import { startScheduler } from "./helpers/schedules";
 import { temporaryDirectory } from "./helpers/temporary";
 
@@ -188,18 +187,12 @@ it("retains values across history pruning, database reopen, and overlapping engi
   await third.dispose();
 });
 
-it("establishes contexts for workflow setup, agents and observers after await", async () => {
+it("establishes contexts for agents and observers after await", async () => {
   let calls = 0;
   const compute = () => {
     calls += 1;
     return calls;
   };
-  const leaf = step("leaf").do(() => "done");
-  const flow = lockedWorkflow("flow", async () => {
-    await Promise.resolve();
-    await durable(compute);
-    return locked(leaf);
-  });
   const recipe = agent("recipe", async () => {
     await Promise.resolve();
     const value = await durable(compute);
@@ -208,7 +201,6 @@ it("establishes contexts for workflow setup, agents and observers after await", 
   const seen: number[] = [];
   const engine = testEngine();
   engines.push(engine);
-  engine.define(flow);
   engine.observe(
     TASKS,
     async () => {
@@ -218,17 +210,14 @@ it("establishes contexts for workflow setup, agents and observers after await", 
     { name: "watch" }
   );
   await engine.start();
-  expect(await engine.execute(flow, {})).toBe("done");
-  expect(await engine.execute(flow, {})).toBe("done");
-  expect(calls, "workflow setup reused").toBe(1);
   await engine.agents.session(recipe);
   await engine.agents.session(recipe);
-  expect(calls, "agent reused in its own context").toBe(2);
+  expect(calls, "agent reused in its own context").toBe(1);
   const tasks = new Tasks({ store: engine.taskStore });
   await tasks.create({ title: "one" });
   await tasks.create({ title: "two" });
-  await vi.waitFor(() => expect(seen).toEqual([3, 3]));
-  expect(calls, "observer reused in its own context").toBe(3);
+  await vi.waitFor(() => expect(seen).toEqual([2, 2]));
+  expect(calls, "observer reused in its own context").toBe(2);
 });
 
 it("reuses durable values during real schedule occurrences and monitor callbacks", async () => {
@@ -498,32 +487,6 @@ it("dynamic child retains value across parent retries", async () => {
   await engine.start();
   expect(await engine.execute(parent, {})).toBe(1);
   expect(calls).toBe(1);
-});
-it("nested workflow setups isolate sibling contexts", async () => {
-  let calls = 0;
-  const helper = () =>
-    durable(() => {
-      calls += 1;
-      return calls;
-    });
-  const leaf = step("leaf").do(() => 1);
-  const alpha = lockedWorkflow("alpha", async () => {
-    await helper();
-    return locked(leaf);
-  });
-  const beta = lockedWorkflow("beta", async () => {
-    await helper();
-    return locked(leaf);
-  });
-  const last = step("last").do(() => calls);
-  const root = lockedWorkflow("root", () =>
-    locked(last, { a: locked(alpha), b: locked(beta) })
-  );
-  const engine = regressionEngine();
-  engine.define(root);
-  await engine.start();
-  await engine.execute(root, {});
-  expect(calls).toBe(2);
 });
 it("surviving waiter can use captured helpers in the durable execution", async () => {
   const entered = Promise.withResolvers();

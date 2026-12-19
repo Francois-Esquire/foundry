@@ -36,7 +36,6 @@ import { inContext } from "~/lib/runs/context";
 import type { RunEvent } from "~/lib/runs/records";
 import { startEngine, testEngine } from "./helpers/engine";
 import { openFeed } from "./helpers/feed";
-import { locked, lockedWorkflow } from "./helpers/locked";
 import type { TestMachine } from "./helpers/records";
 import { testMachine } from "./helpers/records";
 
@@ -607,79 +606,6 @@ describe("an unnamed .enqueue() on replay", () => {
         make(body === 1 ? "kept" : "changed")
       )
     ).resolves.toEqual({ bodies: 2, output: "kept" });
-  });
-
-  it("numbers a body's definitions apart from a nested workflow's setup that replay skips", async () => {
-    let launches = 0;
-    function make(value: string) {
-      return workflow().do(() => {
-        launches += 1;
-        return value;
-      });
-    }
-    const leaf = step("setup-leaf").do(() => "leaf");
-    const child = lockedWorkflow("setup-child", () => {
-      make("in-setup");
-      return locked(leaf);
-    });
-    let bodies = 0;
-    const parent = step("setup-then-launch").do(async () => {
-      bodies += 1;
-      await run.invoke(child);
-      const launched = await run.enqueue(make("after-setup"));
-      await run.ask.question({ title: "Again?" });
-      return launched.id;
-    });
-    const engine = isolated("setup-then-launch");
-    await engine.start();
-    const running = engine.execute<string>(parent, {});
-    await answerOpen(engine);
-    const id = await running;
-    await vi.waitFor(async () =>
-      expect((await engine.readRun(id))?.status).toBe("complete")
-    );
-    expect(bodies).toBe(2);
-    expect(launches).toBe(1);
-    expect((await engine.readRun(id))?.output).toBe("after-setup");
-  });
-
-  it("claims a setup's definitions in setup and a body's in that body, either way they nest", async () => {
-    const seen: string[] = [];
-    const record = (definition: object) =>
-      seen.push((identityOf(definition) ?? "").split(":")[0] ?? "");
-    const probe = step("nested-probe").do(() => {
-      record(workflow().do(() => "probe"));
-      return "probed";
-    });
-    const child = lockedWorkflow("nesting-child", async () => {
-      record(workflow().do(() => "setup"));
-      await run.invoke(probe);
-      return locked(probe);
-    });
-    const outer = step("nesting-outer").do(async () => {
-      record(workflow().do(() => "outer"));
-      return await run.invoke(child);
-    });
-    const engine = isolated("nesting-outer");
-    await engine.start();
-    await expect(engine.execute(outer, {})).resolves.toBe("probed");
-    expect(seen).toEqual(["run", "setup", "run", "run"]);
-  });
-
-  it("claims a locked nested workflow's setup definitions in setup", async () => {
-    const seen: string[] = [];
-    const leaf = step("locked-leaf").do(() => "leaf");
-    const inner = lockedWorkflow("locked-inner", () => {
-      seen.push(
-        (identityOf(workflow().do(() => "x")) ?? "").split(":")[0] ?? ""
-      );
-      return locked(leaf);
-    });
-    const outer = workflow("locked-outer").next(inner);
-    const engine = isolated("locked-outer");
-    await engine.start();
-    await expect(engine.execute(outer, {})).resolves.toBe("leaf");
-    expect(seen).toEqual(["setup"]);
   });
 
   it("numbers each source load's definitions on its own, however loads interleave", async () => {

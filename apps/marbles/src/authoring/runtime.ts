@@ -590,10 +590,6 @@ export function ownRun(): Current | undefined {
   return ambient.currentRun.get();
 }
 
-export function activeSetupCounters(): Map<string, number> | undefined {
-  return ambient.setupCounters.get();
-}
-
 function hostless(
   word: string,
   verb: "enqueue" | "read",

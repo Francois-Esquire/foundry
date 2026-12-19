@@ -7,7 +7,6 @@ import { setHost } from "~/authoring/runtime";
 import type { Engine } from "~/lib/engine";
 import { TASKS } from "~/lib/events/source";
 import { testEngine } from "../helpers/engine";
-import { locked } from "../helpers/locked";
 
 const engines: Engine[] = [];
 
@@ -439,38 +438,6 @@ describe("an engine that has begun to retire", () => {
         },
         kind: "step",
         name: "parent",
-      });
-      await engine.start();
-      const launching_ = engine.launch("parent", {});
-      await entered.promise;
-      const retiring = engine.retire(successor());
-      gate.resolve();
-      const parent = await launching_;
-      expect(await seen.promise).toBe(42);
-      expect(await outcome(parent.result)).toBe("done");
-      await (await retiring).ended;
-    });
-
-    it("runs a child a workflow's setup launches", async () => {
-      const engine = engineHere();
-      const gate = Promise.withResolvers<void>();
-      const entered = Promise.withResolvers<void>();
-      const seen = Promise.withResolvers<unknown>();
-      engine.task({ name: "child", pool: "child", run: () => 42 });
-      const leaf = step("leaf").do(() => "done");
-      engine.define({
-        kind: "workflow",
-        name: "parent",
-        setup: async () => {
-          entered.resolve();
-          await gate.promise;
-          seen.resolve(
-            await outcome(
-              engine.launch<number>("child", {}).then((child) => child.result)
-            )
-          );
-          return locked(leaf);
-        },
       });
       await engine.start();
       const launching_ = engine.launch("parent", {});

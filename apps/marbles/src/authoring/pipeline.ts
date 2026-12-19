@@ -56,11 +56,27 @@ function takesPreviousResult(target: PipelineTarget): boolean {
   return definition.kind === "step" && definition.input === undefined;
 }
 
+function valuesLaidOverPreviousResult(
+  target: PipelineTarget
+): Readonly<Record<string, unknown>> | undefined {
+  const definition = unwrapTarget(target);
+  return isBoundDefinition(target) &&
+    target.binding.kind === "literal" &&
+    definition.kind === "step" &&
+    definition.input === undefined
+    ? target.binding.values
+    : undefined;
+}
+
 function resolveStaticTargetLiteral(
   target: PipelineTarget,
   workflowInput: Readonly<Record<string, unknown>>
 ): Record<string, unknown> {
   const definition = unwrapTarget(target);
+  const laidOver = valuesLaidOverPreviousResult(target);
+  if (laidOver !== undefined) {
+    return { ...rawPipelineInputOf(workflowInput), ...laidOver };
+  }
   if (isBoundDefinition(target) && target.binding.kind === "literal") {
     return {
       ...pickForDefinition(definition, workflowInput),
@@ -81,6 +97,15 @@ async function resolveTargetLiteral(
   const definition = unwrapTarget(target);
   if (previous !== undefined && takesPreviousResult(target)) {
     return previous.value as Record<string, unknown>;
+  }
+  const laidOver = valuesLaidOverPreviousResult(target);
+  if (previous !== undefined && laidOver !== undefined) {
+    if (!isRecord(previous.value)) {
+      throw new Error(
+        `step "${definition.name}": .with({ ... }) needs an object result from the previous stage`
+      );
+    }
+    return { ...previous.value, ...laidOver };
   }
   const prevRecord =
     previous !== undefined && isRecord(previous.value)

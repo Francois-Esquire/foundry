@@ -542,6 +542,16 @@ describe("workflow pipeline composition", () => {
           .input(z.object({ extra: z.string(), out: z.number() }))
           .do((second) => second)
       );
+    const boundAfter = workflow("bound-after")
+      .input(z.object({ seed: z.number() }))
+      .next(step("Half a pair", () => ({ a: 1 })))
+      .next(takePair.with({ b: "hi" }));
+    const boundFirst = workflow("bound-first")
+      .input(z.object({ a: z.number() }))
+      .next(takePair.with({ b: "first" }));
+    const boundAfterText = workflow("bound-after-text")
+      .next(step("Plain text", () => "plain"))
+      .next(takePair.with({ b: "hi" }));
     workflow("wrong-branch")
       .parallel({ a: step("A", () => 1) })
       // @ts-expect-error branch `a` is a number
@@ -632,6 +642,9 @@ describe("workflow pipeline composition", () => {
         namedMixed,
         byReference,
         givenInput,
+        boundAfter,
+        boundFirst,
+        boundAfterText,
       ],
       print: () => undefined,
       root,
@@ -677,6 +690,20 @@ describe("workflow pipeline composition", () => {
     expect(given, "what the first step was given").toEqual([
       { extra: "e", seed: 42 },
     ]);
+    expect(
+      await engine.run("bound-after", { seed: 4 }),
+      "a step without a schema bound with values takes the previous result under them"
+    ).toEqual({ a: 1, b: "hi" });
+    expect(
+      await engine.run("bound-first", { a: 7 }),
+      "a first step without a schema bound with values takes the workflow input under them"
+    ).toEqual({ a: 7, b: "first" });
+    await expect(
+      engine.run("bound-after-text", {}),
+      "values cannot be laid over a previous result that is not an object"
+    ).rejects.toThrow(
+      'step "Take pair": .with({ ... }) needs an object result from the previous stage'
+    );
     await expect(
       engine.run("given-input", { extra: 5, seed: 42 }),
       "a key a later schema names is still validated"

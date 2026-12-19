@@ -163,24 +163,17 @@ describe("trees", () => {
     );
   });
 
-  it("a workflow's setup runs each time and returns the tree", async () => {
-    let setups = 0;
+  it("a workflow builds its tree from each launch's input", async () => {
     const echo = step("echo")
       .input(z.object({ task: z.string() }))
       .do((input) => input.task.toUpperCase());
-    const ship = lockedWorkflow(
-      "ship",
-      (input: { task: string }) => {
-        setups += 1;
-        return locked(echo, {}, { task: input.task });
-      },
-      { input: z.object({ task: z.string() }) }
-    );
+    const ship = workflow("ship")
+      .input(z.object({ task: z.string() }))
+      .next(echo);
     const first = await launch(ship, { task: "a" });
     await expect(first.wf.run()).resolves.toBe("A");
     const second = await launch(ship, { task: "b" });
     await expect(second.wf.run()).resolves.toBe("B");
-    expect(setups).toBe(2);
   });
 
   it("a finished child is skipped when a suspended sibling resumes", async () => {
@@ -456,12 +449,6 @@ describe("trees", () => {
     await expect(
       factoryFor(named(typed), () => bindings, scopes)({ n: "x" }, undefined)
     ).rejects.toThrow(TYPED_INPUT);
-    const broken = lockedWorkflow("broken", () => {
-      throw new Error("no tree today");
-    });
-    await expect(
-      factoryFor(named(broken), () => bindings, scopes)({}, undefined)
-    ).rejects.toThrow("no tree today");
     expect(scopes.size).toBe(0);
   });
 

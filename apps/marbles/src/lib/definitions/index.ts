@@ -3,9 +3,7 @@ import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { ExecutionConfig } from "~/lib/definitions/types";
 
 export type StepFn<I, O> = (input: I) => O | Promise<O>;
-export type SetupFn<I, O = unknown> = (
-  input: I
-) => LockedNode<O> | Promise<LockedNode<O>>;
+export type SetupFn<I, O = unknown> = (input: I) => LockedNode<O>;
 
 export interface LockedNode<O = unknown> {
   readonly __output?: O;
@@ -107,15 +105,6 @@ export function isDefinition(value: unknown): value is AnyDefinition {
     value.kind === "workflow" &&
     "setup" in value &&
     typeof value.setup === "function"
-  );
-}
-
-export function isLockedNode(value: unknown): value is LockedNode {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "kind" in value &&
-    value.kind === "node"
   );
 }
 

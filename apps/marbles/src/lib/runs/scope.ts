@@ -62,8 +62,6 @@ function scoped<T>(variable: ContextVariable<T>) {
 
 export const current = scoped(ambient.currentRun);
 
-export const setupCounters = scoped(ambient.setupCounters);
-
 export function workingDirectory(fallback: string): string {
   return current.getStore()?.cwd ?? fallback;
 }

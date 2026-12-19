@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it } from "vitest";
-import { step } from "~/authoring/builder";
+import { step, workflow } from "~/authoring/builder";
 import { feed } from "~/authoring/feed";
 import { agent } from "~/authoring/resources";
 import { run as ambientRun } from "~/authoring/run";
@@ -23,7 +23,6 @@ import { dashboardSnapshot } from "~/workspace/snapshot";
 import { stepUsages, totalOf, workspaceUsage } from "~/workspace/usage";
 import { durableSessions } from "./helpers/durable-sessions";
 import { startEngine } from "./helpers/engine";
-import { locked, lockedWorkflow } from "./helpers/locked";
 import { putStoredFact, storedUsage } from "./helpers/usage-store";
 
 const engines: Engine[] = [];
@@ -602,7 +601,7 @@ it("an unattributed turn counts in the workspace and its agent's totals, and is 
   expect(costCell(workflowTotal("during"))).toBe("~$1.00+?");
 });
 
-it("a workflow's setup lines stay in Logs with their run and no step; body lines appear once with their step; neither is Marbles' own", async () => {
+it("a workflow's mapper lines stay in Logs with their run and no step; body lines appear once with their step; neither is Marbles' own", async () => {
   const diagnostics = new Diagnostics();
   const statuses: string[] = [];
   const output = hostOutput(diagnostics, (line) => statuses.push(line));
@@ -611,11 +610,13 @@ it("a workflow's setup lines stay in Logs with their run and no step; body lines
     feed.log("[worker] body");
     return 1;
   });
-  const flow = lockedWorkflow("flow", () => {
-    feed.log("plain setup");
-    feed.log("[worker] setup");
-    return locked(body);
-  });
+  const flow = workflow("flow").next(
+    body.with(() => {
+      feed.log("plain setup");
+      feed.log("[worker] setup");
+      return {};
+    })
+  );
   const engine = await startEngine({
     collect: [body, flow],
     log: output.log,

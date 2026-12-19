@@ -195,7 +195,7 @@ Source responsibilities and dependency boundaries:
   author wrote runs it as that context (`withinContext`, which leaves a
   run scope inherited from another engine's run): a step's whole
   execution, schemas and body (`lib/definitions/tree.ts`, `materialize`), its retry
-  decision, a launch's input schema and a workflow's setup (`factoryFor`),
+  decision, a launch's input schema (`factoryFor`),
   a host task's body (`lib/runs/index.ts`), each observer (`Delivery`), every
   session the agents manager opens, whichever entry opens it
   (`openSession`: an agent's own function, and each turn's output

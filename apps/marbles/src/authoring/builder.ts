@@ -2,7 +2,6 @@ import { canonicalizeJson } from "@foundry/lib/json";
 import type { Bail } from "@foundry/workflows/types";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import {
-  activeSetupCounters,
   claimLoadDefinition,
   ownRun,
   trackCreatedDeclaration,
@@ -88,12 +87,6 @@ function anonymousIdentity(
 ): string {
   const source = sourceText ?? definition.setup.toString();
   const hash = sha256HexSync(`${definition.kind}:${source}`).slice(0, 16);
-  const setup = activeSetupCounters();
-  if (setup !== undefined) {
-    const occurrence = setup.get("definition") ?? 0;
-    setup.set("definition", occurrence + 1);
-    return `setup:definition#${String(occurrence)}:${hash}`;
-  }
   const running = ownRun();
   if (running !== undefined) {
     const { occurrence } = running.scope.claim(running.frame, "definition");

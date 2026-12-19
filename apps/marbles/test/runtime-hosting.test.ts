@@ -353,8 +353,10 @@ describe("every place an engine calls an author's code", () => {
       input: probingSchema(seen.launch),
       kind: "workflow",
       name: "flow",
-      setup: async () => {
-        seen.setup.push(await reachedEngine());
+      setup: () => {
+        seen.setup.push(
+          activeContext() === old.context ? old : "not the engine's work"
+        );
         return {
           children: [
             [
@@ -455,8 +457,8 @@ describe("every place an engine calls an author's code", () => {
       input: probingSchema(seen),
       kind: "workflow",
       name: "flow-on-next",
-      setup: async () => {
-        seen.push(await reachedEngine());
+      setup: () => {
+        seen.push(activeContext() === next.context ? next : "not next's work");
         return {
           children: [],
           definition: leaf,

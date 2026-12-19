@@ -6,27 +6,21 @@ import type {
 } from "~/lib/definitions";
 import { rootLock } from "~/lib/definitions";
 
-type Literal = Readonly<Record<string, unknown>>;
-
-export function locked<O = unknown>(
+export function locked(
   definition: AnyDefinition,
-  children: Readonly<Record<string, LockedNode>> = {},
-  literal: Literal = {},
-  mode: LockedNode["mode"] = "series"
-): LockedNode<O> {
-  const node: LockedNode = {
-    ...rootLock(definition, literal),
+  children: Readonly<Record<string, LockedNode>> = {}
+): LockedNode {
+  return {
+    ...rootLock(definition, {}),
     children: Object.entries(children),
-    mode,
     parsed: false,
   };
-  return node as LockedNode<O>;
 }
 
-export function lockedWorkflow<I = Literal, O = unknown>(
+export function lockedWorkflow<I = Readonly<Record<string, unknown>>>(
   name: string,
-  setup: SetupFn<I, O>,
-  fields: Partial<Pick<WorkflowRecord<I, O>, "config" | "input">> = {}
-): WorkflowRecord<I, O> & { readonly __rawInput?: readonly [I] } {
+  setup: SetupFn<I>,
+  fields: Pick<WorkflowRecord<I>, "config"> = {}
+): WorkflowRecord<I> & { readonly __rawInput?: readonly [I] } {
   return { ...fields, kind: "workflow", name, setup };
 }

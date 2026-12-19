@@ -1092,6 +1092,23 @@ describe("top-level git and worktree resources", () => {
         await createdBox.close();
       }
 
+      await expect(
+        worktree.create({ base: "HEAD" }, (throwaway) =>
+          sandbox.start(persistentBox, { mount: throwaway })
+        ),
+        "persistent sandbox rejected on the worktree a create body is about to remove"
+      ).rejects.toThrow(
+        "persistent sandbox cannot bind-mount an ephemeral per-run worktree"
+      );
+      await expect(
+        worktree.connect(listed, (connected) =>
+          sandbox
+            .start(persistentBox, { mount: connected })
+            .then((box) => box.close())
+        ),
+        "persistent sandbox allowed on a worktree a connect body borrows"
+      ).resolves.toBeUndefined();
+
       const warmExternalBox = await sandbox.start(persistentBox, {
         mount: listed,
       });
@@ -1125,9 +1142,27 @@ describe("top-level git and worktree resources", () => {
     const ownedGuardFlow = workflow("owned-persistent-mount-guard-wf")
       .config({ worktree: true })
       .next(ownedGuardStep);
+    const createBodyGuardStep = step("create-body-persistent-guard")
+      .config({
+        sandbox: sandbox({
+          image: "img:warm-workspace",
+          mount: ".",
+        }).persistent({ key: "create-body-warm" }),
+      })
+      .do(() =>
+        worktree.create({ base: "HEAD" }, async () => {
+          await activeRunSandbox();
+          return "unreachable";
+        })
+      );
 
     const engine = await startEngine({
-      collect: [explicitMountStep, ownedGuardStep, ownedGuardFlow],
+      collect: [
+        explicitMountStep,
+        ownedGuardStep,
+        ownedGuardFlow,
+        createBodyGuardStep,
+      ],
       containers,
       git: {},
       onTrustWorktreeRoot: (dir) => {
@@ -1180,6 +1215,12 @@ describe("top-level git and worktree resources", () => {
       engine.run("owned-persistent-mount-guard-wf", {}),
       "persistent sandbox still rejected when explicitly mounting owned workflow worktree"
     ).rejects.toThrow("persistent sandbox cannot bind-mount");
+    await expect(
+      engine.run("create-body-persistent-guard", {}),
+      "a step's persistent sandbox rejected inside the worktree a create body is about to remove"
+    ).rejects.toThrow(
+      "persistent sandbox cannot bind-mount an ephemeral per-run worktree"
+    );
   });
 
   it("observes worktree.created, worktree.connected, and worktree.removed across declarative, imperative, and filtered observers", async () => {

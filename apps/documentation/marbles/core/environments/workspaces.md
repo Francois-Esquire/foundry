@@ -115,7 +115,10 @@ export const testMain = step("test-main").do(() =>
 
 Sessions and `run.exec` inside the body use the worktree as their working
 directory. Options are optional: `worktree.create(async (wt) => { ... })`
-cuts from `HEAD`. The call resolves to whatever the body returns.
+cuts from `HEAD`. The call resolves to whatever the body returns. In a script
+with no host the body still runs and the worktree is still removed, but nothing
+ambient switches: `workspace.current` and `git` stay as they were and
+`worktree.current` is `null`.
 
 Without a body, `worktree.create(options?)` returns a handle. Let
 `await using` remove it automatically when the scope exits (or call

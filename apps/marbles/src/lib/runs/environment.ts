@@ -420,6 +420,9 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
       inheritsWorktree &&
       (parent?.worktreeOwned ?? false));
 
+  const isRemovedWithRun = (): boolean =>
+    isOwnedWorktree() || (deps.adopt !== undefined && activeWorktree !== null);
+
   const dynamicSite = () => ({
     signal: () => ambient.currentRun.get()?.frame.signal ?? signal(),
     write: () => ambient.currentRun.get()?.write,
@@ -436,7 +439,7 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
       sameWorkspaceMount(spec, root, workspaceRoot)
     ) {
       throw new Error(
-        `persistent sandbox cannot bind-mount an ephemeral per-run worktree; set worktree: false on "${name}" or pass a non-persistent sandbox template`
+        `persistent sandbox cannot bind-mount an ephemeral per-run worktree; ${deps.adopt === undefined ? `set worktree: false on "${name}"` : "start it outside the worktree.create body"} or pass a non-persistent sandbox template`
       );
     }
   };
@@ -451,7 +454,7 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
       throw new Error(`environment "${name}" has been disposed`);
     }
     await prepare();
-    assertNotPersistentWorktree(spec, isOwnedWorktree());
+    assertNotPersistentWorktree(spec, isRemovedWithRun());
     const overrideMountSource = sameWorkspaceMount(spec, root, workspaceRoot)
       ? currentCwd()
       : undefined;
@@ -986,7 +989,7 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
       return currentWorktree();
     },
     get worktreeOwned() {
-      return isOwnedWorktree();
+      return isRemovedWithRun();
     },
   };
   worktreeInheritors.set(env, inheritors);
