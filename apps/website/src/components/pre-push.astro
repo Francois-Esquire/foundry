@@ -36,7 +36,7 @@ const examples = [
     title: "Did we forget the docs?",
   },
   {
-    body: "Try a fix in a fresh checkout. Bring back the patch if the tests pass.",
+    body: "Make the fix in a fresh checkout. Bring back the patch if the tests pass.",
     guide: "Git worktrees",
     name: "try-fix",
     path: "core/environments/workspaces#git-worktrees-worktree",
@@ -48,13 +48,13 @@ const examples = [
     title: "Try it somewhere else.",
   },
   {
-    body: "Switch to Codex for my PR draft when Claude Code drops to 20% for the week.",
+    body: "Switch to Codex for my PR draft when Claude Code has 20% left for the week.",
     guide: "Models and usage",
     name: "draft-pr",
     path: "core/agents/models-and-usage",
     primitives: "usage · models · agent.extend",
     setup:
-      "Sign in to Claude Code and Codex. If the weekly reading is missing, the step tries Codex. It skips the draft if the chosen provider is unavailable.",
+      "Sign in to Claude Code and Codex. If there’s no weekly reading for Claude Code, the step uses Codex. It skips the draft if the chosen provider is unavailable.",
     short: "Usage",
     source: draftPR,
     title: "Running low?",
