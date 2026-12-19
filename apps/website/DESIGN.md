@@ -38,9 +38,21 @@ Give the reader a sense of place at the start of a journey, at a turning point, 
 
 ### Spot illustrations
 
-A simple nineteenth-century American wood engraving from a Midwestern school primer. Single-color relief printing on warm, unbleached paper. Confident outlines, sparse directional hatching, occasional stippling, generous untouched paper. Familiar objects drawn with practical accuracy and a quiet sense of childhood ingenuity. Modest, tactile, instructional and slightly imperfect.
+The drawing style and the subject come from different places. Keep them apart.
 
-Use a familiar object for product introductions, shorter notes and inline examples. Follow the [Works sandbox](./public/art/sandbox.svg) and [building blocks](./public/art/blocks.svg). Leave broad faces clear. Tuck a few strokes under a lip, inside a recess or where two things meet. Check the drawing at reading size. If the hatching looks like a gray patch, take some out.
+#### How to draw
+
+Draw like a nineteenth-century American wood engraving from a Midwestern school primer. Single-color relief printing on warm, unbleached paper. Confident outlines, sparse directional hatching, occasional stippling, generous untouched paper. Modest, tactile, instructional and slightly imperfect.
+
+The Midwestern classicism is in the structure, not the subject. Keep the composition plain, sturdy and balanced, and draw the object with practical accuracy.
+
+Follow the [Works sandbox](./public/art/sandbox.svg) and [building blocks](./public/art/blocks.svg). Leave broad faces clear. Tuck a few strokes under a lip, inside a recess or where two things meet. Wrap the lines on a round form the same way its closed end curves, or the form will look hollow. Check the drawing at reading size. If the hatching looks like a gray patch, take some out.
+
+#### What to draw
+
+Draw childhood toys from the twentieth century, roughly the 1920s to the 1980s, with a 1950s sentiment. Think of the jar of marbles, the tin can telephone, the toy robot and the toy diner. Choose familiar objects with a quiet sense of childhood ingenuity. A modern object is welcome too, as long as it is drawn the same way. The camera in Field Notes is one.
+
+Use a familiar object for product introductions, shorter notes and inline examples.
 
 ## Composition
 
