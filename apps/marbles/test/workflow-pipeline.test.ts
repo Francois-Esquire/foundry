@@ -433,6 +433,55 @@ describe("workflow pipeline composition", () => {
       .next(step("Half", () => ({ a: 1 })))
       // @ts-expect-error the previous result has no `b`, and no schema asks the workflow for it
       .next(takePair);
+    const takeText = step("Take text", (text: string) => text.toUpperCase());
+    expectTypeOf(
+      workflow("literal-fan")
+        .next(step("Literal", () => 42 as const))
+        .parallel({ more: takeNumber })
+    ).toEqualTypeOf<
+      WorkflowPipeline<
+        Record<string, never>,
+        { more: number },
+        Record<string, never>
+      >
+    >();
+    expectTypeOf(
+      workflow("unknown-fan")
+        .next(step("Anything", (): unknown => 3))
+        .parallel({ upper: takeText })
+    ).toEqualTypeOf<
+      WorkflowPipeline<
+        Record<string, never>,
+        { upper: string },
+        Record<string, never>
+      >
+    >();
+    workflow("wrong-fan")
+      .next(step("Number", () => 3))
+      // @ts-expect-error a number is not the string the branch takes
+      .parallel({ upper: takeText });
+    workflow("short-fan")
+      .next(step("Half", () => ({ a: 1 })))
+      // @ts-expect-error the previous result has no `b`, and no schema asks the workflow for it
+      .parallel({ pair: takePair, tagged: tag });
+    expectTypeOf(
+      workflow("input-fan")
+        .input(z.object({ seed: z.number() }))
+        .parallel({
+          seeded: step("Seeded", (input: { seed: number | string }) => input),
+          tagged: tag,
+        })
+    ).toMatchTypeOf<
+      WorkflowPipeline<
+        { label: string; seed: number; text: string },
+        { seeded: { seed: number | string }; tagged: string },
+        { label: string; seed: number; text: string }
+      >
+    >();
+    workflow("wrong-input-fan")
+      .input(z.object({ seed: z.number() }))
+      // @ts-expect-error the workflow input is not the string the branch takes
+      .parallel({ upper: takeText });
     const given: unknown[] = [];
     const givenInput = workflow("given-input")
       .next(

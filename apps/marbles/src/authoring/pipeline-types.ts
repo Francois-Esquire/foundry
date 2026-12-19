@@ -152,21 +152,34 @@ type UnboundFromPrev<PrevO, NextR> =
           : Simplify<Rem>
         : Empty;
 
+type TakesOwnInput<Given> = string extends keyof Given
+  ? IsEmptyInput<Given>
+  : false;
+
+type BranchInput<PrevO, Given, T> =
+  TakesOwnInput<Given> extends true
+    ? UnboundFromPrev<PrevO, TargetInput<T>>
+    : ChainedInput<PrevO, T>;
+
+type BranchConflict<Acc, PrevO, Given, T extends PipelineTarget> =
+  TakesOwnInput<Given> extends true
+    ? NextConflict<Acc, PrevO, T>
+    : ChainedConflict<Acc, PrevO, T, Given>;
+
 export type RecordBranchConflict<
   Acc,
   B extends Readonly<Record<string, PipelineTarget>>,
   PrevO = Empty,
+  Given = PrevO,
 > =
   | {
-      [K in keyof B]:
-        | OutputMismatch<PrevO, TargetInput<B[K]>>
-        | HasConflict<Acc, UnboundFromPrev<PrevO, TargetInput<B[K]>>>;
+      [K in keyof B]: BranchConflict<Acc, PrevO, Given, B[K]>;
     }[keyof B]
   | {
       [K1 in keyof B]: {
         [K2 in keyof B]: HasConflict<
-          UnboundFromPrev<PrevO, TargetInput<B[K1]>>,
-          UnboundFromPrev<PrevO, TargetInput<B[K2]>>
+          BranchInput<PrevO, Given, B[K1]>,
+          BranchInput<PrevO, Given, B[K2]>
         >;
       }[keyof B];
     }[keyof B];
@@ -174,23 +187,23 @@ export type RecordBranchConflict<
 type NonEmptyRecordUnbound<
   B extends Readonly<Record<string, PipelineTarget>>,
   PrevO,
+  Given,
 > = {
-  [K in keyof B]: IsEmptyInput<
-    UnboundFromPrev<PrevO, TargetInput<B[K]>>
-  > extends true
+  [K in keyof B]: IsEmptyInput<BranchInput<PrevO, Given, B[K]>> extends true
     ? never
-    : UnboundFromPrev<PrevO, TargetInput<B[K]>>;
+    : BranchInput<PrevO, Given, B[K]>;
 }[keyof B];
 
 export type RecordInputs<
   Acc,
   B extends Readonly<Record<string, PipelineTarget>>,
   PrevO = Empty,
-> = [NonEmptyRecordUnbound<B, PrevO>] extends [never]
+  Given = PrevO,
+> = [NonEmptyRecordUnbound<B, PrevO, Given>] extends [never]
   ? Acc
   : MergeInputs<
       Acc,
-      Simplify<UnionToIntersection<NonEmptyRecordUnbound<B, PrevO>>>
+      Simplify<UnionToIntersection<NonEmptyRecordUnbound<B, PrevO, Given>>>
     >;
 
 export interface InputConflictError<K extends PropertyKey> {
@@ -208,16 +221,21 @@ export type ChainedInput<PrevO, T> = T extends {
   ? Empty
   : UnboundFromPrev<PrevO, TargetInput<T>>;
 
-export type ChainedConflict<Acc, PrevO, T extends PipelineTarget> = T extends {
+export type ChainedConflict<
+  Acc,
+  PrevO,
+  T extends PipelineTarget,
+  Given = PrevO,
+> = T extends {
   readonly __rawInput?: readonly [infer P];
   readonly input?: undefined;
   readonly kind: "step";
 }
-  ? unknown extends PrevO
+  ? unknown extends Given
     ? never
     : IsEmptyInput<P> extends true
       ? never
-      : [PrevO] extends [P]
+      : [Given] extends [P]
         ? never
         : "previous result"
   : NextConflict<Acc, PrevO, T>;

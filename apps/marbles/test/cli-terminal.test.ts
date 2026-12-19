@@ -417,7 +417,7 @@ test("on a terminal, trigger <name> runs it in the Marbles process and exits, an
   }
 }, 60_000);
 
-test("a command line that cannot run prints usage and touches nothing", () => {
+test("a command line that cannot run prints usage and touches nothing", async () => {
   const dir = mkdtempSync(join(tmpdir(), "marbles-usage-"));
   const home = testHome({ providers: false });
   const config = join(dir, "marbles.config.ts");
@@ -429,37 +429,44 @@ test("a command line that cannot run prints usage and touches nothing", () => {
 writeFileSync(${JSON.stringify(imported)}, "imported");`
   );
   try {
-    for (const command of [
-      ["bogus"],
-      ["trigger"],
-      ["run", "greet"],
-      ["roll", "greet"],
-      ["daemon"],
-      ["daemon", "stop"],
-      ["status"],
-      ["theme"],
-      ["init"],
-      ["list", "--harness", "foo"],
-      ["launchd", "install", "ping"],
-      ["launchd", "uninstall", "ping"],
-    ]) {
-      const child = spawnSync(
-        [
-          process.execPath,
-          resolve("src/cli.ts"),
-          ...command,
-          "--source",
-          config,
-        ],
-        { env: home.env, stderr: "pipe", stdout: "pipe" }
-      );
-      expect(child.exitCode).toBe(1);
-      expect(child.stderr.toString()).toContain(
-        "programmable workspace automation"
-      );
-      expect(existsSync(imported)).toBe(false);
-      expect(existsSync(state)).toBe(false);
+    const refused = await Promise.all(
+      [
+        ["bogus"],
+        ["trigger"],
+        ["run", "greet"],
+        ["roll", "greet"],
+        ["daemon"],
+        ["daemon", "stop"],
+        ["status"],
+        ["theme"],
+        ["init"],
+        ["list", "--harness", "foo"],
+        ["launchd", "install", "ping"],
+        ["launchd", "uninstall", "ping"],
+      ].map(async (command) => {
+        const child = spawn(
+          [
+            process.execPath,
+            resolve("src/cli.ts"),
+            ...command,
+            "--source",
+            config,
+          ],
+          { env: home.env, stderr: "pipe", stdout: "pipe" }
+        );
+        const [exitCode, stderr] = await Promise.all([
+          child.exited,
+          new Response(child.stderr).text(),
+        ]);
+        return { command, exitCode, stderr };
+      })
+    );
+    for (const { command, exitCode, stderr } of refused) {
+      expect({ command, exitCode }).toEqual({ command, exitCode: 1 });
+      expect(stderr).toContain("programmable workspace automation");
     }
+    expect(existsSync(imported)).toBe(false);
+    expect(existsSync(state)).toBe(false);
   } finally {
     rmSync(dir, { force: true, recursive: true });
   }

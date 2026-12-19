@@ -364,10 +364,14 @@ class WorkflowBuilder<I = Empty, R = Empty> {
       Record<string, StepDefinition<I, unknown, I> | PipelineTarget>
     >,
   >(
-    branches: [RecordBranchConflict<R, B>] extends [never]
+    branches: [RecordBranchConflict<R, B, Empty, I>] extends [never]
       ? B
-      : InputConflictError<RecordBranchConflict<R, B>>
-  ): WorkflowPipeline<RecordInputs<I, B>, RecordOutputs<B>, RecordInputs<R, B>>;
+      : InputConflictError<RecordBranchConflict<R, B, Empty, I>>
+  ): WorkflowPipeline<
+    RecordInputs<I, B, Empty, I>,
+    RecordOutputs<B>,
+    RecordInputs<R, B, Empty, I>
+  >;
   parallel(branches: unknown): unknown {
     return finishPipeline(this.#fields, [toParallelStage(branches)]);
   }
