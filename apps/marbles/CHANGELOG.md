@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.0.8](https://github.com/Francois-Esquire/foundry/compare/marbles-v0.0.7...marbles-v0.0.8) (2026-12-17)
+
+
+### ⚠ BREAKING CHANGES
+
+* **marbles,models,agents,workflows:** 
+
+### Features
+
+* **marbles,workspaces,sandbox:** add worktree.connect, explicit sandbox mounts, and observe(worktree) ([#335](https://github.com/Francois-Esquire/foundry/issues/335)) ([2680ab2](https://github.com/Francois-Esquire/foundry/commit/2680ab2bcfd0491ecf8bc68ed034b6263ca3f974))
+* **marbles:** add OpenCode as a first-class harness ([#336](https://github.com/Francois-Esquire/foundry/issues/336)) ([b289b7d](https://github.com/Francois-Esquire/foundry/commit/b289b7dde02bc92d5b992c03ed52ce97f437bda6))
+* **prompts:** add portable prompt.skill with YAML frontmatter and Marbles dialect routing ([#337](https://github.com/Francois-Esquire/foundry/issues/337)) ([167a40d](https://github.com/Francois-Esquire/foundry/commit/167a40dee5b6bfe85b796a4624d75d892ccb731c))
+* **prompts:** expand prompt language across all supported harnesses ([#334](https://github.com/Francois-Esquire/foundry/issues/334)) ([46abbb5](https://github.com/Francois-Esquire/foundry/commit/46abbb58d793ce5ff2bad4e45918f2af37c987a9))
+
+
+### Bug Fixes
+
+* eliminate flaky CI tests and remove one-time migration script ([#339](https://github.com/Francois-Esquire/foundry/issues/339)) ([57d801b](https://github.com/Francois-Esquire/foundry/commit/57d801b494a15fedae6b9625c1cbdefe94fc9d95))
+
+
+### Code Refactoring
+
+* **marbles,models,agents,workflows:** adopt host-owned telemetry and SessionStream.ending ([#338](https://github.com/Francois-Esquire/foundry/issues/338)) ([563f992](https://github.com/Francois-Esquire/foundry/commit/563f992c5f1f634a1437b5f4a0a0c4c852803a84))
+
 ## [0.0.7](https://github.com/Francois-Esquire/foundry/compare/marbles-v0.0.6...marbles-v0.0.7) (2026-12-15)
 
 
