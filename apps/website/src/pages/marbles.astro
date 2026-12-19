@@ -32,25 +32,25 @@ export const tryEdit = step("try-edit").do(async () => {
 const tuiViews = [
   {
     description:
-      "Active runs, runs needing attention, upcoming triggers, and workflow spend.",
+      "Active runs, runs needing attention, upcoming triggers, and total spend.",
     key: "Shift+D",
     name: "Dashboard",
   },
   {
     description:
-      "Every exported step, workflow, and trigger. Press <code>l</code> to launch any item, with forms generated from its <code>.input()</code> schema.",
+      "Every exported step, workflow, and trigger. Press <code>l</code> to launch a step or workflow, with a form generated from its <code>.input()</code> schema.",
     key: "Shift+C",
     name: "Catalog",
   },
   {
     description:
-      "Published <code>feed.post</code> entries, linked artifacts, and open <code>run.ask</code> approvals waiting for your answer.",
+      "Published <code>feed.post</code> entries, linked artifacts, and open <code>run.ask</code> approvals and questions waiting for your answer. Open an entry to answer it in the Feed.",
     key: "Shift+F",
     name: "Activity",
   },
   {
     description:
-      "Per-run token history and workflow or agent spend. Open Accounts from the command palette for live provider limits.",
+      "Per-run token history and workflow or agent spend. Press <code>Ctrl+K</code> and search for accounts to see live provider limits.",
     key: "Shift+U",
     name: "Run Usage",
   },
@@ -74,7 +74,7 @@ const tuiViews = [
         <h3>What if you <em>call it a day?</em></h3>
         <div>
           <p>It’s Friday. The release notes need a second read, so you close your laptop. On Monday the question is still in the Feed, even if you restarted Marbles.</p>
-          <p>Marbles saved the task ID when the first step finished. When you answer, it runs the waiting step again with your decision. Approve and it closes the original task. Decline and the task stays open. That’s why the example creates the task in its own step before <code>run.ask</code>.</p>
+          <p>Marbles saved the task ID when the first step finished. When you answer, it runs the waiting step again with your decision. Approve and it closes the original task. Decline and the task stays open. That’s why the example creates the task in its own step before <code>run.ask.approval</code>.</p>
           <p>Inside a retrying step, wrap expensive work in <code>durable()</code> so later attempts reuse its saved result, or return <code>bail()</code> when another try won’t help.</p>
           <div class="product-page-links">
             <a class="text-link" href={`${docs}/concepts/durability`}>What survives a restart <Arrow /></a>
@@ -89,7 +89,7 @@ const tuiViews = [
       <div>
         <h2 id="sandbox-heading">Inside <em>the circle.</em></h2>
         <p>Suppose the reviewer spots a bug. Where should it try the fix?</p>
-        <p>Give the agent a sandbox with a copy of your working directory. With <code>copy-on-write</code>, it can edit files while your checkout stays put. Inspect the changes with <code>box.diff()</code> before the sandbox closes. Set <code>sandbox</code> or <code>worktree</code> once in a workflow’s <code>.config()</code>, and every step inside runs there automatically.</p>
+        <p>Give the agent a sandbox with a copy of your working directory. With <code>copy-on-write</code>, it can edit files while your checkout stays put. The example calls its sandbox <code>box</code>. Call <code>box.diff()</code> before the sandbox closes to see what changed. Set <code>sandbox</code> or <code>worktree</code> once in a workflow’s <code>.config()</code>, and every step inside runs there automatically.</p>
         <p>Sandboxes use the optional <code>microsandbox</code> runtime. You choose what to mount. Network access is off by default.</p>
         <a class="text-link" href={`${docs}/core/environments/sandboxes`}>Run an agent in a sandbox <Arrow /></a>
       </div>
@@ -126,8 +126,8 @@ const tuiViews = [
     <section id="mcp" aria-labelledby="mcp-heading">
       <h2 id="mcp-heading">Start it <em>from a chat.</em></h2>
       <div>
-        <p>“Run <code>pre-push</code> and tell me what failed.” Once you connect Marbles over MCP with <code>marbles mcp</code>, the coding agent you already use can launch any exported workflow by name, inspect runs, and share your <code>tasks</code> backlog.</p>
-        <p>You could start a check from Claude Code and have Codex read the diff, or let an agent file a follow-up task that wakes up your next observer. See every supported provider on <a href="/tools/#harnesses">Tools &amp; libraries</a>, or read <a href="/field-notes/back-at-the-ranch/">Back at the Ranch</a> to see an issue drive the whole loop.</p>
+        <p>“Run <code>pre-push</code> and tell me what failed.” Once you connect Marbles over MCP with <code>marbles mcp</code>, the coding agent you already use can launch any exported workflow by name, inspect runs, and share your <code>tasks</code> backlog. The MCP server never starts the daemon, so run <code>marbles start</code> in your project first.</p>
+        <p>You could start a check from Claude Code and have Codex read the diff, or let an agent file a follow-up task that wakes up your next observer. The docs call that the outer loop, where a change to the backlog starts the next run. See every supported harness on <a href="/tools/#harnesses">Tools &amp; libraries</a>, or read <a href="/field-notes/back-at-the-ranch/">Back at the Ranch</a>, a field note that follows one bug report from a filed task to a checked patch waiting for your approval.</p>
         <div class="product-page-links">
           <a class="text-link" href={`${docs}/get-started/mcp-shortcuts`}>Connect over MCP <Arrow /></a>
           <a class="text-link" href={`${docs}/get-started/outer-loop`}>Set up the outer loop <Arrow /></a>
@@ -164,7 +164,7 @@ const tuiViews = [
       </div>
       <div>
         <Snippet source={inventory.source} download="inventory.ts" />
-        <p>Run <code>marbles trigger inventory</code> from the project root. The log tells you the count. The result, <code>{'{"files":12}'}</code> in a twelve-file project, gives the next step a number it can use.</p>
+        <p>Run <code>marbles trigger inventory</code> from the project root. It starts the daemon if one isn’t running. The log tells you the count. The result, <code>{'{"files":12}'}</code> in a twelve-file project, gives the next step a number it can use.</p>
       </div>
     </section>
   </article>

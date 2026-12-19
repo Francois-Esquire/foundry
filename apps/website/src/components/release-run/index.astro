@@ -25,7 +25,7 @@ const triggers = [
     x: 277,
   },
   {
-    body: "An observer queues a review when someone completes a task with the “draft” tag. The event ID keeps retries from starting a second review.",
+    body: "An observer starts a review when someone completes a task with the “draft” tag. It queues the run under the event’s ID, so if Marbles retries the observer you still get one review.",
     end: "});",
     guide: "triggers/observers",
     label: "Observe",
