@@ -1,0 +1,100 @@
+---
+interface Props {
+  command?: string;
+  id?: string;
+}
+const { command = "bun add --global @foundry.sh/marbles", id } = Astro.props;
+---
+<div class="install" id={id}>
+  <pre><code>{command}</code></pre>
+  <button type="button" data-copy={command} hidden>Copy</button>
+  <span class="sr-only" role="status" aria-live="polite"></span>
+</div>
+
+<script>
+  for (const install of document.querySelectorAll<HTMLElement>(".install")) {
+    const button = install.querySelector<HTMLButtonElement>("[data-copy]");
+    const status = install.querySelector<HTMLElement>("[role='status']");
+    if (!(button && navigator.clipboard)) continue;
+    button.hidden = false;
+    let resetTimer: number | undefined;
+    button.addEventListener("click", async () => {
+      const command = button.dataset.copy;
+      if (!command) return;
+      try {
+        await navigator.clipboard.writeText(command);
+        button.textContent = "Copied";
+        if (status) status.textContent = "Copied install command.";
+        window.clearTimeout(resetTimer);
+        resetTimer = window.setTimeout(() => {
+          button.textContent = "Copy";
+          if (status) status.textContent = "";
+        }, 1800);
+      } catch {
+        button.textContent = "Copy";
+        if (status) status.textContent = "";
+      }
+    });
+  }
+</script>
+
+<style>
+  .install {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    max-width: 28rem;
+    padding: 10px 14px;
+    text-align: left;
+    border: 1.5px solid #1c1a1738;
+    border-radius: 8px;
+  }
+  pre {
+    min-width: 0;
+    font: clamp(13px, 1.05vw, 15px) / 1.5 var(--mono);
+  }
+  code {
+    position: relative;
+    display: block;
+    padding-left: 1.7ch;
+    font: inherit;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+  code::before {
+    position: absolute;
+    left: 0;
+    color: var(--muted);
+    user-select: none;
+    content: "$";
+  }
+  button {
+    flex: none;
+    min-height: 36px;
+    padding: 6px 12px;
+    font: 600 13px / 1.4 Inter, sans-serif;
+    color: var(--muted);
+    cursor: pointer;
+    background: none;
+    border: 1px solid #1c1a1730;
+    border-radius: 6px;
+  }
+  button:hover {
+    color: var(--ink);
+    border-color: var(--ink);
+  }
+  button[hidden] {
+    display: none;
+  }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    white-space: nowrap;
+    clip-path: inset(50%);
+  }
+</style>

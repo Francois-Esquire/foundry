@@ -19,6 +19,7 @@ if (!product) {
       {status && <span class="status">{status}</span>}
     </div>
     <p class="product-page-intro"><slot name="tagline" /> {intro}</p>
+    <slot name="install" />
     <div class="actions"><slot /></div>
   </div>
   <img {...product.art} alt="" fetchpriority="high" />

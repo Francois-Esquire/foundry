@@ -93,6 +93,7 @@
 .sky a,
 .sky h1,
 .sky p,
+.sky .install,
 .harnesses {
   width: fit-content;
   pointer-events: auto;
@@ -198,9 +199,6 @@
   .sky .actions {
     gap: 5px 16px;
   }
-  .sky .button {
-    padding-inline: 14px;
-  }
 }
 @media (min-width: 520px) and (max-width: 740px) {
   .sky-art {
@@ -223,12 +221,6 @@
   .sky .actions a {
     gap: 5px;
     font-size: 13px;
-  }
-  .sky .button {
-    padding-inline: 10px;
-  }
-  .sky .button svg {
-    display: none;
   }
 }
 .home h2 {
@@ -301,79 +293,9 @@
   max-width: 52ch;
   margin-inline: auto;
 }
-.flywheel .statement {
-  max-width: 34ch;
-  margin: var(--river-gap) auto 0;
-  font: italic clamp(25px, 2.4vw, 38px) / 1.28 var(--book);
-  color: var(--ink);
-  letter-spacing: -0.02em;
-  text-wrap: balance;
-}
-.flywheel .both {
-  margin-top: 14px;
-  font: italic clamp(19px, 1.5vw, 24px) / 1.35 var(--book);
-  color: var(--muted);
-}
 .flywheel .install {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  justify-content: space-between;
-  max-width: 28rem;
-  padding: 10px 14px;
-  margin: 28px auto 0;
-  text-align: left;
+  margin: var(--river-gap) auto 0;
   scroll-margin-top: min(32vh, 260px);
-  border: 1.5px solid #1c1a1738;
-  border-radius: 8px;
-}
-.flywheel .install pre {
-  min-width: 0;
-  font: clamp(13px, 1.05vw, 15px) / 1.5 var(--mono);
-}
-.flywheel .install code {
-  position: relative;
-  display: block;
-  padding-left: 1.7ch;
-  font: inherit;
-  color: var(--ink);
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-}
-.flywheel .install code::before {
-  position: absolute;
-  left: 0;
-  color: var(--muted);
-  user-select: none;
-  content: "$";
-}
-.flywheel .install button {
-  flex: none;
-  min-height: 36px;
-  padding: 6px 12px;
-  font:
-    600 13px / 1.4 Inter,
-    sans-serif;
-  color: var(--muted);
-  cursor: pointer;
-  background: none;
-  border: 1px solid #1c1a1730;
-  border-radius: 6px;
-}
-.flywheel .install .sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  white-space: nowrap;
-  clip-path: inset(50%);
-}
-.flywheel .install button:hover {
-  color: var(--ink);
-  border-color: var(--ink);
-}
-.flywheel .install button[hidden] {
-  display: none;
 }
 .flywheel .actions {
   justify-content: center;
@@ -396,6 +318,11 @@
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
   gap: 0 6%;
 }
+@media (min-width: 951px) {
+  .primitives > div:first-child {
+    grid-row: span 2;
+  }
+}
 .primitives-code .external {
   display: inline-flex;
   gap: 9px;
@@ -405,11 +332,13 @@
   width: 100%;
   height: auto;
 }
-.spread > .whistle {
+.primitives > img {
   justify-self: center;
-  max-width: min(84%, 25rem);
+  width: min(100%, 440px);
+  margin-bottom: 20px;
 }
 .spread .actions,
+.micro .text-link,
 .parts .text-link {
   margin-top: 12px;
 }
@@ -451,8 +380,14 @@
 }
 @media (max-width: 950px) {
   .primitives {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 24px;
+    grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
+    gap: 24px 6%;
+  }
+  .primitives > img {
+    margin-bottom: 0;
+  }
+  .primitives-code {
+    grid-column: 1 / -1;
   }
 }
 @media (max-width: 740px) {
