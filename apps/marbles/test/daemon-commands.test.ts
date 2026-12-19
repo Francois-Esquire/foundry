@@ -446,7 +446,21 @@ describe("daemon validated command interface", () => {
         id: artifactId,
       });
       expect(artifactById.item.workspaceId).toBe(summary.id);
-      expect(artifactById.files.map((f) => f.path)).toEqual(["README.md"]);
+      expect(artifactById.files).toEqual([{ path: "README.md" }]);
+      expect(
+        (
+          await client.command("artifacts.get", {
+            id: artifactId,
+            include: ["blobs"],
+          })
+        ).files
+      ).toEqual([{ blob: null, path: "README.md" }]);
+      await expect(
+        client.command("artifacts.get", {
+          id: artifactId,
+          include: ["bytes" as never],
+        })
+      ).rejects.toMatchObject({ code: "invalid_argument" });
       expect(
         await client.command("artifacts.read", {
           id: artifactId,

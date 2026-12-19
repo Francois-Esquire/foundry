@@ -23,13 +23,13 @@ const classify = step("classify").do(async () => {
 });
 
 const decide = step("decide")
-  .input(z.object({ result: triageSchema }))
-  .do(({ result }) =>
-    result.questions.length > 0
-      ? { action: "hold", open: result.questions }
-      : { action: "proceed", items: result.ready }
+  .input(triageSchema)
+  .do(({ questions, ready }) =>
+    questions.length > 0
+      ? { action: "hold", open: questions }
+      : { action: "proceed", items: ready }
   );
 
 export const triageFlow = workflow("triage-flow")
-  .parallel({ result: classify })
+  .next(classify)
   .next(decide);

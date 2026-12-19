@@ -2,14 +2,16 @@ import { globToRegExp } from "@foundry/lib/glob";
 import { canonicalizeJson } from "@foundry/lib/json";
 import { isSuspendSignal } from "@foundry/workflows/executable";
 import { z } from "zod";
-import type { StepFn } from "~/lib/definitions";
+import type { AnyDefinition, BoundDefinition, StepFn } from "~/lib/definitions";
 import type { HostBindings } from "~/lib/definitions/bindings";
 import { activeRunSignal, writeRunLog } from "~/lib/definitions/context";
 import { withinDurableContext } from "~/lib/durable";
+import { reclaimLaunches } from "~/lib/managers/runs";
 import type { WorkspaceCatalogue } from "~/lib/managers/workspaces";
 import type { Launch } from "~/lib/runs/launch";
 import { isLaunchTarget, launchTarget } from "~/lib/runs/launch";
 import { current } from "~/lib/runs/scope";
+import { HandlerLaunchError, handling } from "~/lib/schedule/handling";
 import type {
   MonitorFailure,
   MonitorFailureStage,
@@ -58,6 +60,8 @@ export interface MonitorContext {
 }
 
 export type MonitorHandler = (context: MonitorContext) => unknown;
+
+export type MonitorTarget = AnyDefinition | BoundDefinition;
 
 export type MonitorResponse = (
   context: MonitorContext
@@ -165,17 +169,40 @@ function hostOf(key: string, options: DetectorOptions): MonitorHost {
   return { ...store.scope.host, root: store.scope.cwd };
 }
 
+async function handle(
+  key: string,
+  handler: MonitorHandler,
+  context: MonitorContext
+): Promise<unknown> {
+  const frame = current.getStore()?.frame;
+  if (frame === undefined) {
+    return await handler(context);
+  }
+  handling.set(frame, key);
+  try {
+    return await handler(context);
+  } finally {
+    handling.delete(frame);
+  }
+}
+
 export function handlerResponse(
   key: string,
-  handler: MonitorHandler
+  handler: MonitorHandler | MonitorTarget | Launch
 ): MonitorResponse {
+  if (typeof handler !== "function") {
+    return () =>
+      isLaunchTarget(handler)
+        ? launchTarget(handler, `monitor "${key}"`)
+        : handler;
+  }
   return async (context) => {
     const handled = await withinDurableContext(["monitor", key], () =>
-      handler(context)
+      handle(key, handler, context)
     );
-    return isLaunchTarget(handled)
-      ? launchTarget(handled, `monitor "${key}"`)
-      : undefined;
+    if (isLaunchTarget(handled)) {
+      throw new HandlerLaunchError(key);
+    }
   };
 }
 
@@ -266,7 +293,11 @@ async function runHandler(
   if (change === undefined) {
     return undefined;
   }
+  const frame = current.getStore()?.frame;
   for (let attempt = 0; ; attempt += 1) {
+    if (frame !== undefined) {
+      reclaimLaunches(frame);
+    }
     try {
       return await respond({
         change,
@@ -278,7 +309,7 @@ async function runHandler(
         throw error;
       }
       signal?.throwIfAborted();
-      if (attempt >= retries) {
+      if (attempt >= retries || error instanceof HandlerLaunchError) {
         await onError(error);
         throw error;
       }

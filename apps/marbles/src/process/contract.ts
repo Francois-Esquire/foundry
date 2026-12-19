@@ -7,6 +7,7 @@ import {
 import { z } from "zod";
 import {
   artifactFileSchema,
+  artifactIncludeSchema,
   artifactItemSchema,
   daemonReadyQuerySchema,
   daemonTaskQuerySchema,
@@ -118,7 +119,9 @@ const DAEMON_COMMANDS = {
     result: z.null(),
   },
   "artifacts.get": {
-    input: resourceGetParamsSchema,
+    input: resourceGetParamsSchema.extend({
+      include: z.array(artifactIncludeSchema).optional(),
+    }),
     result: z.object({
       files: z.array(artifactFileSchema),
       item: artifactItemSchema,

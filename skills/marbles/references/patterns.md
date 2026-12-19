@@ -224,14 +224,14 @@ export const draft = step("draft")
   });
 
 export const revise = step("revise")
-  .input(z.object({ first: z.object({ draft: z.string(), session: sessionRef }) }))
-  .do(async ({ first }) => {
-    const session = await writer.session({ session: first.session });
+  .input(z.object({ draft: z.string(), session: sessionRef }))
+  .do(async ({ session: earlier }) => {
+    const session = await writer.session({ session: earlier });
     return (await session.generate("Tighten it by a third.")).text;
   });
 
 export const write = workflow("write")
-  .parallel({ first: draft.with({ brief: "Release notes" }) })
+  .next(draft.with({ brief: "Release notes" }))
   .next(revise);
 ```
 
@@ -267,11 +267,12 @@ export const audit = step("audit").do(async () => {
 
 ## Monitors that launch workflows
 
-Always export the monitor (`export const ...`) and return a workflow or
-`target.with({ ...input })` from `.do(...)` to trigger a run:
+Always export the monitor (`export const ...`). Pass `.do(...)` a step, a
+workflow, or `target.with({ ...input })` to launch it on every change. When the
+input depends on the change, pass a handler and launch with `run.enqueue(...)`:
 
 ```ts
-import { feed, monitor, step } from "@foundry.sh/marbles";
+import { feed, monitor, run, step } from "@foundry.sh/marbles";
 import { z } from "zod";
 
 export const indexDocs = step("index-docs")
@@ -284,9 +285,9 @@ export const indexDocs = step("index-docs")
 export const docsWatcher = monitor("docs/**/*.md")
   .name("docs-watch")
   .every("5m")
-  .do(({ change }) => {
+  .do(async ({ change }) => {
     if (change.kind !== "files" || change.added.length === 0) return;
-    return indexDocs.with({ paths: change.added.map((f) => f.path) });
+    await run.enqueue(indexDocs, { paths: change.added.map((f) => f.path) });
   });
 ```
 

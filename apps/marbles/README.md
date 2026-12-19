@@ -478,7 +478,8 @@ Tasks, runs, sessions, artifacts and sandboxes record the workspace where they
 were created. For runs, sessions, artifacts and sandboxes, `list` defaults to the
 current workspace. Use `--workspace <id|dir>` to select another or `--all` to
 list them together. `marbles artifacts get <id> --file <path>` writes one
-file's current content to stdout. Feed posts are not listed as artifacts, though
+file's current content to stdout, and `--include blobs` adds each file's
+on-disk blob path to the file list. Feed posts are not listed as artifacts, though
 `artifacts get` still resolves a post by its ID. The dashboard's
 run and trigger lists show this workspace's own (live),
 and `g` shows every workspace's; another workspace's runs and triggers are read

@@ -107,7 +107,12 @@ export function resourceDetailLines(
         `updated: ${artifact.updatedAt}`,
         ...(artifact.files === undefined || artifact.files.length === 0
           ? []
-          : ["files:", ...artifact.files.map((file) => `  ${file.path}`)]),
+          : [
+              "files:",
+              ...artifact.files.map((file) =>
+                [`  ${file.path}`, ...(file.blob ? [file.blob] : [])].join("  ")
+              ),
+            ]),
       ];
     }
     case "run": {

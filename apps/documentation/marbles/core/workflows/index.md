@@ -39,7 +39,7 @@ as an independent run:
 
 | Form | Separate run? | Waits? | Use it for |
 | --- | --- | --- | --- |
-| Nest as a stage: `.next(review)` or `.parallel({ review })` | No, a node in this run | The parent waits | Work whose result the parent needs, visible in the run tree. |
+| Nest as a stage: `.next(review)` or `.parallel({ review, tests })` | No, a node in this run | The parent waits | Work whose result the parent needs, visible in the run tree. |
 | `await run.invoke(review, input?)` | No, runs inside the caller | Yes | Inline helper calls inside a step or observer. |
 | `await run.enqueue(review, input?, { key? })` | Yes, a top-level run | No | Handing off work from an observer or a step. |
 | `await run.enqueue("review", input?, { key? })` | Yes, a top-level run | No | Handing off work by name without importing the definition. |

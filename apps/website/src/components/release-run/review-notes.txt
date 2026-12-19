@@ -34,9 +34,9 @@ export const morning = schedule(review).at({ hour: 9 });
 export const changelog = monitor("CHANGELOG.md")
   .name("changelog")
   .every("1m")
-  .do(({ files }) => {
+  .do(async ({ files }) => {
     if (files?.modified.length) {
-      return review;
+      await run.enqueue(review);
     }
   });
 

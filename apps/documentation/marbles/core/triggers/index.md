@@ -47,7 +47,7 @@ Every trigger can either launch work directly or feed the workspace
 [backlog](/marbles/core/tasks):
 
 - **Direct launch** fits independent rituals, such as `schedule(weekly).at(...)`
-  or a `monitor` returning a workflow (`return review`).
+  or a `monitor` given a workflow (`monitor(source).do(review)`).
 - **Task-driven dispatch** fits work that should wait on dependencies, carry
   metadata, or stay visible in the backlog. Have a `schedule` or `monitor`
   call `tasks.create(...)` and let an `observe(tasks, ...)` handler enqueue

@@ -15,19 +15,19 @@ Save this as `.foundry/marbles/_factory/verify.ts`:
 ## The tree
 
 `factory-verify` is a workflow whose root is `verdict` with two parallel
-children. `factory-change`, in `factory.ts`, runs it after the build, which
-fills its `commit` key:
+children. `factory-change`, in `factory.ts`, invokes it after the build and
+passes it the commit the build returned:
 
 ```text
 factory-change
-├─ commit        factory-build (agent session in a worktree, returns the SHA)
-└─ $workflow     factory-verdict, the nested factory-verify tree
-   ├─ tests      bun install, bun test in a worktree at the commit
-   └─ review     agent session in a worktree at the commit
+├─ factory-build     agent session in a worktree, returns the SHA
+└─ factory-verify    factory-verdict, the nested tree
+   ├─ tests          bun install, bun test in a worktree at the commit
+   └─ review         agent session in a worktree at the commit
 ```
 
 The build runs first. Marbles then checks its SHA, with the task id from the
-workflow input and the branch from `.with(...)`, against `factory-verify`'s
+workflow input and the branch from `branchOf`, against `factory-verify`'s
 input schema, and runs the workflow. Both siblings receive that input, so
 both check out the same commit.
 

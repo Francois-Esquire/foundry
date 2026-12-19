@@ -21,6 +21,7 @@ import type {
   WorkspaceSummary,
 } from "~/model/connection";
 import type { CommandResult } from "~/process/contract";
+import type { ArtifactInclude } from "~/process/contract-schemas";
 import { type DaemonCommand, resolveClientWorkspace } from "~/process/scope";
 
 export type { DaemonCommand } from "~/process/scope";
@@ -327,7 +328,11 @@ async function getDurableResource(
   command: DaemonCommand,
   context: WorkspaceContext,
   resource: "artifact" | "run" | "sandbox" | "session",
-  request: { readonly id: string; readonly workspace?: string }
+  request: {
+    readonly id: string;
+    readonly include?: readonly ArtifactInclude[];
+    readonly workspace?: string;
+  }
 ): Promise<object> {
   const scoped = await optionalWorkspace(command, context, request.workspace);
   const params = { id: request.id, ...scoped };
@@ -337,7 +342,12 @@ async function getDurableResource(
     case "session":
       return sessionItem((await command("sessions.get", params)).item);
     case "artifact": {
-      const { files, item } = await command("artifacts.get", params);
+      const { files, item } = await command("artifacts.get", {
+        ...params,
+        ...(request.include === undefined
+          ? {}
+          : { include: [...request.include] }),
+      });
       return artifactItem(item, files);
     }
     case "sandbox":

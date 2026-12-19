@@ -43,7 +43,7 @@ Save this as `.foundry/marbles/triage-flow.ts` beside [tomorrow.ts](/field-notes
 
 <Snippet source={source} download="triage-flow.ts" />
 
-Read the workflow line from the inside out. `classify()` reads `notes.md` and returns a validated `{ ready, questions }` object, then `decide` receives that typed result and decides whether the release can move forward. No regex scraping over markdown bullets, and TypeScript checks the contract between steps at compile time.
+Read the workflow line from the top down. `classify` reads `notes.md` and returns a validated `{ ready, questions }` object, then `decide` receives that typed result and decides whether the release can move forward. No regex scraping over markdown bullets, and TypeScript checks the contract between steps at compile time.
 
 <InMargins title="Ambient runtime and typed results">
   Two quiet things happen behind the scenes here. First, helpers like `readNotes()` in `tomorrow.ts` take no context argument because Marbles binds **[run](https://francois-esquire.github.io/foundry/marbles/core/runtime/execution)** and `workspace.current` to [whichever run is active](https://francois-esquire.github.io/foundry/marbles/core/runtime#works-inside-helpers-automatically).

@@ -1075,13 +1075,17 @@ describe("workflow pipeline composition", () => {
         return { doubled: input.count * 2, label: input.label };
       });
 
-    expectTypeOf(standaloneDo).toMatchTypeOf<
-      WorkflowPipeline<
+    expectTypeOf(standaloneDo).toEqualTypeOf<
+      WorkflowDefinition<
         { count: number; label: string },
         { doubled: number; label: string },
         { count: number; label: string }
       >
     >();
+    expect(standaloneDo, "a body is the whole workflow").not.toHaveProperty(
+      "next"
+    );
+    expect(standaloneDo).not.toHaveProperty("parallel");
 
     const bailingDo = workflow("bailing-do")
       .input(z.object({ count: z.number() }))
@@ -1092,12 +1096,19 @@ describe("workflow pipeline composition", () => {
       .input(z.object({ doubled: z.number(), label: z.string() }))
       .do(({ doubled, label }) => `${label}=${String(doubled)}`);
 
+    // @ts-expect-error a body is the whole workflow, so nothing chains after it
+    standaloneDo.next?.(formatDoubled);
+
     const doThenNext = workflow("do-then-next")
       .input(z.object({ count: z.number(), label: z.string() }))
-      .do(async ({ count, label }) => {
-        await Promise.resolve();
-        return { doubled: count * 2, label };
-      })
+      .next(
+        step("double")
+          .input(z.object({ count: z.number(), label: z.string() }))
+          .do(async ({ count, label }) => {
+            await Promise.resolve();
+            return { doubled: count * 2, label };
+          })
+      )
       .next(formatDoubled);
 
     const branchA = step("do-branch-a")
@@ -1228,7 +1239,7 @@ describe("workflow pipeline composition", () => {
 
     await expect(
       engine.run("do-then-next", { count: 6, label: "res" }),
-      "standalone workflow().do() chains into .next()"
+      "a step's result chains into .next()"
     ).resolves.toBe("res=12");
 
     events.length = 0;

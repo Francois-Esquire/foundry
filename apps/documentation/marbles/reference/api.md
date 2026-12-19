@@ -227,7 +227,9 @@ monitor(source)
   .request(init)
   .strict()
   .retries(count)
-  .do(({ change, files, response }) => target);
+  .do(target);
+
+monitor(source).do(({ change, files, response }) => {});
 ```
 
 - `source` is an `http://` or `https://` URL, or a file glob relative to the
@@ -240,10 +242,12 @@ monitor(source)
   skips the handler on bad statuses; without it the handler still runs).
 - `.retries(count)` (default 3) retries throwing handlers before recording failure state
   (`stage`, `error`, `since`, `count`), shown in the dashboard and MCP view.
-- Returning a workflow or `target.with({ ...input })` launches it; returning
-  `undefined` launches nothing. A function passed to `.with(...)` is rejected.
-  Launch a step with `step.with({ ...input })`: a bare step returned from an
-  `async` handler does not launch.
+- `.do(target)` takes what `schedule(target)` takes, a step, a workflow, or
+  `target.with({ ...input })`, and launches it on every change. A function
+  passed to `.with(...)` is rejected.
+- `.do(handler)` runs the handler on every change. Launch from it with
+  `run.enqueue(...)`. Its return value launches nothing, and returning or
+  awaiting a step or workflow there is an error.
 - Schedules and monitors share one key space; colliding keys fail at load.
 
 ### `observe`

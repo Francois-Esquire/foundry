@@ -11,6 +11,7 @@ import type {
   WorkflowRecord,
 } from "~/lib/definitions";
 import { BOUND_DEFINITION } from "~/lib/definitions";
+import { refuseStepInMonitorHandler } from "~/lib/schedule/handling";
 
 export interface EnqueueOptions {
   readonly key?: string;
@@ -96,6 +97,9 @@ export function lockable<D extends AnyDefinition>(
       configurable: true,
       get: () => {
         const running = ownRun();
+        if (running !== undefined) {
+          refuseStepInMonitorHandler(running.frame);
+        }
         return running === undefined
           ? undefined
           : (

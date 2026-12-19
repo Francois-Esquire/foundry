@@ -205,8 +205,11 @@ const artifactWireSchema = z.object({
   updatedAt: z.int(),
 }) as unknown as z.ZodType<Artifact>;
 
+export const artifactIncludeSchema = z.enum(["blobs"]);
+export type ArtifactInclude = z.infer<typeof artifactIncludeSchema>;
+
 export const artifactFileSchema = z.object({
-  blob: z.string().nullable(),
+  blob: z.string().nullable().optional(),
   path: z.string(),
 });
 

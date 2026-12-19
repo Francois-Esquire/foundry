@@ -54,7 +54,7 @@ export interface Shown<T, K extends ResourceKind = ResourceKind> {
 }
 
 export interface ArtifactFile {
-  readonly blob: string | null;
+  readonly blob?: string | null;
   readonly path: string;
 }
 
@@ -300,7 +300,8 @@ export class ResourceView {
 
   async artifactFiles(
     contentId: Artifact["contentId"],
-    workspaceId: string
+    workspaceId: string,
+    options: { readonly blobs?: boolean } = {}
   ): Promise<readonly ArtifactFile[]> {
     if (contentId === null) {
       return [];
@@ -313,10 +314,14 @@ export class ResourceView {
       const content = await store.getContent(contentId);
       const files: ArtifactFile[] = [];
       for (const [path, node] of Object.entries(content?.tree ?? {})) {
-        if (node.type === "file") {
-          const blob = await store.getBlob(node.blobId);
-          files.push({ blob: blob?.path ?? null, path });
+        if (node.type !== "file") {
+          continue;
         }
+        files.push(
+          options.blobs
+            ? { blob: (await store.getBlob(node.blobId))?.path ?? null, path }
+            : { path }
+        );
       }
       return files;
     });

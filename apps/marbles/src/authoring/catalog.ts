@@ -22,6 +22,8 @@ import { sourceKey } from "~/lib/events/source";
 import { CLI_HARNESS_IDS } from "~/lib/managers/cli-harnesses";
 import type { ProviderPlugin } from "~/lib/providers/plugins";
 import type { ProviderEntryRecord } from "~/lib/providers/store";
+import type { Launch } from "~/lib/runs/launch";
+import { isLaunch, launchValues } from "~/lib/runs/launch";
 import type { Schedule } from "~/lib/schedule/triggers";
 import { sha256HexSync } from "~/lib/shared/hash";
 import type { BudgetDeclaration } from "./budget";
@@ -272,11 +274,20 @@ export class Catalog {
 
   validateSchedules(): void {
     for (const record of this.schedules.values()) {
-      if (!this.definitions.has(record.workflow)) {
-        throw new Error(
-          `schedule "${record.key}": target "${record.workflow}" is not registered in this workspace; export it or include it in the workspace declarations`
-        );
+      this.#requireTarget("schedule", record.key, record.workflow);
+    }
+    for (const record of this.monitors.values()) {
+      if (isLaunch(record.handler)) {
+        this.#requireTarget("monitor", record.key, record.handler.workflow);
       }
+    }
+  }
+
+  #requireTarget(word: string, key: string, workflow: string): void {
+    if (!this.definitions.has(workflow)) {
+      throw new Error(
+        `${word} "${key}": target "${workflow}" is not registered in this workspace; export it or include it in the workspace declarations`
+      );
     }
   }
 
@@ -635,7 +646,11 @@ export class Catalog {
         ...(entry.file === undefined ? {} : { file: entry.file }),
       });
     }
-    const workflow = this.#resolveScheduleTarget(entry.value.workflow, meta);
+    const workflow = this.#resolveScheduleTarget(
+      "schedule()",
+      entry.value.workflow,
+      meta?.target
+    );
     const inputData = entry.value.input;
     const key = this.uniqueKey(scheduleKeyBase(workflow, inputData));
     const label =
@@ -656,24 +671,40 @@ export class Catalog {
   }
 
   #resolveScheduleTarget(
+    word: string,
     workflow: string,
-    meta: ScheduleMeta | undefined
+    target: AnyDefinition | undefined
   ): string {
-    if (meta !== undefined) {
-      this.#scheduleTargets.add(meta.target);
+    if (target !== undefined) {
+      this.#scheduleTargets.add(target);
     }
     const resolved =
-      workflow === "" && meta !== undefined
-        ? (this.#definitionNames.get(meta.target) ?? "")
+      workflow === "" && target !== undefined
+        ? (this.#definitionNames.get(target) ?? "")
         : workflow;
     if (resolved !== "") {
       return resolved;
     }
-    const kind = meta?.target.kind ?? "workflow";
+    const kind = target?.kind ?? "workflow";
     const hint =
-      meta?.target.nameHint ??
+      target?.nameHint ??
       `give it one: ${kind}("name") or export it as a named constant`;
-    throw new Error(`schedule(): this ${kind} has no name; ${hint}`);
+    throw new Error(`${word}: this ${kind} has no name; ${hint}`);
+  }
+
+  #monitorLaunch(handler: MonitorRecord["handler"]): Launch | undefined {
+    if (typeof handler === "function" || isLaunch(handler)) {
+      return;
+    }
+    const { definition, input } = launchValues(handler, "monitor().do()");
+    return {
+      input,
+      workflow: this.#resolveScheduleTarget(
+        "monitor().do()",
+        definition.name ?? "",
+        definition
+      ),
+    };
   }
 
   #registerMonitors(entries: PendingBatch["monitors"]): void {
@@ -689,8 +720,10 @@ export class Catalog {
         meta?.explicitKey === false
           ? this.uniqueKey(entry.value.key)
           : entry.value.key;
+      const launch = this.#monitorLaunch(entry.value.handler);
       this.monitor({
         ...entry.value,
+        ...(launch === undefined ? {} : { handler: launch }),
         key,
       });
     }

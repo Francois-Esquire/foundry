@@ -21,7 +21,7 @@ import type {
   WorkflowConfig,
   WorkflowRecord,
 } from "~/lib/definitions";
-import { isBoundDefinition } from "~/lib/definitions";
+import { isBoundDefinition, rootLock } from "~/lib/definitions";
 import { captureRunExec, sessionCollectionOf } from "~/lib/definitions/context";
 import {
   DEFINITION_IDENTITY,
@@ -435,26 +435,23 @@ class WorkflowBuilder<I = Empty, R = Empty> {
 
   do<O>(
     fn: (input: I) => O | Promise<O>
-  ): WorkflowPipeline<I, Exclude<O, Bail<unknown>>, R> {
-    return finishPipeline<I, Exclude<O, Bail<unknown>>, R>(this.#fields, [
-      toDoStage(fn),
-    ]);
+  ): WorkflowDefinition<I, Exclude<O, Bail<unknown>>, R> {
+    const body: StepRecord<Readonly<Record<string, unknown>>, unknown> = {
+      fn: (given) => (fn as (input: unknown) => unknown)(given),
+      kind: "step",
+      name: "$do",
+    };
+    const { config, description, input, name } = this.#fields;
+    return finishWorkflow(
+      name,
+      description,
+      input,
+      (launched) => rootLock(body, launched ?? {}) as LockedNode<never>,
+      rootLock(body, {}),
+      config,
+      `pipeline:do:first:${fn.toString()}`
+    );
   }
-}
-
-function toDoStage(
-  fn: (input: never) => unknown
-): Extract<PipelineStage, { readonly kind: "do" }> {
-  const stepRecord: StepRecord<Readonly<Record<string, unknown>>, unknown> = {
-    fn: (input) => (fn as (input: unknown) => unknown)(input),
-    kind: "step",
-    name: "$do",
-  };
-  return {
-    kind: "do",
-    sourceText: fn.toString(),
-    step: stepRecord,
-  };
 }
 
 function toNextStage(target: unknown): PipelineStage {
@@ -553,9 +550,6 @@ function targetSourceText(target: PipelineTarget): string {
 
 function pipelineSourceText(stages: readonly PipelineStage[]): string {
   const parts = stages.map((stage) => {
-    if (stage.kind === "do") {
-      return `do:first:${stage.sourceText}`;
-    }
     if (stage.kind === "next") {
       return `next:${targetSourceText(stage.target)}`;
     }
@@ -713,7 +707,7 @@ export interface WorkflowExport {
   <O>(
     name: string,
     body: () => O | Promise<O>
-  ): WorkflowPipeline<Empty, Exclude<O, Bail<unknown>>, Empty>;
+  ): WorkflowDefinition<Empty, Exclude<O, Bail<unknown>>, Empty>;
   (name?: string): WorkflowBuilder;
 }
 

@@ -104,10 +104,12 @@ import { z } from "zod";
 
 const count = step("count-matching")
   .input(z.object({ extension: z.string() }))
-  .output(z.number())
+  .output(z.object({ count: z.number() }))
   .do(async ({ extension }) => {
     const files = await workspace.files();
-    return files.filter((file) => file.path.endsWith(extension)).length;
+    return {
+      count: files.filter((file) => file.path.endsWith(extension)).length,
+    };
   });
 
 const summarize = step("summarize-count")
@@ -117,14 +119,15 @@ const summarize = step("summarize-count")
 
 export const fileSummary = workflow("file-summary")
   .input(z.object({ extension: z.string() }))
-  .parallel({ count })
+  .next(count)
   .next(summarize);
 ```
 
 Run `marbles trigger file-summary --input '{"extension":".ts"}'`.
 
 A step with an `.input()` schema receives the keys it names from the previous
-stage's output and from workflow input. Here the `.parallel({ count })` stage
-supplies `count`, and the workflow input supplies `extension`.
+stage's output and from workflow input. Here `count-matching` returns
+`{ count }`, which supplies `count`, and the workflow input supplies
+`extension`.
 
 Next: [Composition](/marbles/core/workflows/composition).

@@ -161,7 +161,7 @@ const ARTIFACT_ITEM: CommandResult<"artifacts.get">["item"] = {
 };
 
 const ARTIFACT_FILES: CommandResult<"artifacts.get">["files"] = [
-  { blob: "blob-1", path: "report.md" },
+  { path: "report.md" },
 ];
 
 const SANDBOX_ITEM: CommandResult<"sandboxes.get">["item"] = {
@@ -410,8 +410,13 @@ async function serve(
             `Artifact "${id}" not found`
           );
         }
+        const blobs = (input.include as string[] | undefined)?.includes(
+          "blobs"
+        );
         return {
-          files: ARTIFACT_FILES,
+          files: blobs
+            ? ARTIFACT_FILES.map((file) => ({ ...file, blob: "blob-1" }))
+            : ARTIFACT_FILES,
           item: ARTIFACT_ITEM,
         } as CommandResult<K>;
       }
@@ -484,6 +489,7 @@ it("advertises eight tools with all seven resources on list and get", async () =
     "depth",
     "fields",
     "id",
+    "include",
     "resource",
     "workspace",
   ]);
@@ -935,6 +941,41 @@ it("lists runs, sessions, artifacts, and sandboxes with projection and ID-first 
       workspaceId: "own",
     },
   });
+  expect(
+    structured(
+      await connected.call("get", {
+        fields: ["files"],
+        id: "art-1",
+        include: ["blobs"],
+        resource: "artifact",
+      })
+    ),
+    "include blobs adds each file's blob"
+  ).toEqual({
+    item: { files: [{ blob: "blob-1", path: "report.md" }], id: "art-1" },
+  });
+  expect(
+    refused(
+      await connected.call("get", {
+        id: "rn-2",
+        include: ["blobs"],
+        resource: "run",
+      })
+    )
+  ).toMatchObject({
+    code: "invalid_argument",
+    message: expect.stringContaining("takes no include"),
+  });
+  expect(
+    (
+      await connected.call("get", {
+        id: "art-1",
+        include: ["bytes"],
+        resource: "artifact",
+      })
+    ).isError,
+    "an unknown include value"
+  ).toBe(true);
   expect(
     structured(
       await connected.call("get", { id: "sbx-1", resource: "sandbox" })

@@ -388,9 +388,7 @@ export const docsWatch = monitor("docs/**/*.md")
   .name("docs-watch") // one word, used with `marbles trigger docs-watch`
   .retries(3)         // handler retries before recording failure (default 3)
   .every("5m")        // default "1m"
-  .do(({ files }) => {
-    if (files?.modified.length) return release;
-  });
+  .do(release);
 
 // HTTP monitor (redirects followed; 304 is no change; statuses outside 2xx/3xx fail the poll; .strict() skips the handler on bad status)
 export const apiWatch = monitor("https://status.example.com/health")
@@ -399,9 +397,9 @@ export const apiWatch = monitor("https://status.example.com/health")
   .strict() // omit .strict() if .do() should still inspect 4xx/5xx responses
   .retries(3)
   .every("5m")
-  .do(({ change, response }) => {
+  .do(async ({ change, response }) => {
     if (change.kind === "http" && response?.ok) {
-      return deploy.with({ env: "staging" });
+      await run.enqueue(deploy, { env: "staging" });
     }
   });
 ```
@@ -537,4 +535,5 @@ To author a custom provider plugin, wrap it with `defineProvider` from
 | `marbles settings [list \| get <key> \| set <key> <value> \| themes]` | View or update global CLI settings (such as `theme`) |
 | `marbles runs` / `tasks` / `sessions` / `artifacts` / `sandboxes` / `workspaces` | Inspect workspace resources (`--json` supported) |
 | `marbles artifacts get <id> --file <path>` | Write one artifact file's current content to stdout (`--json` gives `{ id, path, content }`) |
+| `marbles artifacts get <id> --include blobs` | Add each file's on-disk blob path to the artifact's file list (`blob` in `--json`) |
 | `--source <path>` | Override authoring folder or module (default: `./.foundry/marbles`) |

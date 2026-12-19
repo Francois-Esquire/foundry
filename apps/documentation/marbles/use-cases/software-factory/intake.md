@@ -28,9 +28,9 @@ Save this as `.foundry/marbles/factory.ts`:
 description keeps the issue body and URL, and its metadata keeps the issue
 number, so importing the same issue twice returns the existing task.
 
-`factory-change` is the line one task runs down. It runs the build as
-`commit` and passes `factory-verify` to `.next(...)`, so the build runs
-first and verification starts from the commit it returns. [Verify in
+`factory-change` is the line one task runs down. Its body invokes the
+build, then invokes `factory-verify` with the commit the build returned, so
+the build runs first and verification starts from that commit. [Verify in
 parallel](/marbles/use-cases/software-factory/verify#the-tree) shows the
 whole tree.
 

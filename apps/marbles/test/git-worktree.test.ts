@@ -188,6 +188,81 @@ describe("top-level git and worktree resources", () => {
         await manual.remove();
       }
 
+      const bodyRoot = await worktree.create(
+        { branch: featureBranch, reuse: true },
+        async (wt) => {
+          expect(run.cwd, "body run.cwd is the worktree").toBe(wt.root);
+          expect(
+            workspace.current.root,
+            "body workspace.current is the worktree"
+          ).toBe(wt.root);
+          expect(git.root, "body ambient git is the worktree").toBe(wt.root);
+          expect(await git.head(), "body ambient git reads its branch").toBe(
+            reusedBranchHead
+          );
+          expect(
+            worktree.current?.root,
+            "body worktree.current is the created worktree"
+          ).toBe(wt.root);
+          expect(worktree.current?.branch, "body worktree branch").toBe(
+            featureBranch
+          );
+
+          const innerRoot = await worktree.create((inner) => {
+            expect(inner.root, "nested worktree is its own").not.toBe(wt.root);
+            expect(workspace.current.root, "nested workspace.current").toBe(
+              inner.root
+            );
+            expect(git.root, "nested ambient git").toBe(inner.root);
+            expect(worktree.current?.root, "nested worktree.current").toBe(
+              inner.root
+            );
+            return inner.root;
+          });
+          expect(existsSync(innerRoot), "nested worktree removed").toBe(false);
+          expect(
+            workspace.current.root,
+            "outer body restored after nested body"
+          ).toBe(wt.root);
+          expect(
+            worktree.current?.root,
+            "outer worktree.current restored after nested body"
+          ).toBe(wt.root);
+          return wt.root;
+        }
+      );
+      expect(existsSync(bodyRoot), "body worktree removed").toBe(false);
+      expect(run.cwd, "run.cwd restored after body").toBe(root);
+      expect(workspace.current.root, "workspace.current restored").toBe(root);
+      expect(git.root, "ambient git restored").toBe(root);
+      expect(await git.head(), "ambient git reads main again").toBe(
+        initialHead
+      );
+      expect(worktree.current, "worktree.current restored").toBeNull();
+
+      let failedRoot = "";
+      await expect(
+        worktree.create((wt) => {
+          failedRoot = wt.root;
+          expect(workspace.current.root, "failing body is switched").toBe(
+            wt.root
+          );
+          throw new Error("body failed");
+        }),
+        "a body that throws rejects with its error"
+      ).rejects.toThrow("body failed");
+      expect(existsSync(failedRoot), "failed body worktree removed").toBe(
+        false
+      );
+      expect(
+        workspace.current.root,
+        "workspace.current restored after a failed body"
+      ).toBe(root);
+      expect(
+        worktree.current,
+        "worktree.current restored after a failed body"
+      ).toBeNull();
+
       return { initialHead, reusedBranchHead };
     });
 
@@ -225,10 +300,21 @@ describe("top-level git and worktree resources", () => {
     });
     setDefaultRuntime(() => Promise.resolve(script));
     try {
+      const scriptWorkspace = workspace.current.root;
+      const scriptGit = git.root;
       const scriptRoot = await worktree.create({ base: "main" }, (wt) => {
         expect(existsSync(wt.root), "script worktree exists in body").toBe(
           true
         );
+        expect(
+          workspace.current.root,
+          "with no host the body keeps the script's workspace"
+        ).toBe(scriptWorkspace);
+        expect(git.root, "with no host ambient git stays put").toBe(scriptGit);
+        expect(
+          worktree.current,
+          "with no host there is no active worktree"
+        ).toBeNull();
         return Promise.resolve(wt.root);
       });
       expect(scriptRoot, "script worktree is cut beside the repo").not.toBe(
@@ -537,6 +623,25 @@ describe("top-level git and worktree resources", () => {
       expect(run.cwd, "outer run.cwd restored after scoped connect").toBe(
         canonicalFirst
       );
+
+      const created = await worktree.create(async (wt) => {
+        expect(
+          await activeRunSandbox(),
+          "created worktree body keeps the workflow sandbox"
+        ).not.toBeNull();
+        const createdBodySpec = driver.handles.at(-1)?.spec;
+        return {
+          mountPath:
+            createdBodySpec?.mounts[0]?.source.kind === "host-directory"
+              ? createdBodySpec.mounts[0].source.path
+              : undefined,
+          root: wt.root,
+        };
+      });
+      expect(
+        created.mountPath,
+        "sandbox in a created worktree body mounts that worktree"
+      ).toBe(created.root);
       expect(
         worktree.current?.root,
         "outer worktree.current restored after scoped connect"

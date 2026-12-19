@@ -42,7 +42,7 @@ export const assess = step("assess", async () => {
   await feed.post({ artifact: brief, title: "Incident brief" });
 });
 
-export const watch = monitor("incidents.md").every("1m").do(() => assess.with({}));
+export const watch = monitor("incidents.md").every("1m").do(assess);
 ```
 
 ### What you do by hand → In Marbles

@@ -1,8 +1,4 @@
-import type {
-  AnyDefinition,
-  BoundDefinition,
-  StepRecord,
-} from "~/lib/definitions";
+import type { AnyDefinition, BoundDefinition } from "~/lib/definitions";
 import { isBoundDefinition, isDefinition } from "~/lib/definitions";
 
 export type Empty = Record<string, never>;
@@ -256,11 +252,6 @@ export type ChainedConflict<
   : NextConflict<Acc, PrevO, T>;
 
 export type PipelineStage =
-  | {
-      readonly kind: "do";
-      readonly sourceText: string;
-      readonly step: StepRecord<Readonly<Record<string, unknown>>, unknown>;
-    }
   | {
       readonly kind: "next";
       readonly target: PipelineTarget;

@@ -439,12 +439,13 @@ export function resourceCommands(
   }
 
   return {
-    async "artifacts.get"({ id, workspace }) {
+    async "artifacts.get"({ id, include = [], workspace }) {
       assertAcceptedWorkspace(workspace);
       const match = await locate("artifact", id, workspace);
       const files = await viewFor(match.workspaceId).artifactFiles(
         match.value.contentId,
-        match.workspaceId
+        match.workspaceId,
+        { blobs: include.includes("blobs") }
       );
       return {
         files: [...files],

@@ -7,6 +7,10 @@ import {
   type ResourceCommandContext,
   readArtifactFile,
 } from "~/cli/resource-runner";
+import {
+  type ArtifactInclude,
+  artifactIncludeSchema,
+} from "~/process/contract-schemas";
 
 type ResourceCommandName = "artifacts" | "runs" | "sandboxes" | "sessions";
 
@@ -21,6 +25,7 @@ type ResourceAction =
       readonly all: boolean;
       readonly file?: string;
       readonly id: string;
+      readonly include?: ArtifactInclude;
       readonly workspace?: string;
     };
 
@@ -30,7 +35,7 @@ const RESOURCE_FLAGS = {
 } as const;
 
 const ARTIFACT_FLAGS = {
-  options: new Set(["--file", "--workspace"]),
+  options: new Set(["--file", "--include", "--workspace"]),
   switches: new Set(["--all"]),
 } as const;
 
@@ -50,17 +55,31 @@ function flagValue(
   return value;
 }
 
+function includeValue(value: string): ArtifactInclude {
+  const parsed = artifactIncludeSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new UsageError(
+      `artifacts: --include takes ${artifactIncludeSchema.options.join(", ")}, not "${value}"`
+    );
+  }
+  return parsed.data;
+}
+
 function extractScopeFlags(
   command: ResourceCommandName,
   positionals: readonly string[]
 ): {
   readonly all: boolean;
-  readonly file?: string;
+  readonly getOnly: {
+    readonly file?: string;
+    readonly include?: ArtifactInclude;
+  };
   readonly rest: readonly string[];
   readonly workspace?: string;
 } {
   let all = false;
   let file: string | undefined;
+  let include: ArtifactInclude | undefined;
   let workspace: string | undefined;
   const rest: string[] = [];
   const words = positionals.values();
@@ -71,6 +90,8 @@ function extractScopeFlags(
       workspace = flagValue(command, word, words.next().value);
     } else if (word === "--file" && command === "artifacts") {
       file = flagValue(command, word, words.next().value);
+    } else if (word === "--include" && command === "artifacts") {
+      include = includeValue(flagValue(command, word, words.next().value));
     } else {
       rest.push(word);
     }
@@ -78,9 +99,15 @@ function extractScopeFlags(
   if (all && workspace !== undefined) {
     throw new UsageError(`${command} takes --workspace or --all, not both`);
   }
+  if (file !== undefined && include !== undefined) {
+    throw new UsageError(`${command} get takes --file or --include, not both`);
+  }
   return {
     all,
-    ...(file === undefined ? {} : { file }),
+    getOnly: {
+      ...(file === undefined ? {} : { file }),
+      ...(include === undefined ? {} : { include }),
+    },
     rest,
     ...(workspace === undefined ? {} : { workspace }),
   };
@@ -99,7 +126,7 @@ function defineResourceCommand<Name extends ResourceCommandName>(spec: {
     name,
     needs: "none",
     parse(positionals: readonly string[]): ResourceAction {
-      const { all, file, rest, workspace } = extractScopeFlags(
+      const { all, getOnly, rest, workspace } = extractScopeFlags(
         name,
         positionals
       );
@@ -109,8 +136,9 @@ function defineResourceCommand<Name extends ResourceCommandName>(spec: {
       };
       const [first, ...tail] = rest;
       if (first === undefined || first === "list") {
-        if (file !== undefined) {
-          throw new UsageError(`${name}: --file goes with get <id>`);
+        const [flag] = Object.keys(getOnly);
+        if (flag !== undefined) {
+          throw new UsageError(`${name}: --${flag} goes with get <id>`);
         }
         if (tail.length > 0) {
           throw new UsageError(
@@ -124,12 +152,7 @@ function defineResourceCommand<Name extends ResourceCommandName>(spec: {
         if (id === undefined || extra.length > 0) {
           throw new UsageError(`${name} get takes one id`);
         }
-        return {
-          action: "get",
-          ...(file === undefined ? {} : { file }),
-          id,
-          ...scope,
-        };
+        return { action: "get", ...getOnly, id, ...scope };
       }
       throw new UsageError(`${name} takes list or get <id>`);
     },
@@ -150,7 +173,13 @@ function defineResourceCommand<Name extends ResourceCommandName>(spec: {
         return readArtifactFile(args.id, args.file, scope, context);
       }
       if (args.action === "get") {
-        return getResource(kind, args.id, scope, context);
+        return getResource(
+          kind,
+          args.id,
+          scope,
+          context,
+          args.include === undefined ? [] : [args.include]
+        );
       }
       return listResources(kind, scope, context);
     },
@@ -178,7 +207,7 @@ export const artifactsCommand = defineResourceCommand({
   name: "artifacts",
   summary: "artifacts: list, get <id>, or get <id> --file <path>",
   usage:
-    "artifacts [list | get <id> [--file <path>]] [--workspace <ws> | --all]",
+    "artifacts [list | get <id> [--file <path> | --include blobs]] [--workspace <ws> | --all]",
 });
 
 export const sandboxesCommand = defineResourceCommand({

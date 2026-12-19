@@ -130,7 +130,8 @@ The engine owns its registry:
   words return exactly that, so `engine.define(step("x").do(...))` works.
 - `engine.schedule(record)` registers a schedule; it does not start a clock.
 - `engine.monitor({ key, source, trigger, handler })` registers a monitor
-  for a host to drive.
+  for a host to drive. `handler` is a function, or the step, workflow, or
+  `target.with({ ...input })` to launch on each change.
 - `engine.definition(name)` returns the named step or workflow the engine
   registered, or `undefined`. It leaves out monitors, whose handlers are
   registered as definitions too. `run.enqueue(name)` and

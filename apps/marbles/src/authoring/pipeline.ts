@@ -12,9 +12,6 @@ import {
 
 export function trackStageTargets(stages: readonly PipelineStage[]): void {
   for (const stage of stages) {
-    if (stage.kind === "do") {
-      continue;
-    }
     if (stage.kind === "next") {
       trackLockedDeclaration(unwrapTarget(stage.target));
     } else {
@@ -337,20 +334,6 @@ function buildParallelAfterNode(
   };
 }
 
-function buildFirstDoNode(
-  stage: Extract<PipelineStage, { readonly kind: "do" }>,
-  workflowInput: Readonly<Record<string, unknown>>
-): LockedNode {
-  return {
-    children: [],
-    definition: stage.step,
-    kind: "node",
-    literal: workflowInput,
-    mode: "series",
-    parsed: true,
-  };
-}
-
 export function buildPipelineTree(
   stages: readonly PipelineStage[],
   workflowInput: Readonly<Record<string, unknown>>
@@ -360,10 +343,6 @@ export function buildPipelineTree(
   let pendingParallel: ReturnType<typeof buildParallelStageNode> | undefined;
 
   for (const [stageIndex, stage] of stages.entries()) {
-    if (stage.kind === "do") {
-      current = buildFirstDoNode(stage, workflowInput);
-      continue;
-    }
     if (stage.kind === "next") {
       const preparsed = parsedSlots?.get(String(stageIndex));
       if (pendingParallel === undefined) {
@@ -480,18 +459,6 @@ function appendStaticNext(
   };
 }
 
-function staticDoNode(
-  stage: Extract<PipelineStage, { readonly kind: "do" }>
-): LockedNode {
-  return {
-    children: [],
-    definition: stage.step,
-    kind: "node",
-    literal: {},
-    mode: "series",
-  };
-}
-
 export function buildStaticPipelineTree(
   stages: readonly PipelineStage[]
 ): LockedNode {
@@ -499,10 +466,6 @@ export function buildStaticPipelineTree(
   let pendingParallel: PendingStaticParallel | undefined;
 
   for (const stage of stages) {
-    if (stage.kind === "do") {
-      current = staticDoNode(stage);
-      continue;
-    }
     if (stage.kind === "next") {
       current = appendStaticNext(current, pendingParallel, stage);
       pendingParallel = undefined;

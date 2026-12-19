@@ -20,6 +20,7 @@ import {
   execInRun,
   isInActiveRun,
   withConnectedWorktree,
+  withCreatedWorktree,
 } from "~/lib/definitions/context";
 import type {
   LoadedWorkspace,
@@ -315,7 +316,7 @@ export const worktree: WorktreeResource = Object.freeze(
           return await workspaces.inWorktree(
             workspace.current.git,
             options ?? {},
-            async (cut) => await body(cut)
+            (cut) => withCreatedWorktree(cut, body)
           );
         }
         const created = await workspace.current.git.worktree(options);

@@ -1,4 +1,4 @@
-import { monitor, step, workspace } from "@foundry.sh/marbles";
+import { monitor, run, step, workspace } from "@foundry.sh/marbles";
 
 export async function readNotes() {
   const files = await workspace.files();
@@ -22,8 +22,8 @@ export const tomorrow = step("tomorrow").do(async () => {
 export const watchNotes = monitor("notes.md")
   .name("watch-notes")
   .every("10s")
-  .do(({ files }) => {
+  .do(async ({ files }) => {
     if (files?.modified.length) {
-      return tomorrow.with({});
+      await run.enqueue(tomorrow);
     }
   });

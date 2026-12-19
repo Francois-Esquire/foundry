@@ -325,6 +325,49 @@ describe("the resource commands from the CLI", { timeout: 120_000 }, () => {
       name: "notes",
       owner: one.id,
     });
+    const paths = ["docs/guide.md", "logo.bin", "notes.md"];
+    expect(JSON.parse(got.stdout).files, "files carry no blob unasked").toEqual(
+      paths.map((path) => ({ path }))
+    );
+    const withBlobs = marbles(
+      one.root,
+      "artifacts",
+      "get",
+      notes.id,
+      "--include",
+      "blobs",
+      "--json"
+    );
+    expect(withBlobs.status, withBlobs.stderr).toBe(0);
+    const blobbed: { blob: string; path: string }[] = JSON.parse(
+      withBlobs.stdout
+    ).files;
+    expect(blobbed, "--include blobs adds each blob path").toEqual(
+      paths.map((path) => ({ blob: expect.any(String), path }))
+    );
+    const listedBlobs = marbles(
+      one.root,
+      "artifacts",
+      "get",
+      notes.id,
+      "--include",
+      "blobs"
+    );
+    expect(listedBlobs.stdout, "plain get prints the blob beside").toContain(
+      `files:\n${blobbed.map((entry) => `  ${entry.path}  ${entry.blob}`).join("\n")}`
+    );
+    const unknownInclude = marbles(
+      one.root,
+      "artifacts",
+      "get",
+      notes.id,
+      "--include",
+      "bytes"
+    );
+    expect(unknownInclude.status).toBe(1);
+    expect(unknownInclude.stderr).toContain(
+      'artifacts: --include takes blobs, not "bytes"'
+    );
 
     const plain = marbles(
       two.root,

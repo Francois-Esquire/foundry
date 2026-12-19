@@ -8,7 +8,10 @@ import { ResourceNotFoundError } from "~/lib/definitions/resources";
 import type { RunRecord } from "~/lib/runs/records";
 import { runSteps } from "~/lib/runs/trace";
 import { connect, type MarblesClient } from "~/process/client";
-import { MAX_LIST_LIMIT } from "~/process/contract-schemas";
+import {
+  type ArtifactInclude,
+  MAX_LIST_LIMIT,
+} from "~/process/contract-schemas";
 import { RemoteError } from "~/process/protocol";
 import { resolveClientWorkspace } from "~/process/scope";
 
@@ -200,7 +203,8 @@ async function fetchResourceDetail(
   client: MarblesClient,
   kind: FormattedResourceKind,
   id: string,
-  workspace: string | undefined
+  workspace: string | undefined,
+  include: readonly ArtifactInclude[]
 ): Promise<ResourceItem> {
   const params = { id, ...(workspace === undefined ? {} : { workspace }) };
   try {
@@ -209,7 +213,10 @@ async function fetchResourceDetail(
         const {
           files,
           item: { artifact, workspaceId },
-        } = await client.command("artifacts.get", params);
+        } = await client.command("artifacts.get", {
+          ...params,
+          ...(include.length === 0 ? {} : { include: [...include] }),
+        });
         return {
           files,
           id: artifact.id,
@@ -309,7 +316,8 @@ export async function getResource(
   kind: FormattedResourceKind,
   id: string,
   scopeInput: ResourceScopeInput,
-  context: ResourceCommandContext
+  context: ResourceCommandContext,
+  include: readonly ArtifactInclude[] = []
 ): Promise<void> {
   const client = await connect({
     layout: context.layout,
@@ -318,7 +326,13 @@ export async function getResource(
   });
   try {
     const { workspace } = await resolveScope(client, scopeInput, context);
-    const found = await fetchResourceDetail(client, kind, id, workspace);
+    const found = await fetchResourceDetail(
+      client,
+      kind,
+      id,
+      workspace,
+      include
+    );
     if (context.json) {
       context.print(JSON.stringify(found, null, 2));
       return;

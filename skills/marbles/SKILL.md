@@ -143,9 +143,9 @@ Work in this order so config, types, and exports stay clean:
    form.
 6. **Export triggers and observers.**
    Export `schedule(...)`, `monitor(...)`, and `observe(...)` constants at top
-   level. Monitor handlers trigger a run by *returning* a workflow or
-   `target.with({ ...input })` (e.g. `return weekly` or
-   `return deploy.with({ env: "staging" })`).
+   level. A monitor launches what `.do(...)` is given, as `schedule(...)` does
+   (`.do(weekly)` or `.do(deploy.with({ env: "staging" }))`), or runs a
+   handler that launches with `await run.enqueue(target, input)`.
 7. **Verify by loading with the CLI.**
    Run `marbles list` first — it loads `.foundry/marbles/`, validates every
    config, schema, workflow, schedule, monitor, and observer, and prints every
@@ -179,13 +179,19 @@ Understanding *why* these rules exist helps you avoid load errors and replay bug
   `include: []`.
 - **Definitions are plain objects.** Calling a step or workflow
   is a type error. Bind input with `review.with({ target: "." })` and pass the
-  result to `.next(...)`, `.parallel({ ... })`, `schedule(...)`, or return it
-  from a monitor handler. In a body, use `await run.invoke(target, input)`.
+  result to `.next(...)`, `.parallel({ ... })`, `schedule(...)`, or a
+  monitor's `.do(...)`. In a body, use `await run.invoke(target, input)`.
 - **Trigger targets must be named and take input as values.**
   `schedule(target)` takes a step, a workflow, or `target.with({ ...input })`.
-  A function passed to `.with(...)` is rejected in `schedule(...)` and in a
-  monitor handler's return value. Returning a bare step from an `async` monitor
-  handler does not launch it; return `step.with({ ...input })` or a workflow.
+  `monitor(source).do(target)` takes the same. A function passed to
+  `.with(...)` is rejected in both. A monitor handler's return value launches
+  nothing: returning or awaiting a step or workflow there is an error, so pass
+  it to `.do(...)` or call `run.enqueue(...)`. A handler that enqueues may
+  launch again if the process dies before the poll is saved; when a duplicate
+  would matter pass a `{ key }` that names the change (a checksum, a release
+  tag), and use `.do(target)` when no logic is needed.
+  Do not await an enqueued run's `result` in a handler; use `run.invoke(...)`
+  to run something inline and wait.
 - **Step bodies replay from the top after `run.ask` or pause.** Managed calls
   (`reviewer.session`, `sandbox.start`, `run.ask.*`, `feed.post`, one-shot
   `agent.generate`) match recorded results by call order. Keep their call order
@@ -270,16 +276,14 @@ export const review = step("review")
     return (await session.generate(`Review ${subject}.`)).text;
   });
 
-export const publish = step("publish")
-  .input(z.object({ findings: z.string() }))
-  .do(async ({ findings }) => {
-    await artifact.write(reviewReport, { "report.md": findings });
-    await feed.post({ artifact: reviewReport, title: "Review report" });
-  });
-
 export const weekly = workflow("weekly")
-  .parallel({ findings: review.with({ target: "packages" }) })
-  .next(publish);
+  .next(review.with({ target: "packages" }))
+  .next(
+    step("publish", async (findings) => {
+      await artifact.write(reviewReport, { "report.md": findings });
+      await feed.post({ artifact: reviewReport, title: "Review report" });
+    })
+  );
 
 export const weeklySchedule = schedule(weekly).at({ weekday: "fri", hour: 16 });
 

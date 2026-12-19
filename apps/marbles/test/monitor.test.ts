@@ -9,7 +9,7 @@ import {
   workflow,
 } from "@foundry.sh/marbles";
 import { Catalog } from "@foundry.sh/marbles/lib";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { AnyDefinition } from "~/lib/definitions";
 import { registration, rollSchedule } from "~/lib/schedule";
@@ -35,7 +35,12 @@ const SOURCE_PATTERN = /source is required/;
 const CADENCE_PATTERN = /cadence/;
 const KEY_PATTERN = /^[a-z0-9-]+-[0-9a-f]{6}$/;
 const INPUT_AS_VALUES_PATTERN =
-  /monitor ".+": give the input as values, as in \.with\(\{ key: value \}\)/;
+  /monitor\(".+"\)\.do\(\): give the input as values, as in \.with\(\{ key: value \}\)/;
+const RETURNED_TARGET_PATTERN =
+  /monitor ".+": a handler cannot return or await a step or workflow; pass it to \.do\(\.\.\.\) directly, or launch it from the handler with run\.enqueue\(\.\.\.\)/;
+const NAMELESS_TARGET_PATTERN =
+  /monitor\(\)\.do\(\): this workflow has no name/;
+const TARGET_PATTERN = /expected a step, a workflow, or a handler/;
 const REQUEST_PATTERN = /only an http or https source sends a request/;
 const RETRIES_PATTERN = /non-negative integer/;
 const STRICT_PATTERN = /only an http or https source can be strict/;
@@ -187,45 +192,195 @@ describe("files detector", () => {
     await expect(launch(guides)).resolves.toEqual({ changed: false });
   });
 
-  it("asks the tick to start what the handler returns: a step with its input, or a workflow", async () => {
+  it("asks the tick to start what `.do` is given: a step, a workflow, or either with its input", async () => {
     const root = temporaryDirectory("marbles-mon-");
     writeFileSync(join(root, "guide.md"), "one\n");
     const ship = step("ship")
       .input(z.object({ task: z.string() }))
       .do((input) => input.task);
+    const tidy = step("tidy").do(() => "tidied");
     const release = workflow("release").next(step("tag", () => "tagged"));
-    const watched = monitor("**/*.md")
-      .name("watch-input")
-      .do(({ files }) => ship.with({ task: files?.added[0]?.path ?? "" }));
-    const released = monitor("**/*.md")
-      .name("watch-workflow")
-      .do(() => release);
-    const reported = monitor("**/*.md")
-      .name("watch-report")
-      .do(() => ({ kind: "step", status: "done" }));
     const collected = Catalog.collect([
       ship,
+      tidy,
       release,
-      watched,
-      released,
-      reported,
+      monitor("**/*.md").name("watch-step").do(tidy),
+      monitor("**/*.md").name("watch-workflow").do(release),
+      monitor("**/*.md")
+        .name("watch-input")
+        .do(ship.with({ task: "guide.md" })),
     ]);
     harness.hostIn(root);
     const detectorOf = (key: string) =>
       declared(collected).definitions.get(key) as AnyDefinition;
 
-    await expect(launch(detectorOf("watch-input"))).resolves.toEqual({
+    await expect(launch(detectorOf("watch-step"))).resolves.toEqual({
       changed: true,
-      launch: { input: { task: "guide.md" }, workflow: "ship" },
+      launch: { input: null, workflow: "tidy" },
     });
     await expect(launch(detectorOf("watch-workflow"))).resolves.toEqual({
       changed: true,
       launch: { input: null, workflow: "release" },
     });
+    await expect(launch(detectorOf("watch-input"))).resolves.toEqual({
+      changed: true,
+      launch: { input: { task: "guide.md" }, workflow: "ship" },
+    });
+
+    const flow = workflow().next(step("tag-flow", () => "tagged"));
+    const exported = Catalog.collect({
+      flow,
+      watchFlow: monitor("**/*.md").name("watch-export").do(flow),
+    });
     await expect(
-      launch(detectorOf("watch-report")),
-      "a returned record that only looks like a step starts nothing"
-    ).resolves.toEqual({ changed: true });
+      launch(
+        declared(exported).definitions.get("watch-export") as AnyDefinition
+      ),
+      "a target named only by its export"
+    ).resolves.toEqual({
+      changed: true,
+      launch: { input: null, workflow: "flow" },
+    });
+
+    const lone = step("lone").do(() => "alone");
+    expect(() =>
+      Catalog.collect([declareSchedule(lone).every("1h")]).validate()
+    ).toThrow(
+      'schedule "lone": target "lone" is not registered in this workspace'
+    );
+    expect(() =>
+      Catalog.collect([
+        monitor("**/*.md").name("watch-lone").do(lone),
+      ]).validate()
+    ).toThrow(
+      'monitor "watch-lone": target "lone" is not registered in this workspace'
+    );
+    expect(() =>
+      Catalog.collect([
+        monitor("**/*.md").do(workflow().next(step("unnamed", () => 1))),
+      ])
+    ).toThrow(NAMELESS_TARGET_PATTERN);
+  });
+
+  it("launches what a handler enqueues, once however often the handler is retried, and once per key across polls", async () => {
+    const root = temporaryDirectory("marbles-mon-");
+    const state = temporaryDirectory("marbles-mon-state-");
+    writeFileSync(join(root, "guide.md"), "one\n");
+    const shipped: string[] = [];
+    const ship = step("ship")
+      .input(z.object({ task: z.string() }))
+      .do((input) => {
+        shipped.push(input.task);
+        return input.task;
+      });
+    const announced: string[] = [];
+    const announce = step("announce").do(() => {
+      announced.push("announced");
+    });
+    const enqueued: string[] = [];
+    const keyed: string[] = [];
+    let attempts = 0;
+    const watched = monitor("**/*.md")
+      .name("watch-enqueue")
+      .do(async ({ files }) => {
+        attempts += 1;
+        const task = [...(files?.added ?? []), ...(files?.modified ?? [])]
+          .map((file) => file.path)
+          .join(",");
+        const { id } = await run.enqueue(ship, { task });
+        enqueued.push(id);
+        keyed.push((await run.enqueue(announce, {}, { key: "once" })).id);
+        if (attempts === 1) {
+          throw new Error("flaky after enqueueing");
+        }
+        return { ignored: true };
+      });
+    const collected = Catalog.collect([ship, announce, watched]);
+    harness.hostIn(root, state);
+    const schedule = declared(collected).schedules.get("watch-enqueue");
+    if (!schedule) {
+      throw new Error("expected the monitor's schedule");
+    }
+    const engine = await startEngine({
+      ...harness.hosted,
+      catalog: collected,
+      print: () => undefined,
+    });
+    try {
+      await expect(
+        rollSchedule(engine, schedule, { print: () => undefined }),
+        "what the handler returns starts nothing"
+      ).resolves.toEqual({ value: { changed: true } });
+      expect(attempts).toBe(2);
+      expect(enqueued[1], "the retry got the same run back").toBe(enqueued[0]);
+      await vi.waitFor(() => expect(shipped).toEqual(["guide.md"]));
+
+      writeFileSync(join(root, "guide.md"), "two\n");
+      await expect(
+        rollSchedule(engine, schedule, { print: () => undefined })
+      ).resolves.toEqual({ value: { changed: true } });
+      await vi.waitFor(() => expect(shipped).toEqual(["guide.md", "guide.md"]));
+      expect(enqueued[2]).not.toBe(enqueued[0]);
+      expect(new Set(keyed).size, "one key is one run on every poll").toBe(1);
+      expect(announced).toEqual(["announced"]);
+    } finally {
+      await engine.stop();
+    }
+  });
+
+  it("refuses a handler that returns or awaits a step, a workflow, or a target with input, without retrying it or running the target", async () => {
+    const root = temporaryDirectory("marbles-mon-");
+    const state = temporaryDirectory("marbles-mon-state-");
+    writeFileSync(join(root, "guide.md"), "one\n");
+    let shipped = 0;
+    const ship = step("ship").do(() => {
+      shipped += 1;
+    });
+    const release = workflow("release").next(ship);
+    const calls = new Map<string, number>();
+    const counted = (name: string, returned: () => unknown) =>
+      monitor("**/*.md")
+        .name(name)
+        .do(() => {
+          calls.set(name, (calls.get(name) ?? 0) + 1);
+          return returned();
+        });
+    const collected = Catalog.collect([
+      ship,
+      release,
+      counted("returns-step", () => ship),
+      counted("returns-step-async", async () => ship),
+      counted("awaits-step", async () => {
+        await ship;
+      }),
+      counted("returns-workflow", () => release),
+      counted("returns-input", () => ship.with({})),
+    ]);
+    harness.hostIn(root, state);
+    const engine = await startEngine({
+      ...harness.hosted,
+      catalog: collected,
+      print: () => undefined,
+    });
+    try {
+      for (const key of collected.monitors.keys()) {
+        const schedule = declared(collected).schedules.get(key);
+        if (!schedule) {
+          throw new Error("expected the monitor's schedule");
+        }
+        await expect(
+          rollSchedule(engine, schedule, { print: () => undefined }),
+          key
+        ).rejects.toThrow(RETURNED_TARGET_PATTERN);
+        expect(calls.get(key), key).toBe(1);
+        expect(await harness.hosted.triggers.monitorState(key)).toMatchObject({
+          failure: { count: 1, stage: "handler" },
+        });
+      }
+      expect(shipped).toBe(0);
+    } finally {
+      await engine.stop();
+    }
   });
 
   it("hands a launch out again every tick until the tick that started it acknowledges", async () => {
@@ -236,11 +391,11 @@ describe("files detector", () => {
       .input(z.object({ task: z.string() }))
       .do((input) => input.task);
     harness.hostIn(root, state);
-    let handled = 0;
-    const detect = harness.detectorIn("m", spec, ({ files }) => {
-      handled += 1;
-      return ship.with({ task: files?.added[0]?.path ?? "" });
-    });
+    const detect = harness.detectorIn(
+      "m",
+      spec,
+      ship.with({ task: "guide.md" })
+    );
     const expected = {
       changed: true,
       launch: { input: { task: "guide.md" }, workflow: "ship" },
@@ -250,7 +405,6 @@ describe("files detector", () => {
       pending: expected.launch,
     });
     await expect(detect({})).resolves.toEqual(expected);
-    expect(handled).toBe(1);
     await harness.hosted.triggers.clearPendingLaunch("m");
     expect(
       (await harness.hosted.triggers.monitorState("m"))?.pending
@@ -269,9 +423,7 @@ describe("files detector", () => {
         attempts += 1;
         throw new Error(`cannot ship ${input.task}`);
       });
-    const watched = monitor("**/*.md").do(({ files }) =>
-      ship.with({ task: files?.added[0]?.path ?? "" })
-    );
+    const watched = monitor("**/*.md").do(ship.with({ task: "guide.md" }));
     const collected = Catalog.collect([ship, watched]);
     harness.hostIn(root, state);
     const [key] = [...collected.monitors.keys()] as [string];
@@ -375,11 +527,11 @@ describe("files detector", () => {
         .input(z.object({ task: z.string() }))
         .do((input) => input.task);
       harness.hostIn(root, persisted ? state : undefined);
-      let handled = 0;
-      const detect = harness.detectorIn("m", spec, ({ files }) => {
-        handled += 1;
-        return ship.with({ task: files?.added[0]?.path ?? "" });
-      });
+      const detect = harness.detectorIn(
+        "m",
+        spec,
+        ship.with({ task: "guide.md" })
+      );
       await harness.hosted.triggers.forgetMonitor("m");
       const expected = {
         changed: true,
@@ -387,25 +539,19 @@ describe("files detector", () => {
       };
       await expect(detect({})).resolves.toEqual(expected);
       await expect(detect({})).resolves.toEqual(expected);
-      expect(handled).toBe(1);
       await harness.hosted.triggers.clearPendingLaunch("m");
       await expect(detect({})).resolves.toEqual({ changed: false });
-      expect(handled).toBe(1);
     }
   );
 
-  it("refuses input given as a function from the handler", async () => {
-    const root = temporaryDirectory("marbles-mon-");
-    writeFileSync(join(root, "guide.md"), "one\n");
+  it("refuses input given to `.do` as a function, and anything that is neither a target nor a handler", () => {
     const b = step("b")
       .input(z.object({ a: z.number() }))
       .do((input) => input.a);
-    const watched = monitor("**/*.md").do(() => b.with(() => ({ a: 1 })));
-    const collected = Catalog.collect([b, watched]);
-    harness.hostIn(root);
-    const [key] = [...collected.monitors.keys()] as [string];
-    const detect = declared(collected).definitions.get(key) as AnyDefinition;
-    await expect(launch(detect)).rejects.toThrow(INPUT_AS_VALUES_PATTERN);
+    expect(() => monitor("**/*.md").do(b.with(() => ({ a: 1 })))).toThrow(
+      INPUT_AS_VALUES_PATTERN
+    );
+    expect(() => monitor("**/*.md").do({} as never)).toThrow(TARGET_PATTERN);
   });
 });
 

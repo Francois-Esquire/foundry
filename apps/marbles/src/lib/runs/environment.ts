@@ -102,6 +102,7 @@ function sandboxStateOf(own: {
 }
 
 export interface RunEnvironmentDeps {
+  readonly adopt?: WorkspaceWorktree;
   readonly config?: ExecutionConfig;
   readonly defaults?: ExecutionDefaults;
   readonly input?: Readonly<Record<string, unknown>>;
@@ -634,6 +635,12 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
   };
 
   const doPrepare = async (): Promise<void> => {
+    if (deps.adopt !== undefined) {
+      activeWorktree = deps.adopt;
+      effectiveCwd = deps.adopt.root;
+      await trustMountRoot?.(deps.adopt.root);
+      return;
+    }
     if (inheritsWorktree) {
       await parent?.prepare();
       await restoreRecordedCheckout({ connectedOnly: true });

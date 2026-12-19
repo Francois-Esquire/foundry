@@ -559,9 +559,7 @@ describe("the schedule loop", { timeout: 20_000 }, () => {
       shipped.push(Date.now());
       await new Promise((resolve) => setTimeout(resolve, 3000));
     });
-    const watched = monitor("**/*.md")
-      .every("1s")
-      .do(() => ship.with({}));
+    const watched = monitor("**/*.md").every("1s").do(ship);
     const collected = Catalog.collect([ship, watched]);
     const engine = await startEngine({
       catalog: collected,
@@ -626,12 +624,8 @@ describe("the schedule loop", { timeout: 20_000 }, () => {
       flakySetups += 1;
       throw new Error("launch boom");
     });
-    const watchFlaky = monitor("**/*.md")
-      .name("watch-flaky")
-      .do(() => flaky);
-    const watchBusy = monitor("**/*.md")
-      .name("watch-busy")
-      .do(() => ship.with({}));
+    const watchFlaky = monitor("**/*.md").name("watch-flaky").do(flaky);
+    const watchBusy = monitor("**/*.md").name("watch-busy").do(ship);
     const engine = await startEngine({
       catalog: Catalog.collect([ship, flaky, watchFlaky, watchBusy]),
       print: () => undefined,

@@ -266,11 +266,6 @@ function collectPipelineSchemaSources(stages: readonly PipelineStage[]): {
   let forbidsAdditional = false;
 
   for (const [stageIndex, stage] of stages.entries()) {
-    if (stage.kind === "do") {
-      prevProduced = "unknown";
-      prevClosed = false;
-      continue;
-    }
     if (stage.kind === "next") {
       const collected = collectTargetSchemaSource(
         stage.target,

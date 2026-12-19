@@ -9,6 +9,7 @@ import type {
   MonitorHandler,
   MonitorRequest,
   MonitorSpec,
+  MonitorTarget,
 } from "~/lib/schedule/monitor";
 import type { CalendarSlot, Schedule, Trigger } from "~/lib/schedule/triggers";
 import { sha256HexSync } from "~/lib/shared/hash";
@@ -141,7 +142,7 @@ function scheduled(
 }
 
 export interface MonitorBuilder {
-  do(handler: MonitorHandler): MonitorRecord;
+  do(target: MonitorResponder): MonitorRecord;
   every(interval: string): MonitorBuilder;
   name(key: string): MonitorBuilder;
   request(init: MonitorRequest): MonitorBuilder;
@@ -157,6 +158,27 @@ interface MonitorFields {
   readonly strict?: boolean;
 }
 
+type MonitorResponder =
+  | MonitorHandler
+  | AnyDefinition
+  | BoundDefinition<unknown, unknown>;
+
+function monitorHandler(
+  source: string,
+  given: MonitorResponder
+): MonitorHandler | MonitorTarget {
+  if (typeof given === "function") {
+    return given;
+  }
+  if (!isLaunchTarget(given)) {
+    throw new TypeError(
+      `monitor("${source}").do(): expected a step, a workflow, or a handler`
+    );
+  }
+  launchValues(given, `monitor("${source}").do()`);
+  return given;
+}
+
 export function monitor(source: string): MonitorBuilder {
   if (!source.trim()) {
     throw new Error("monitor(): a source is required");
@@ -165,7 +187,8 @@ export function monitor(source: string): MonitorBuilder {
     ? { kind: "http", url: source }
     : { glob: source, kind: "files" };
   const build = (fields: MonitorFields): MonitorBuilder => ({
-    do(handler) {
+    do(given: MonitorResponder) {
+      const handler = monitorHandler(source, given);
       const trigger = parseAt(fields.every);
       const key =
         fields.key ??

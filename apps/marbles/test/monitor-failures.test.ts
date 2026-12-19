@@ -93,11 +93,7 @@ describe("monitor failure tracking and retries", () => {
       }
       return locked(ship);
     });
-    let handled = 0;
-    const watched = monitor("**/*.md").do(() => {
-      handled += 1;
-      return flaky;
-    });
+    const watched = monitor("**/*.md").do(flaky);
     const collected = Catalog.collect([ship, flaky, watched]);
     harness.hostIn(root, state);
     const [key] = [...collected.monitors.keys()] as [string];
@@ -124,7 +120,6 @@ describe("monitor failure tracking and retries", () => {
       expect(
         (await harness.hosted.triggers.monitorState(key))?.failure
       ).toBeUndefined();
-      expect(handled).toBe(1);
       expect(bodies).toEqual(["shipped"]);
     } finally {
       await engine.stop();
@@ -305,7 +300,9 @@ describe("monitor failure tracking and retries", () => {
           choices: ["yes", "no"],
           title: `Ship ${files?.added[0]?.path ?? ""}?`,
         });
-        return answer === "yes" ? ship.with({ answer }) : undefined;
+        if (answer === "yes") {
+          await run.enqueue(ship, { answer });
+        }
       });
     const collected = Catalog.collect([ship, watched]);
     harness.hostIn(root);
@@ -331,17 +328,11 @@ describe("monitor failure tracking and retries", () => {
       ).toBeUndefined();
 
       await engine.answer(question?.id ?? "", "yes");
-      await expect(started.result).resolves.toEqual({
-        changed: true,
-        launch: { input: { answer: "yes" }, workflow: "ship" },
-      });
+      await expect(started.result).resolves.toEqual({ changed: true });
       expect(handlerCalls, "replayed once on resume").toBe(2);
       const saved = await engine.triggers.monitorState("ask-before-ship");
       expect(saved?.failure, "no failure after resume").toBeUndefined();
-      expect(saved?.pending).toEqual({
-        input: { answer: "yes" },
-        workflow: "ship",
-      });
+      await vi.waitFor(() => expect(shipped).toEqual(["yes"]));
     } finally {
       await engine.stop();
       await engine.dispose();
@@ -783,7 +774,7 @@ describe("http monitor failures and strict mode", () => {
     }
   );
 
-  it("dispatches a launch returned from a non-strict bad-status poll on the same tick", async () => {
+  it("launches what a handler enqueues on a non-strict bad-status poll", async () => {
     const root = temporaryDirectory("marbles-mon-");
     const state = temporaryDirectory("marbles-mon-state-");
     let status = 503;
@@ -804,11 +795,11 @@ describe("http monitor failures and strict mode", () => {
           alerts.push(input.status);
           return input.status;
         });
-      const watched = monitor(url).do(({ change }) =>
-        change.kind === "http" && change.status >= 400
-          ? alert.with({ status: change.status })
-          : undefined
-      );
+      const watched = monitor(url).do(async ({ change }) => {
+        if (change.kind === "http" && change.status >= 400) {
+          await run.enqueue(alert, { status: change.status });
+        }
+      });
       const collected = Catalog.collect([alert, watched]);
       harness.hostIn(root, state);
       const [key] = [...collected.monitors.keys()] as [string];
@@ -825,7 +816,7 @@ describe("http monitor failures and strict mode", () => {
         await expect(
           rollSchedule(engine, schedule, { print: () => undefined })
         ).rejects.toThrow("HTTP 503");
-        expect(alerts).toEqual([503]);
+        await vi.waitFor(() => expect(alerts).toEqual([503]));
         const afterBad = await harness.hosted.triggers.monitorState(key);
         expect(afterBad?.pending).toBeUndefined();
         expect(afterBad?.failure).toMatchObject({

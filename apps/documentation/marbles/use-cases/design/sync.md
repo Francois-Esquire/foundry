@@ -137,9 +137,9 @@ const check = step("check")
   });
 
 const extract = step("extract")
-  .input(z.object({ check: checked }))
+  .input(checked)
   .output(extracted)
-  .do(async ({ check }) => {
+  .do(async (check) => {
     const { file, version } = check;
     if (!check.changed)
       return { file, version, colors: [], changed: false, digest: "" };
@@ -185,15 +185,14 @@ export const designer = agent({
 });
 
 const propose = step("propose")
-  .input(z.object({ palette: extracted }))
+  .input(extracted)
   .output(z.string())
-  .do(async ({ palette }) => {
-    if (!palette.changed) return "unchanged";
+  .do(async ({ file, version, colors, changed, digest }) => {
+    if (!changed) return "unchanged";
 
-    const branch = `design/palette-${palette.digest}`;
+    const branch = `design/palette-${digest}`;
     if (await git.hasBranch(branch)) return `already proposed on ${branch}`;
 
-    const { file, version, colors } = palette;
     const reply = await worktree.create(
       { base: "main", branch },
       async (wt) => {
@@ -216,15 +215,15 @@ const propose = step("propose")
 
     await feed.post({
       caption: reply.text,
-      title: `Palette ${palette.digest}`,
+      title: `Palette ${digest}`,
     });
     return branch;
   });
 
 export const designSync = workflow("design-sync")
   .input(z.object({ file: z.string() }))
-  .parallel({ check })
-  .parallel({ palette: extract })
+  .next(check)
+  .next(extract)
   .next(propose);
 
 export const hourlySync = schedule(
@@ -310,7 +309,7 @@ pull-request creation one atomic operation.
   was saved.
 - **A monitor as the gate.** `monitor(url).request(() => ({ headers:
   { "X-Figma-Token": process.env.FIGMA_TOKEN ?? "" } }))` polls `/meta`
-  without a step, and its handler can return `designSync.with({ file })`.
+  without a step, and its handler can call `run.enqueue(designSync, { file })`.
   The monitor fires on any change to the response, so keep `check`'s
   version comparison: a field that changes on every request, such as a
   signed thumbnail URL, would otherwise start the workflow every hour.
