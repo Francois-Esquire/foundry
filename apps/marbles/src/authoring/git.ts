@@ -33,16 +33,18 @@ import {
   type WorktreeEvent,
   worktreeEvent,
 } from "~/lib/events/source";
+import { runInWorktree } from "~/lib/managers/scoped-worktrees";
 import {
   bindWorkspaceMethods,
   DISPOSE_EPHEMERAL_WORKSPACE,
 } from "~/lib/managers/workspace-methods";
 
+type WorktreeBody = (worktree: WorkspaceWorktree) => unknown;
+
 export interface GitResource {
   hasBranch(name: string): Promise<boolean>;
   head(): Promise<string>;
   isDirty(): Promise<boolean>;
-  listWorktrees(): Promise<readonly WorkspaceWorktree[]>;
   readonly root: string;
   status(): Promise<GitSnapshot>;
 }
@@ -86,6 +88,11 @@ export interface WorktreeResource
   connect<T>(
     target: WorktreeConnectTarget,
     options: WorktreeConnectOptions,
+    body: (worktree: WorkspaceWorktree) => Promise<T> | T
+  ): Promise<T>;
+  create<T>(body: (worktree: WorkspaceWorktree) => Promise<T> | T): Promise<T>;
+  create<T>(
+    options: WorktreeOptions,
     body: (worktree: WorkspaceWorktree) => Promise<T> | T
   ): Promise<T>;
   create(options?: WorktreeOptions): Promise<WorktreeHandle>;
@@ -267,9 +274,6 @@ export const git: GitResource = Object.freeze({
   async isDirty(): Promise<boolean> {
     return await workspace.current.git.isDirty();
   },
-  async listWorktrees(): Promise<readonly WorkspaceWorktree[]> {
-    return (await workspace.current.git.worktrees()).map(borrowedWorktree);
-  },
   get root(): string {
     return workspace.current.git.root;
   },
@@ -298,7 +302,19 @@ export const worktree: WorktreeResource = Object.freeze(
   observable(
     {
       connect: connectWorktree as WorktreeResource["connect"],
-      async create(options?: WorktreeOptions): Promise<WorktreeHandle> {
+      async create(
+        first?: WorktreeOptions | WorktreeBody,
+        second?: WorktreeBody
+      ): Promise<unknown> {
+        const body = typeof first === "function" ? first : second;
+        const options = typeof first === "function" ? undefined : first;
+        if (body !== undefined) {
+          return await runInWorktree(
+            workspace.current.git,
+            options ?? {},
+            async (cut) => await body(cut)
+          );
+        }
         const created = await workspace.current.git.worktree(options);
         const capturedEmitter = currentWorktreeEmitter();
         await emitWorktreeLifecycle(

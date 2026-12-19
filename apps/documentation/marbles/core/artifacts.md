@@ -1,9 +1,9 @@
 ---
 title: Artifacts
-description: Declare, write, and read named, versioned Marbles outputs that persist across runs, temporary Git worktrees, and sandbox containers.
+description: Declare, write, and read named Marbles outputs that persist across runs, temporary Git worktrees, and sandbox containers.
 ---
 
-An `artifact` is a named output with content versions, backed by
+An `artifact` is a named output that keeps its files and their history, backed by
 [Artifacts](https://github.com/Francois-Esquire/foundry/blob/main/packages/artifacts/README.md).
 Use artifacts for reports, verification evidence, generated files, and saved
 state that must outlive a temporary Git worktree, sandbox container, or single
@@ -22,28 +22,58 @@ export const weeklyReport = artifact({
 });
 
 export const writeReport = step("write-report").do(async () => {
-  const files = await workspace.current.files();
-  const version = await weeklyReport.write({
+  const files = await workspace.files();
+  await weeklyReport.write({
     "report.md": `# Weekly report\n\nTracked ${files.length} files.\n`,
   });
-  return { artifactId: version.artifactId, version: version.id };
+  return { files: files.length };
 });
 ```
 
 - **Stable identity across runs.** Identity derives from the workspace and
-  declared `name`. Keeping `name` stable means each run appends a new version
-  to the same artifact rather than creating an unrelated record.
-- **Publish to the dashboard Feed.** Call
-  [`feed.artifact(weeklyReport, files, { title, body })`](/marbles/core/runtime/feed)
-  when you want to both append an artifact version and post a linked summary
-  entry in the dashboard Feed.
+  declared `name`. Keeping `name` stable means each run writes to the same
+  artifact rather than creating an unrelated record.
+- **Publish to the dashboard Feed.** Pass the artifact to
+  [`feed.post({ artifact: weeklyReport, title, caption })`](/marbles/core/runtime/feed)
+  when you want a summary entry in the dashboard Feed linked to what you just
+  wrote. The post appears in the Feed, not in `marbles artifacts list`.
 - **Provenance.** Writes inside a run automatically record the owning run and
   session IDs in metadata.
 
-## Read versions across runs
+## The run's artifact
 
-Read the current version with `.latest()`, or read a pinned version ID so a
-downstream step inspects the exact snapshot produced earlier:
+Every run has an artifact of its own, shared by all of its steps and created
+on first write. The `artifact` word reads and writes it directly, so a step
+that only needs to keep a file does not declare anything:
+
+```ts
+import { artifact, feed, step, workspace } from "@foundry.sh/marbles";
+
+export const inventory = step("inventory").do(async () => {
+  const files = await workspace.files();
+  await artifact.write("inventory.md", `Tracked ${files.length} files.\n`);
+  await feed.post({ artifact, title: "Inventory" });
+  return { files: files.length };
+});
+```
+
+| Member | Behavior |
+| --- | --- |
+| `artifact.write(path, content)` | Writes one file to the run's artifact. |
+| `artifact.write(files)` | Writes several files, merged with what earlier steps wrote. |
+| `artifact.read(path)`, `artifact.readText(path)` | Reads a file as bytes or text. `undefined` when the file is absent. |
+| `artifact.files()` | Lists the paths written so far. |
+| `artifact.id` | The artifact's ID, or `null` outside a run. |
+| `artifact.populated` | `true` once the run has written to it. |
+| `artifact.latest()` | `{ version, text(path), bytes(path) }` for the run's artifact, or `undefined` before the first write. |
+| `artifact.get()` | The stored artifact record, or `null` when there is none yet. |
+
+`artifact.write` requires an active run. The readers return empty results
+outside one.
+
+## Read an artifact across runs
+
+Read what was last written with `.latest()`:
 
 ```ts
 const latest = await weeklyReport.latest();
@@ -53,10 +83,11 @@ if (latest) {
 }
 ```
 
-`latest()` returns `undefined` before the first write. Pass a specific version
-ID between steps (for example from verification to approval) when downstream
-work must inspect exact evidence rather than whatever version was written most
-recently.
+`latest()` returns `undefined` before the first write. You work with the
+current content unless you name a version. Every write also returns a version
+record with an `id`. Pass that ID between steps (for example from
+verification to approval) when downstream work must inspect exact evidence
+rather than whatever was written most recently.
 
 ## Static helpers
 
@@ -77,6 +108,10 @@ reference or version ID:
 Artifact content lives in `$FOUNDRY_ROOT/artifacts/` (default
 `~/.foundry/artifacts/`), separate from workspace run and session records in
 `marbles/marbles.db`.
+
+Read a file's current content from the CLI with
+`marbles artifacts get <id> --file <path>`. See the
+[CLI reference](/marbles/reference/cli#resource-commands).
 
 `artifact` is observable via [`observe(artifact, ...)`](/marbles/core/triggers/observers)
 for `artifact.created`, `artifact.written`, `artifact.shared`, and

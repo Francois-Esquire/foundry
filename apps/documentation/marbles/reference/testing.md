@@ -23,8 +23,6 @@ Run `marbles list` after every edit to catch:
 - Unexported steps, workflows, schedules, monitors, or observers (emits a load
   warning).
 - Duplicate names or colliding schedule and monitor keys.
-- Locked child keys missing from a parent `.input()` schema, or keys supplied
-  in both children and literal input.
 - Unknown concurrency pools or workspace-only `include`/`exclude` fields placed
   outside `index.ts`.
 
@@ -51,7 +49,7 @@ import { z } from "zod";
 const countByExt = step("count-by-ext")
   .input(z.object({ extension: z.string() }))
   .do(async ({ extension }) => {
-    const files = await workspace.current.files();
+    const files = await workspace.files();
     return files.filter((file) => file.path.endsWith(extension)).length;
   });
 

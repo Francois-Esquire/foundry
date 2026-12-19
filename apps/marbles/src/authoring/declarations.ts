@@ -153,8 +153,8 @@ export function isModuleNamespace(value: object): boolean {
 
 export function isDefinition(value: unknown): value is AnyDefinition {
   return (
-    (typeof value === "function" ||
-      (typeof value === "object" && value !== null)) &&
+    typeof value === "object" &&
+    value !== null &&
     "kind" in value &&
     (value.kind === "step" || value.kind === "workflow")
   );

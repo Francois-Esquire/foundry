@@ -114,7 +114,7 @@ it("ignores non-config defaults and accepts unbounded limits", async () => {
     "step.ts":
       'import { step } from "@foundry.sh/marbles"; export default step("one").do(() => 1);',
     "workflow.ts":
-      'import { step, workflow } from "@foundry.sh/marbles"; const value = step().do(() => 1); export default workflow("two", () => value());',
+      'import { step, workflow } from "@foundry.sh/marbles"; const value = step("value").do(() => 1); export default workflow("two").next(value);',
   });
   expect(opened.pools).toEqual({ unlimited: null });
 });

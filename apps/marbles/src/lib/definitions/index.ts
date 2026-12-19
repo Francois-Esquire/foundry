@@ -24,7 +24,7 @@ export interface LockedNode<O = unknown> {
   readonly parsed?: boolean;
 }
 
-export interface Shared {
+interface Shared {
   readonly description?: string;
   readonly input?: StandardSchemaV1;
   readonly name?: string;
@@ -66,6 +66,34 @@ export function isNamed(
   definition: AnyDefinition
 ): definition is NamedDefinition {
   return definition.name !== undefined;
+}
+
+export const BOUND_DEFINITION = Symbol.for("marbles.definition.bound");
+
+export interface BoundDefinition<R = Record<string, never>, O = unknown> {
+  readonly __input?: readonly [R];
+  readonly __output?: O;
+  readonly binding:
+    | {
+        readonly kind: "literal";
+        readonly values: Readonly<Record<string, unknown>>;
+      }
+    | {
+        readonly fn: (
+          input: never
+        ) =>
+          | Readonly<Record<string, unknown>>
+          | Promise<Readonly<Record<string, unknown>>>;
+        readonly kind: "mapper";
+      };
+  readonly definition: AnyDefinition;
+  readonly [BOUND_DEFINITION]: true;
+}
+
+export function isBoundDefinition(value: unknown): value is BoundDefinition {
+  return (
+    typeof value === "object" && value !== null && BOUND_DEFINITION in value
+  );
 }
 
 export function isLockedNode(value: unknown): value is LockedNode {

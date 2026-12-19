@@ -17,9 +17,10 @@ Save this as `.foundry/marbles/_factory/build.ts`:
 - **Picks the branch.** A first attempt creates the branch from `HEAD`. A
   revision checks out the existing branch, so the builder adds a commit on
   top of its earlier work.
-- **Works in a worktree.** Commands and the agent session opened inside
-  `withWorktree` use the checkout as their working directory. The checkout
-  is removed when the callback returns; the branch and its commits stay.
+- **Works in a worktree.** `worktree.create` returns a handle to a separate
+  checkout, and the agent session opens with `cwd: wt.root`. `await using`
+  removes the checkout when the step body ends; the branch and its commits
+  stay.
 - **Checks the result.** The builder must leave a new commit and a clean
   checkout. Anything else fails the step, and the failure is flagged on the
   task by the [revision loop](/marbles/use-cases/software-factory/revise).

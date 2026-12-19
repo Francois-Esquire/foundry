@@ -6,7 +6,6 @@ const readErrands = step("read-errands").do(() => {
   return { errands };
 });
 
-export const planTomorrow = workflow(
-  "plan-tomorrow",
-  readErrands({ list: tomorrow() })
-);
+export const planTomorrow = workflow("plan-tomorrow")
+  .next(tomorrow)
+  .next(readErrands);

@@ -10,9 +10,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it } from "vitest";
-import { step, workflow } from "~/authoring/builder";
+import { step } from "~/authoring/builder";
 import { feed } from "~/authoring/feed";
 import { agent } from "~/authoring/resources";
+import { run as ambientRun } from "~/authoring/run";
 import type { Engine } from "~/lib/engine";
 import type { DirectUsageFact, RunUsageFact, UsageCost } from "~/lib/usage";
 import { filterLogs, operatingLogs } from "~/tui/state/operating-model";
@@ -22,6 +23,7 @@ import { dashboardSnapshot } from "~/workspace/snapshot";
 import { stepUsages, totalOf, workspaceUsage } from "~/workspace/usage";
 import { durableSessions } from "./helpers/durable-sessions";
 import { startEngine } from "./helpers/engine";
+import { locked, lockedWorkflow } from "./helpers/locked";
 import { putStoredFact, storedUsage } from "./helpers/usage-store";
 
 const engines: Engine[] = [];
@@ -229,7 +231,7 @@ it("projects recorded turns onto real runs and steps, and catalog origins onto t
   const outer = step("outer").do(async () => {
     const session = await reviewer.session();
     await session.generate("first");
-    return await nested.run();
+    return await ambientRun.invoke(nested);
   });
   const engine = await startEngine({
     collect: { declarations: [reviewer, nested, outer], source: THIS_FILE },
@@ -609,10 +611,10 @@ it("a workflow's setup lines stay in Logs with their run and no step; body lines
     feed.log("[worker] body");
     return 1;
   });
-  const flow = workflow("flow").build(() => {
+  const flow = lockedWorkflow("flow", () => {
     feed.log("plain setup");
     feed.log("[worker] setup");
-    return body({});
+    return locked(body);
   });
   const engine = await startEngine({
     collect: [body, flow],

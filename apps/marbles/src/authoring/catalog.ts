@@ -669,7 +669,7 @@ export class Catalog {
     if (resolved !== "") {
       return resolved;
     }
-    const kind = meta?.target.kind ?? "step";
+    const kind = meta?.target.kind ?? "workflow";
     const hint =
       meta?.target.nameHint ??
       `give it one: ${kind}("name") or export it as a named constant`;

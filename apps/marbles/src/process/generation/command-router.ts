@@ -192,6 +192,7 @@ export class CommandRouter {
       return {
         ...resourceCommands({
           acceptWorkspace: this.#coordinator.acceptWorkspace,
+          artifacts: this.#coordinator.artifactsRoot,
           database: all.database,
           getHost: (id) => this.#coordinator.liveHost(id),
           hosted: this.#coordinator.summaries,

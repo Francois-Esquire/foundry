@@ -1,10 +1,10 @@
 import { trackLockedDeclaration } from "~/authoring/runtime";
 import type { AnyDefinition, LockedNode, StepRecord } from "~/lib/definitions";
+import { isBoundDefinition } from "~/lib/definitions";
 import { jsonSchemaOf } from "~/lib/definitions/schema";
 import { isRecord } from "~/lib/shared/json-data";
 import { parsedSlotValuesOf, rawPipelineInputOf } from "./pipeline-schema";
 import {
-  isBoundDefinition,
   type PipelineStage,
   type PipelineTarget,
   unwrapTarget,
@@ -17,10 +17,6 @@ export function trackStageTargets(stages: readonly PipelineStage[]): void {
     }
     if (stage.kind === "next") {
       trackLockedDeclaration(unwrapTarget(stage.target));
-    } else if (stage.kind === "parallel-array") {
-      for (const branch of stage.branches) {
-        trackLockedDeclaration(unwrapTarget(branch));
-      }
     } else {
       for (const branch of Object.values(stage.branches)) {
         trackLockedDeclaration(unwrapTarget(branch));
@@ -55,6 +51,14 @@ function pickForDefinition(
   return picked;
 }
 
+function takesPreviousResult(target: PipelineTarget): boolean {
+  if (isBoundDefinition(target)) {
+    return false;
+  }
+  const definition = unwrapTarget(target);
+  return definition.kind === "step" && definition.input === undefined;
+}
+
 function resolveStaticTargetLiteral(
   target: PipelineTarget,
   workflowInput: Readonly<Record<string, unknown>>
@@ -66,15 +70,25 @@ function resolveStaticTargetLiteral(
       ...target.binding.values,
     };
   }
+  if (takesPreviousResult(target)) {
+    return { ...rawPipelineInputOf(workflowInput) };
+  }
   return pickForDefinition(definition, workflowInput);
 }
 
 async function resolveTargetLiteral(
   target: PipelineTarget,
   workflowInput: Readonly<Record<string, unknown>>,
-  prevRecord?: Readonly<Record<string, unknown>>
+  previous?: { readonly value: unknown }
 ): Promise<Record<string, unknown>> {
   const definition = unwrapTarget(target);
+  if (previous !== undefined && takesPreviousResult(target)) {
+    return previous.value as Record<string, unknown>;
+  }
+  const prevRecord =
+    previous !== undefined && isRecord(previous.value)
+      ? previous.value
+      : undefined;
   const rawWorkflowInput = rawPipelineInputOf(workflowInput);
   const rawAvailable =
     prevRecord === undefined
@@ -98,24 +112,6 @@ async function resolveTargetLiteral(
     };
   }
   return pickForDefinition(definition, rawAvailable);
-}
-
-async function applyTargetBinding(
-  target: PipelineTarget,
-  mapped: Readonly<Record<string, unknown>>,
-  workflowInput: Readonly<Record<string, unknown>>
-): Promise<Readonly<Record<string, unknown>>> {
-  if (!isBoundDefinition(target)) {
-    return mapped;
-  }
-  if (target.binding.kind === "literal") {
-    return { ...mapped, ...target.binding.values };
-  }
-  const bound = await target.binding.fn({
-    ...workflowInput,
-    ...mapped,
-  } as never);
-  return { ...mapped, ...bound };
 }
 
 function leafNodeFor(
@@ -174,23 +170,17 @@ function stagedLeafNodeFor(
     definition: unwrapTarget(target),
     kind: "node",
     literal: workflowInput,
-    mapInput: (_results, literal, stageInput) => {
-      const prev = isRecord(stageInput) ? stageInput : undefined;
-      return resolveTargetLiteral(target, literal, prev);
-    },
+    mapInput: (_results, literal, stageInput) =>
+      resolveTargetLiteral(target, literal, { value: stageInput }),
     mode: "series",
   };
 }
 
 function makeJoinStep(
-  kind: "array" | "record",
   keys: readonly string[]
 ): StepRecord<Readonly<Record<string, unknown>>, unknown> {
   return {
     fn: (results) => {
-      if (kind === "array") {
-        return keys.map((key) => results[key]);
-      }
       const out: Record<string, unknown> = {};
       for (const key of keys) {
         out[key] = results[key];
@@ -204,16 +194,8 @@ function makeJoinStep(
 
 type ParallelStage = Extract<
   PipelineStage,
-  { readonly kind: "parallel-array" | "parallel-record" }
+  { readonly kind: "parallel-record" }
 >;
-
-function parallelEntriesOf(
-  stage: ParallelStage
-): readonly (readonly [string, PipelineTarget])[] {
-  return stage.kind === "parallel-array"
-    ? stage.branches.map((branch, index) => [String(index), branch] as const)
-    : Object.entries(stage.branches);
-}
 
 function buildParallelStageNode(
   stage: ParallelStage,
@@ -222,12 +204,10 @@ function buildParallelStageNode(
   parsedSlots?: ReadonlyMap<string, Readonly<Record<string, unknown>>>
 ): {
   readonly children: readonly (readonly [string, LockedNode])[];
-  readonly kind: "array" | "record";
   readonly keys: readonly string[];
   readonly node: LockedNode;
 } {
-  const kind = stage.kind === "parallel-array" ? "array" : "record";
-  const entries = parallelEntriesOf(stage);
+  const entries = Object.entries(stage.branches);
   const keys = entries.map(([key]) => key);
   const children: (readonly [string, LockedNode])[] = entries.map(
     ([key, branch]) => [
@@ -242,10 +222,9 @@ function buildParallelStageNode(
   return {
     children,
     keys,
-    kind,
     node: {
       children,
-      definition: makeJoinStep(kind, keys),
+      definition: makeJoinStep(keys),
       kind: "node",
       literal: {},
       mode: "parallel",
@@ -261,20 +240,7 @@ function buildNextAfterNode(
   preparsed?: Readonly<Record<string, unknown>>
 ): LockedNode {
   const definition = unwrapTarget(stage.target);
-  const { mapper, target } = stage;
-  if (mapper !== undefined) {
-    return {
-      children: [["$prev", prevNode]],
-      definition,
-      kind: "node",
-      literal: workflowInput,
-      mapInput: async (results, literal) => {
-        const mapped = await mapper(results.$prev, literal);
-        return applyTargetBinding(target, mapped, literal);
-      },
-      mode: "series",
-    };
-  }
+  const { target } = stage;
   if (preparsed !== undefined) {
     return {
       children: [["$prev", prevNode]],
@@ -291,10 +257,8 @@ function buildNextAfterNode(
     definition,
     kind: "node",
     literal: workflowInput,
-    mapInput: (results, literal) => {
-      const prev = isRecord(results.$prev) ? results.$prev : undefined;
-      return resolveTargetLiteral(target, literal, prev);
-    },
+    mapInput: (results, literal) =>
+      resolveTargetLiteral(target, literal, { value: results.$prev }),
     mode: "series",
   };
 }
@@ -306,26 +270,7 @@ function buildFusedParallelNext(
   preparsed?: Readonly<Record<string, unknown>>
 ): LockedNode {
   const definition = unwrapTarget(stage.target);
-  const { mapper, target } = stage;
-  if (mapper !== undefined) {
-    return {
-      children: prevParallel.children,
-      definition,
-      kind: "node",
-      literal: workflowInput,
-      mapInput: async (results, literal) => {
-        const prevValue =
-          prevParallel.kind === "array"
-            ? prevParallel.keys.map((key) => results[key])
-            : Object.fromEntries(
-                prevParallel.keys.map((key) => [key, results[key]])
-              );
-        const mapped = await mapper(prevValue, literal);
-        return applyTargetBinding(target, mapped, literal);
-      },
-      mode: "parallel",
-    };
-  }
+  const { target } = stage;
   if (preparsed !== undefined) {
     return {
       children: prevParallel.children,
@@ -337,23 +282,17 @@ function buildFusedParallelNext(
       parsed: true,
     };
   }
-  if (prevParallel.kind === "record") {
-    return {
-      children: prevParallel.children,
-      definition,
-      kind: "node",
-      literal: workflowInput,
-      mapInput: (results, literal) =>
-        resolveTargetLiteral(target, literal, results),
-      mode: "parallel",
-    };
-  }
   return {
     children: prevParallel.children,
     definition,
     kind: "node",
     literal: workflowInput,
-    mapInput: (_results, literal) => resolveTargetLiteral(target, literal),
+    mapInput: (results, literal) =>
+      resolveTargetLiteral(target, literal, {
+        value: Object.fromEntries(
+          prevParallel.keys.map((key) => [key, results[key]])
+        ),
+      }),
     mode: "parallel",
   };
 }
@@ -376,8 +315,7 @@ function buildParallelAfterNode(
   workflowInput: Readonly<Record<string, unknown>>,
   parsedSlots?: ReadonlyMap<string, Readonly<Record<string, unknown>>>
 ): LockedNode {
-  const kind = stage.kind === "parallel-array" ? "array" : "record";
-  const entries = parallelEntriesOf(stage);
+  const entries = Object.entries(stage.branches);
   const keys = entries.map(([key]) => key);
   const branchChildren: (readonly [string, LockedNode])[] = entries.map(
     ([key, branch]) => [
@@ -391,34 +329,11 @@ function buildParallelAfterNode(
   );
   return {
     children: [[prevChildKey(keys), prevNode], ...branchChildren],
-    definition: makeJoinStep(kind, keys),
+    definition: makeJoinStep(keys),
     kind: "node",
     literal: {},
     mode: "staged-parallel",
     parsed: true,
-  };
-}
-
-function buildFirstNextNode(
-  stage: Extract<PipelineStage, { readonly kind: "next" }>,
-  workflowInput: Readonly<Record<string, unknown>>,
-  preparsed?: Readonly<Record<string, unknown>>
-): LockedNode {
-  if (stage.mapper === undefined) {
-    return leafNodeFor(stage.target, workflowInput, preparsed);
-  }
-  const definition = unwrapTarget(stage.target);
-  const { mapper, target } = stage;
-  return {
-    children: [],
-    definition,
-    kind: "node",
-    literal: workflowInput,
-    mapInput: async (_results, literal) => {
-      const mapped = await mapper({}, literal);
-      return applyTargetBinding(target, mapped, literal);
-    },
-    mode: "series",
   };
 }
 
@@ -436,63 +351,6 @@ function buildFirstDoNode(
   };
 }
 
-function buildDoAfterNode(
-  prevNode: LockedNode,
-  stage: Extract<PipelineStage, { readonly kind: "do" }>,
-  workflowInput: Readonly<Record<string, unknown>>
-): LockedNode {
-  return {
-    children: [["$prev", prevNode]],
-    definition: stage.step,
-    kind: "node",
-    literal: workflowInput,
-    mapInput: (results, literal) => ({
-      __input: literal,
-      __results: results.$prev,
-    }),
-    mode: "series",
-    parsed: true,
-  };
-}
-
-function buildFusedParallelDo(
-  prevParallel: ReturnType<typeof buildParallelStageNode>,
-  stage: Extract<PipelineStage, { readonly kind: "do" }>,
-  workflowInput: Readonly<Record<string, unknown>>
-): LockedNode {
-  return {
-    children: prevParallel.children,
-    definition: stage.step,
-    kind: "node",
-    literal: workflowInput,
-    mapInput: (results, literal) => {
-      const prevValue =
-        prevParallel.kind === "array"
-          ? prevParallel.keys.map((key) => results[key])
-          : Object.fromEntries(
-              prevParallel.keys.map((key) => [key, results[key]])
-            );
-      return { __input: literal, __results: prevValue };
-    },
-    mode: "parallel",
-    parsed: true,
-  };
-}
-
-function appendDoStage(
-  current: LockedNode | undefined,
-  pendingParallel: ReturnType<typeof buildParallelStageNode> | undefined,
-  stage: Extract<PipelineStage, { readonly kind: "do" }>,
-  workflowInput: Readonly<Record<string, unknown>>
-): LockedNode {
-  if (pendingParallel !== undefined) {
-    return buildFusedParallelDo(pendingParallel, stage, workflowInput);
-  }
-  return current === undefined
-    ? buildFirstDoNode(stage, workflowInput)
-    : buildDoAfterNode(current, stage, workflowInput);
-}
-
 export function buildPipelineTree(
   stages: readonly PipelineStage[],
   workflowInput: Readonly<Record<string, unknown>>
@@ -503,8 +361,7 @@ export function buildPipelineTree(
 
   for (const [stageIndex, stage] of stages.entries()) {
     if (stage.kind === "do") {
-      current = appendDoStage(current, pendingParallel, stage, workflowInput);
-      pendingParallel = undefined;
+      current = buildFirstDoNode(stage, workflowInput);
       continue;
     }
     if (stage.kind === "next") {
@@ -512,7 +369,7 @@ export function buildPipelineTree(
       if (pendingParallel === undefined) {
         current =
           current === undefined
-            ? buildFirstNextNode(stage, workflowInput, preparsed)
+            ? leafNodeFor(stage.target, workflowInput, preparsed)
             : buildNextAfterNode(current, stage, workflowInput, preparsed);
       } else {
         current = buildFusedParallelNext(
@@ -575,13 +432,12 @@ function staticLeafFor(target: PipelineTarget): LockedNode {
 interface PendingStaticParallel {
   readonly children: readonly (readonly [string, LockedNode])[];
   readonly keys: readonly string[];
-  readonly kind: "array" | "record";
 }
 
 function materializeStaticParallel(pending: PendingStaticParallel): LockedNode {
   return {
     children: pending.children,
-    definition: makeJoinStep(pending.kind, pending.keys),
+    definition: makeJoinStep(pending.keys),
     kind: "node",
     literal: {},
     mode: "parallel",
@@ -589,14 +445,13 @@ function materializeStaticParallel(pending: PendingStaticParallel): LockedNode {
 }
 
 function staticChildrenOf(stage: ParallelStage): PendingStaticParallel {
-  const entries = parallelEntriesOf(stage);
+  const entries = Object.entries(stage.branches);
   const children: (readonly [string, LockedNode])[] = entries.map(
     ([key, branch]) => [key, staticLeafFor(branch)]
   );
   return {
     children,
     keys: entries.map(([key]) => key),
-    kind: stage.kind === "parallel-array" ? "array" : "record",
   };
 }
 
@@ -625,22 +480,11 @@ function appendStaticNext(
   };
 }
 
-function appendStaticDo(
-  current: LockedNode | undefined,
-  pendingParallel: PendingStaticParallel | undefined,
+function staticDoNode(
   stage: Extract<PipelineStage, { readonly kind: "do" }>
 ): LockedNode {
-  if (pendingParallel !== undefined) {
-    return {
-      children: pendingParallel.children,
-      definition: stage.step,
-      kind: "node",
-      literal: {},
-      mode: "parallel",
-    };
-  }
   return {
-    children: current === undefined ? [] : [["$prev", current]],
+    children: [],
     definition: stage.step,
     kind: "node",
     literal: {},
@@ -656,8 +500,7 @@ export function buildStaticPipelineTree(
 
   for (const stage of stages) {
     if (stage.kind === "do") {
-      current = appendStaticDo(current, pendingParallel, stage);
-      pendingParallel = undefined;
+      current = staticDoNode(stage);
       continue;
     }
     if (stage.kind === "next") {
@@ -679,7 +522,7 @@ export function buildStaticPipelineTree(
         [prevChildKey(nextParallel.keys), prev],
         ...nextParallel.children,
       ],
-      definition: makeJoinStep(nextParallel.kind, nextParallel.keys),
+      definition: makeJoinStep(nextParallel.keys),
       kind: "node",
       literal: {},
       mode: "staged-parallel",

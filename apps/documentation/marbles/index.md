@@ -88,7 +88,7 @@ working loop in 60 lines.
 
 | Blueprint | What it combines |
 | --- | --- |
-| [Docs drift watcher](/marbles/use-cases/docs-drift) | `monitor`, structured agent output, `feed.artifact` |
+| [Docs drift watcher](/marbles/use-cases/docs-drift) | `monitor`, structured agent output, `artifact.write`, `feed.post` |
 | [Release patrol](/marbles/use-cases/release-patrol) | HTTP `monitor`, quota-routed `agent`, `tasks` |
 | [Evaluations](/marbles/use-cases/evaluations) | Model and skill trials saved as artifacts |
 | [Design](/marbles/use-cases/design) | Briefs, wireframes, and Figma token sync |

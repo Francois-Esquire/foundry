@@ -7,6 +7,7 @@ import type {
   Enqueued,
   EnqueueOptions,
   RunView,
+  WorkflowDefinition,
 } from "@foundry.sh/marbles";
 import { observe, run, step, tasks, workflow } from "@foundry.sh/marbles";
 import type { CollectInput } from "@foundry.sh/marbles/lib";
@@ -35,6 +36,7 @@ import { inContext } from "~/lib/runs/context";
 import type { RunEvent } from "~/lib/runs/records";
 import { startEngine, testEngine } from "./helpers/engine";
 import { openFeed } from "./helpers/feed";
+import { locked, lockedWorkflow } from "./helpers/locked";
 import type { TestMachine } from "./helpers/records";
 import { testMachine } from "./helpers/records";
 
@@ -117,16 +119,31 @@ async function answerOpen(engine: Engine): Promise<void> {
 describe(".enqueue()", () => {
   it("is typed by the package's own Enqueued and EnqueueOptions, on a definition and on step and workflow by name", () => {
     const leaf = step("typed-enqueue").do(() => "leaf");
-    expectTypeOf(leaf.enqueue).returns.toEqualTypeOf<
-      Promise<Enqueued<string>>
+    const needsTitle = step("typed-needs-title")
+      .input(z.object({ title: z.string() }))
+      .do(({ title }) => title.length);
+    const typed = () =>
+      [
+        run.enqueue(leaf),
+        run.invoke(needsTitle, { title: "ok" }),
+        // @ts-expect-error
+        run.enqueue(needsTitle),
+        // @ts-expect-error
+        run.invoke(needsTitle, { title: 1 }),
+        // @ts-expect-error
+        run.enqueue(leaf()),
+        // @ts-expect-error
+        run.invoke(() => 1),
+        // @ts-expect-error
+        run.invoke({}),
+      ] as const;
+    expectTypeOf(typed).returns.toMatchTypeOf<
+      readonly [Promise<Enqueued<string>>, Promise<number>, ...unknown[]]
     >();
-    expectTypeOf(leaf.enqueue)
-      .parameter(1)
-      .toEqualTypeOf<EnqueueOptions | undefined>();
-    expectTypeOf(step.enqueue<number>)
+    expectTypeOf(run.enqueue<number>)
       .parameter(2)
       .toEqualTypeOf<EnqueueOptions | undefined>();
-    expectTypeOf(workflow.enqueue<number>).returns.toEqualTypeOf<
+    expectTypeOf(run.enqueue<number>).returns.toEqualTypeOf<
       Promise<Enqueued<number>>
     >();
     expectTypeOf<EnqueueOptions>().toEqualTypeOf<{
@@ -154,7 +171,9 @@ describe(".enqueue()", () => {
           if (delta.before !== null || delta.after === null) {
             continue;
           }
-          const { id } = await review.enqueue({ title: delta.after.title });
+          const { id } = await run.enqueue(review, {
+            title: delta.after.title,
+          });
           await tasks.update(delta.after.id, { metadata: { run: id } });
           handed.push(delta.after.title);
         }
@@ -200,12 +219,12 @@ describe(".enqueue()", () => {
       await release.promise;
       return "held";
     });
-    const anonymous = workflow(() => held());
+    const anonymous = workflow().next(held);
     const engine = host();
     await engine.start();
 
-    const named = await held.enqueue();
-    const unnamed = await anonymous.enqueue();
+    const named = await run.enqueue(held);
+    const unnamed = await run.enqueue(anonymous);
     expect(named.id).toMatch(RUN_ID);
     expect(unnamed.id).toMatch(RUN_ID);
     expect(engine.executions.get(named.id)?.status).toBe("running");
@@ -225,7 +244,7 @@ describe(".enqueue()", () => {
     try {
       const engine = host();
       await engine.start();
-      const { id } = await failing.enqueue();
+      const { id } = await run.enqueue(failing);
       await vi.waitFor(async () =>
         expect((await run.get(id))?.status).toBe("failed")
       );
@@ -242,7 +261,7 @@ describe(".enqueue()", () => {
     const engine = host();
     await engine.start();
     await engine.retire({ pid: thisProcess().pid + 1, started: null });
-    await expect(leaf.enqueue()).rejects.toThrow(RETIRING);
+    await expect(run.enqueue(leaf)).rejects.toThrow(RETIRING);
     await engine.dispose();
     await expect(engine.enqueueDefinition(leaf, {})).rejects.toThrow(STOPPING);
   });
@@ -252,7 +271,7 @@ describe(".enqueue()", () => {
     const child = step("launched-child").do(() => "child");
     const parent = step("launching-parent").do(async () => {
       bodies += 1;
-      const launched = await child.enqueue();
+      const launched = await run.enqueue(child);
       await run.ask.question({ title: "Continue?" });
       return { child: launched.id, value: await launched.result };
     });
@@ -296,7 +315,7 @@ describe("run", () => {
     );
     const engine = host({ collect: { completions, greet } });
     await engine.start();
-    const { id } = await greet.enqueue();
+    const { id } = await run.enqueue(greet);
 
     await vi.waitFor(() => expect(seen).toHaveLength(1));
     expect(seen[0]).toMatchObject({
@@ -318,10 +337,10 @@ describe("run", () => {
     }));
     const engine = host();
     await engine.start();
-    await first.run();
-    await second.run();
+    await run.invoke(first);
+    await run.invoke(second);
 
-    await expect(reader.run()).resolves.toEqual({
+    await expect(run.invoke(reader)).resolves.toEqual({
       self: "running",
       unknown: null,
     });
@@ -350,7 +369,7 @@ describe(".enqueue() at its edges", () => {
     const second = step("second-choice").do(() => "second");
     const chooser = step("chooser").do(async () => {
       bodies += 1;
-      const launched = await (bodies === 1 ? first : second).enqueue();
+      const launched = await run.enqueue(bodies === 1 ? first : second);
       await run.ask.question({ title: "Again?" });
       return launched.id;
     });
@@ -374,12 +393,12 @@ describe(".enqueue() at its edges", () => {
   });
 
   it("distinguishes distinct anonymous definitions at the same replay place", async () => {
-    const first = step().do(() => "first");
-    const second = step().do(() => "second");
+    const first = workflow().do(() => "first");
+    const second = workflow().do(() => "second");
     let bodies = 0;
     const chooser = step("closure-chooser").do(async () => {
       bodies += 1;
-      const launched = await (bodies === 1 ? first : second).enqueue();
+      const launched = await run.enqueue(bodies === 1 ? first : second);
       await run.ask.question({ title: "Again?" });
       return launched.id;
     });
@@ -403,12 +422,8 @@ describe(".enqueue() at its edges", () => {
       switchBodies += 1;
       const launched =
         switchBodies === 1
-          ? await step()
-              .do(() => "first-anon")
-              .enqueue()
-          : await step()
-              .do(() => "second-anon")
-              .enqueue();
+          ? await run.enqueue(workflow().do(() => "first-anon"))
+          : await run.enqueue(workflow().do(() => "second-anon"));
       await run.ask.question({ title: "Switch?" });
       return launched.id;
     });
@@ -417,12 +432,12 @@ describe(".enqueue() at its edges", () => {
     let sameRuns = 0;
     const repeater = step("unnamed-repeater").do(async () => {
       sameBodies += 1;
-      const launched = await step()
-        .do(() => {
+      const launched = await run.enqueue(
+        workflow().do(() => {
           sameRuns += 1;
           return "same-anon";
         })
-        .enqueue();
+      );
       await run.ask.question({ title: "Repeat?" });
       return launched.id;
     });
@@ -462,11 +477,11 @@ describe(".enqueue() at its edges", () => {
       const engine = host({ collect: [typed, hold] });
       await engine.start();
       const wrong = { count: "many" } as unknown as { count: number };
-      await expect(typed.enqueue(wrong)).rejects.toThrow(SCHEMA);
+      await expect(run.enqueue(typed, wrong)).rejects.toThrow(SCHEMA);
 
-      const held = await hold.enqueue();
+      const held = await run.enqueue(hold);
       const before = (await run.list()).length;
-      await expect(typed.enqueue(wrong)).rejects.toThrow(SCHEMA);
+      await expect(run.enqueue(typed, wrong)).rejects.toThrow(SCHEMA);
       expect(await run.list()).toHaveLength(before);
       release.resolve();
       await held.result;
@@ -491,17 +506,10 @@ describe(".enqueue() at its edges", () => {
     await engine.dispose();
     releaseEngine(engine);
 
-    await expect(scope(() => leaf.enqueue())).rejects.toThrow(RELEASED);
+    await expect(scope(() => run.enqueue(leaf))).rejects.toThrow(RELEASED);
     await expect(scope(() => run.get("rn-1"))).rejects.toThrow(RELEASED);
   });
 });
-
-interface Enqueueable {
-  enqueue(): Promise<{
-    readonly id: string;
-    readonly result: Promise<unknown>;
-  }>;
-}
 
 function identityOf(definition: object): string | undefined {
   return (definition as { [DEFINITION_IDENTITY]?: string })[
@@ -521,12 +529,12 @@ function isolated(workspaceId: string): Engine {
 
 async function replayedEnqueue(
   name: string,
-  pick: (body: number) => Enqueueable
+  pick: (body: number) => WorkflowDefinition
 ): Promise<{ readonly bodies: number; readonly output: unknown }> {
   let bodies = 0;
   const chooser = step(name).do(async () => {
     bodies += 1;
-    const launched = await pick(bodies).enqueue();
+    const launched = await run.enqueue(pick(bodies));
     await run.ask.question({ title: "Again?" });
     return launched.id;
   });
@@ -545,7 +553,7 @@ describe("an unnamed .enqueue() on replay", () => {
   it("tells apart distinct anonymous definitions from one factory and reuses the same one", async () => {
     const calls: string[] = [];
     const make = (value: string) =>
-      step().do(() => {
+      workflow().do(() => {
         calls.push(value);
         return value;
       });
@@ -556,17 +564,17 @@ describe("an unnamed .enqueue() on replay", () => {
     await expect(
       replayedEnqueue(
         "loop-switch",
-        (body) => built[body === 1 ? 0 : 2] as Enqueueable
+        (body) => built[body === 1 ? 0 : 2] as WorkflowDefinition
       )
     ).resolves.toEqual({ bodies: 2, output: "c" });
     await expect(
-      replayedEnqueue("loop-same", () => built[1] as Enqueueable)
+      replayedEnqueue("loop-same", () => built[1] as WorkflowDefinition)
     ).resolves.toEqual({ bodies: 2, output: "b" });
     expect(calls).toEqual(["a", "c", "b"]);
   });
 
   it("tells apart each .do() of one reused builder", async () => {
-    const base = step().describe("shared builder");
+    const base = workflow().describe("shared builder");
     const first = base.do(() => "first-do");
     const second = base.do(() => "second-do");
     expect(identityOf(first)).not.toBe(identityOf(second));
@@ -575,11 +583,9 @@ describe("an unnamed .enqueue() on replay", () => {
     ).resolves.toEqual({ bodies: 2, output: "second-do" });
   });
 
-  it("tells apart definitions on one line and those an exec wrapper builds", async () => {
-    const pair = [step().do(() => 1), step().do(() => 2)] as const;
-    const sh = (command: string) => step().exec(command);
-    const wrapped = [sh("true"), sh("false")];
-    expect(new Set([...pair, ...wrapped].map(identityOf)).size).toBe(4);
+  it("tells apart definitions on one line", async () => {
+    const pair = [workflow().do(() => 1), workflow().do(() => 2)] as const;
+    expect(new Set(pair.map(identityOf)).size).toBe(2);
     await expect(
       replayedEnqueue("line-switch", (body) => pair[body === 1 ? 0 : 1])
     ).resolves.toEqual({ bodies: 2, output: 2 });
@@ -587,7 +593,7 @@ describe("an unnamed .enqueue() on replay", () => {
 
   it("tells apart definitions a body builds one at a time on one line", async () => {
     const pick = (body: number) =>
-      body === 1 ? step().do(() => 1) : step().do(() => 2);
+      body === 1 ? workflow().do(() => 1) : workflow().do(() => 2);
     await expect(replayedEnqueue("column-switch", pick)).resolves.toEqual({
       bodies: 2,
       output: 2,
@@ -595,7 +601,7 @@ describe("an unnamed .enqueue() on replay", () => {
   });
 
   it("treats one place reached with other captured values as the same definition", async () => {
-    const make = (value: string) => step().do(() => value);
+    const make = (value: string) => workflow().do(() => value);
     await expect(
       replayedEnqueue("captured-values", (body) =>
         make(body === 1 ? "kept" : "changed")
@@ -606,21 +612,21 @@ describe("an unnamed .enqueue() on replay", () => {
   it("numbers a body's definitions apart from a nested workflow's setup that replay skips", async () => {
     let launches = 0;
     function make(value: string) {
-      return step().do(() => {
+      return workflow().do(() => {
         launches += 1;
         return value;
       });
     }
     const leaf = step("setup-leaf").do(() => "leaf");
-    const child = workflow().build(() => {
+    const child = lockedWorkflow("setup-child", () => {
       make("in-setup");
-      return leaf();
+      return locked(leaf);
     });
     let bodies = 0;
     const parent = step("setup-then-launch").do(async () => {
       bodies += 1;
-      await child.run();
-      const launched = await make("after-setup").enqueue();
+      await run.invoke(child);
+      const launched = await run.enqueue(make("after-setup"));
       await run.ask.question({ title: "Again?" });
       return launched.id;
     });
@@ -642,17 +648,17 @@ describe("an unnamed .enqueue() on replay", () => {
     const record = (definition: object) =>
       seen.push((identityOf(definition) ?? "").split(":")[0] ?? "");
     const probe = step("nested-probe").do(() => {
-      record(step().do(() => "probe"));
+      record(workflow().do(() => "probe"));
       return "probed";
     });
-    const child = workflow().build(async () => {
-      record(step().do(() => "setup"));
-      await probe.run();
-      return probe();
+    const child = lockedWorkflow("nesting-child", async () => {
+      record(workflow().do(() => "setup"));
+      await run.invoke(probe);
+      return locked(probe);
     });
     const outer = step("nesting-outer").do(async () => {
-      record(step().do(() => "outer"));
-      return await child.run();
+      record(workflow().do(() => "outer"));
+      return await run.invoke(child);
     });
     const engine = isolated("nesting-outer");
     await engine.start();
@@ -663,11 +669,13 @@ describe("an unnamed .enqueue() on replay", () => {
   it("claims a locked nested workflow's setup definitions in setup", async () => {
     const seen: string[] = [];
     const leaf = step("locked-leaf").do(() => "leaf");
-    const inner = workflow("locked-inner").build(() => {
-      seen.push((identityOf(step().do(() => "x")) ?? "").split(":")[0] ?? "");
-      return leaf();
+    const inner = lockedWorkflow("locked-inner", () => {
+      seen.push(
+        (identityOf(workflow().do(() => "x")) ?? "").split(":")[0] ?? ""
+      );
+      return locked(leaf);
     });
-    const outer = workflow("locked-outer", () => inner());
+    const outer = workflow("locked-outer").next(inner);
     const engine = isolated("locked-outer");
     await engine.start();
     await expect(engine.execute(outer, {})).resolves.toBe("leaf");
@@ -675,7 +683,7 @@ describe("an unnamed .enqueue() on replay", () => {
   });
 
   it("numbers each source load's definitions on its own, however loads interleave", async () => {
-    const build = () => step().do(() => "loaded");
+    const build = () => workflow().do(() => "loaded");
     const ids = new Map<string, string[]>();
     const gate = Promise.withResolvers<void>();
     function loadOf(workspaceId: string, between?: Promise<void>) {
@@ -707,18 +715,18 @@ describe("an unnamed .enqueue() on replay", () => {
       function declare() {
         return withLoadScope({ workspaceId: "ws" }, () => {
           const make = (value: number) =>
-            step().do(() => {
+            workflow().do(() => {
               childCalls += 1;
               return value;
             });
           const built = [make(1), make(2)];
           const parent = step("restart-launcher").do(async () => {
             parentCalls += 1;
-            const launched = await (built[1] as Enqueueable).enqueue();
+            const launched = await run.enqueue(built[1] as WorkflowDefinition);
             await run.ask.approval({ title: "Keep the enqueued result?" });
             return { id: launched.id, value: await launched.result };
           });
-          const flow = workflow("restart-launch", () => parent());
+          const flow = workflow("restart-launch").next(parent);
           return Promise.resolve({ flow, parent });
         });
       }

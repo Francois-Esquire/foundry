@@ -1,5 +1,5 @@
-import type { AnyDefinition, LockedNode } from "~/lib/definitions";
-import { isLockedNode } from "~/lib/definitions";
+import type { AnyDefinition, BoundDefinition } from "~/lib/definitions";
+import { isBoundDefinition } from "~/lib/definitions";
 
 export interface Launch {
   readonly input: unknown;
@@ -12,21 +12,41 @@ function nameless(verb: string, definition: AnyDefinition): string {
   return `${verb}: this ${definition.kind} has no name${hint}`;
 }
 
+export function isLaunchTarget(
+  value: unknown
+): value is AnyDefinition | BoundDefinition {
+  if (isBoundDefinition(value)) {
+    return true;
+  }
+  if (typeof value !== "object" || value === null || !("kind" in value)) {
+    return false;
+  }
+  if (value.kind === "step") {
+    return "fn" in value && typeof value.fn === "function";
+  }
+  return (
+    value.kind === "workflow" &&
+    "setup" in value &&
+    typeof value.setup === "function"
+  );
+}
+
 export function launchTarget(
-  target: AnyDefinition | LockedNode,
+  target: AnyDefinition | BoundDefinition,
   verb: string
 ): Launch {
-  const node = isLockedNode(target) ? target : undefined;
-  if (node && node.children.length > 0) {
+  const bound = isBoundDefinition(target) ? target : undefined;
+  if (bound && bound.binding.kind === "mapper") {
     throw new Error(
-      `${verb}: a locked tree has children; wrap it in a named workflow first`
+      `${verb}: give the input as values, as in .with({ key: value }); a function has nothing to read here`
     );
   }
-  const definition = node ? node.definition : (target as AnyDefinition);
+  const definition = bound ? bound.definition : (target as AnyDefinition);
   if (definition.name === undefined) {
     throw new Error(nameless(verb, definition));
   }
-  const literal = node?.literal ?? {};
+  const literal =
+    bound && bound.binding.kind === "literal" ? bound.binding.values : {};
   return {
     input: Object.keys(literal).length === 0 ? null : literal,
     workflow: definition.name,

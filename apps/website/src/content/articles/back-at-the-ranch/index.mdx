@@ -41,7 +41,7 @@ Walk through three outcomes of the same bug fix below. Inspect the brief, the pa
 </Figure>
 
 <InMargins title="One change, two pairs of eyes">
-  Inside a Marbles **[workflow](https://francois-esquire.github.io/foundry/marbles/core/workflows/composition)**, `verdict.parallel` sends the same pinned commit SHA down two paths at once. Deterministic tests install locked dependencies and count the rows while a reviewer agent checks edge cases. Both finish before `verdict` publishes a per-task evidence artifact and returns `{ evidence, passed }`.
+  Inside a Marbles **[workflow](https://francois-esquire.github.io/foundry/marbles/core/workflows/composition)**, `.parallel({ review, tests })` sends the same pinned commit SHA down two paths at once. Deterministic tests install locked dependencies and count the rows while a reviewer agent checks edge cases. Both finish before `verdict` publishes a per-task evidence artifact and returns `{ evidence, passed }`.
 
   <Snippet source={ranchVerify} download="ranch-verify.ts" />
 

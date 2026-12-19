@@ -54,13 +54,49 @@ export const bunVersion = step("sandbox-version").do(async () => {
   boots it.
 - **Shared within a workflow.** When configured via
   `workflow().config({ sandbox: box })`, every step in that workflow shares one
-  running container accessed via `await run.sandbox()` or `await workflow.sandbox()`.
+  running container, reached with
+  [`sandbox.current`](#the-current-sandbox).
 - **Cross-run reuse.** Call `box.persistent(opts?)` when you want a warm
   container reused across runs instead of recreated per run. Persistent
   sandboxes cannot bind-mount an ephemeral per-run worktree or use
   `access: "copy-on-write"`.
 - **Static helpers.** `await sandbox.start(spec)` boots a container explicitly
   and `await sandbox.open(id)` reconnects to an existing one.
+
+## The current sandbox
+
+`sandbox.current` is the sandbox configured for the code that reads it: the
+step's own when the step configures one, otherwise the one it inherits from
+its workflow or run. It is a plain property, not a call, and it is `null` when
+no sandbox is configured, under `sandbox: false`, and outside a run. Reading
+it starts nothing; the container starts on the first operation you call, and
+each operation returns a promise.
+
+```ts
+const box = sandbox.current;
+if (box) {
+  const startedBefore = box.status === "running";
+  await box.exec(["ls"]);
+  const containerId = box.id;
+}
+```
+
+- **Fields.** The handle carries the definition's fields (`image`, `mount`,
+  `access`, `files` and the rest), plus `status` and `id`, read fresh each
+  time. `status` is `"configured"` before the container starts, `"starting"`
+  while it boots, and `"running"` once it is up. `id` is `null` until then,
+  and after that it is the container's id, not the definition's.
+- **Operations.** `exec`, `filesystem`, `commands`, `ports`, `processes`,
+  `services`, `shell`, `volumes`, and `diff`. Like a `SandboxInstance`, it
+  names its filesystem facet `filesystem`, and `files` is the seed map. It
+  has no `close`: the run owns that container and closes it.
+- **Per run attempt.** After a suspended run resumes, and at the start of each
+  run that uses a persistent sandbox, `id` and `status` are `null` and
+  `"configured"` again until the first operation, even when that operation
+  reconnects to a container that is already warm.
+- **Explicit handles.** A sandbox you start with `sandbox.start(...)` or reach
+  with `sandbox.open(...)` is never the current sandbox; keep the handle those
+  calls return.
 
 ## Operations and exit checking
 
@@ -70,12 +106,12 @@ A declared `SandboxInstance` (`const box = sandbox(...)`) exposes
 `volumes`, `diff(opts?)` (on `access: "copy-on-write"` sandboxes),
 `persistent(opts?)`, and `close()`.
 
-A started or opened `SandboxHandle` (returned by `await sandbox.start(...)`,
-`await sandbox.open(...)`, `await run.sandbox()`, or `await workflow.sandbox()`)
-exposes the same operations, except its filesystem facet is named `files`
-instead of `filesystem` (`SandboxInstance` uses `filesystem` so it does not
-collide with the `files` seed map in `sandbox({ files })`). Both
-`box.exec(...)` and `handle.exec(...)` delegate to `commands.exec(...)`.
+A started or opened `SandboxHandle` (returned by `await sandbox.start(...)`
+or `await sandbox.open(...)`) exposes the same operations plus its `id`,
+except its filesystem facet is named `files` instead of `filesystem`
+(`SandboxInstance` uses `filesystem` so it does not collide with the `files`
+seed map in `sandbox({ files })`). Both `box.exec(...)` and
+`handle.exec(...)` delegate to `commands.exec(...)`.
 
 - `box.exec(...)` and `handle.exec(...)` resolve to `{ exitCode, stdout, stderr }`
   without throwing on a nonzero exit code.

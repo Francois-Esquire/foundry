@@ -30,7 +30,6 @@ const decide = step("decide")
       : { action: "proceed", items: result.ready }
   );
 
-export const triageFlow = workflow(
-  "triage-flow",
-  decide({ result: classify() })
-);
+export const triageFlow = workflow("triage-flow")
+  .parallel({ result: classify })
+  .next(decide);

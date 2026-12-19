@@ -10,7 +10,6 @@ import {
   run,
   schedule,
   step,
-  workflow,
 } from "@foundry.sh/marbles";
 import { Catalog } from "@foundry.sh/marbles/lib";
 import { spawn } from "bun";
@@ -20,6 +19,7 @@ import { TASKS } from "~/lib/events/source";
 import { testEngine } from "./helpers/engine";
 import { CODEX } from "./helpers/harnesses";
 import { testHome } from "./helpers/home";
+import { locked, lockedWorkflow } from "./helpers/locked";
 import { startScheduler } from "./helpers/schedules";
 import { temporaryDirectory } from "./helpers/temporary";
 
@@ -48,16 +48,16 @@ it("reuses successful computations by context, source and dependency values", as
   expect(await engine.execute(read, {})).toEqual([{ count: 1 }, { count: 1 }]);
   expect(await engine.execute(read, {})).toEqual([{ count: 1 }, { count: 1 }]);
   expect(calls).toBe(1);
-  let anonymousCalls = 0;
-  const anonymous = () =>
-    step().do(() =>
+  let recountCalls = 0;
+  const recount = () =>
+    step("recount").do(() =>
       durable(() => {
-        anonymousCalls += 1;
-        return anonymousCalls;
+        recountCalls += 1;
+        return recountCalls;
       })
     );
-  expect(await engine.execute(anonymous(), {})).toBe(1);
-  expect(await engine.execute(anonymous(), {})).toBe(1);
+  expect(await engine.execute(recount(), {})).toBe(1);
+  expect(await engine.execute(recount(), {})).toBe(1);
 });
 
 it("collects callback schedules and runs their durable calls", async () => {
@@ -195,10 +195,10 @@ it("establishes contexts for workflow setup, agents and observers after await", 
     return calls;
   };
   const leaf = step("leaf").do(() => "done");
-  const flow = workflow("flow").build(async () => {
+  const flow = lockedWorkflow("flow", async () => {
     await Promise.resolve();
     await durable(compute);
-    return leaf();
+    return locked(leaf);
   });
   const recipe = agent("recipe", async () => {
     await Promise.resolve();
@@ -486,7 +486,7 @@ it("dynamic child retains value across parent retries", async () => {
   const parent = step("parent")
     .config({ retry: { maxAttempts: 2 } })
     .do(async () => {
-      const value = await child.run();
+      const value = await run.invoke(child);
       attempts += 1;
       if (attempts === 1) {
         throw new Error("retry");
@@ -507,16 +507,18 @@ it("nested workflow setups isolate sibling contexts", async () => {
       return calls;
     });
   const leaf = step("leaf").do(() => 1);
-  const alpha = workflow("alpha").build(async () => {
+  const alpha = lockedWorkflow("alpha", async () => {
     await helper();
-    return leaf();
+    return locked(leaf);
   });
-  const beta = workflow("beta").build(async () => {
+  const beta = lockedWorkflow("beta", async () => {
     await helper();
-    return leaf();
+    return locked(leaf);
   });
   const last = step("last").do(() => calls);
-  const root = workflow("root").build(() => last({ a: alpha(), b: beta() }));
+  const root = lockedWorkflow("root", () =>
+    locked(last, { a: locked(alpha), b: locked(beta) })
+  );
   const engine = regressionEngine();
   engine.define(root);
   await engine.start();

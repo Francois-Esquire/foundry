@@ -128,6 +128,20 @@ const DAEMON_COMMANDS = {
     input: pagedListParamsSchema,
     result: pagedResultSchema(artifactItemSchema),
   },
+  "artifacts.read": {
+    input: z.strictObject({
+      id: z.string().min(1),
+      path: z.string().min(1),
+      workspace: z.string().min(1).optional(),
+    }),
+    result: z.object({
+      content: z.string(),
+      encoding: z.enum(["base64", "utf8"]),
+      id: z.string(),
+      path: z.string(),
+      workspaceId: z.string(),
+    }),
+  },
   "dashboard.snapshot": {
     input: z.strictObject({ workspace: z.string().min(1) }),
     result: dashboardSnapshotSchema,

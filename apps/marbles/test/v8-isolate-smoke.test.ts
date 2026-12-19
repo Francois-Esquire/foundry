@@ -1240,17 +1240,15 @@ globalThis.__smokeResult = (async () => {
   );
 
   const marblesStep = step("greet").do(async () => "hi v8");
-  const marblesWf = workflow("pipeline").build(() => marblesStep());
+  const marblesWf = workflow("pipeline").next(marblesStep);
   const marblesExecStep = step("greet-exec").exec("echo hello");
   const marblesReadStep = step("read-exec").do(() => ({
     execStdout: workflow.results.get(marblesExecStep)?.stdout ?? null,
     wfName: workflow.name,
   }));
-  const marblesExecWf = workflow("exec-pipeline").build(() =>
-    (marblesReadStep as unknown as (children: Record<string, unknown>) => ReturnType<typeof marblesReadStep>)({
-      exec: marblesExecStep(),
-    })
-  );
+  const marblesExecWf = workflow("exec-pipeline")
+    .parallel({ exec: marblesExecStep })
+    .next(marblesReadStep);
   const marblesWorkspace = defineWorkspace({
     definitions: [marblesStep, marblesWf],
   });

@@ -3,13 +3,12 @@ import { canonicalizeJson } from "@foundry/lib/json";
 import { isSuspendSignal } from "@foundry/workflows/executable";
 import { z } from "zod";
 import type { StepFn } from "~/lib/definitions";
-import { isLockedNode } from "~/lib/definitions";
 import type { HostBindings } from "~/lib/definitions/bindings";
 import { activeRunSignal, writeRunLog } from "~/lib/definitions/context";
 import { withinDurableContext } from "~/lib/durable";
 import type { WorkspaceCatalogue } from "~/lib/managers/workspaces";
 import type { Launch } from "~/lib/runs/launch";
-import { launchTarget } from "~/lib/runs/launch";
+import { isLaunchTarget, launchTarget } from "~/lib/runs/launch";
 import { current } from "~/lib/runs/scope";
 import type {
   MonitorFailure,
@@ -174,7 +173,7 @@ export function handlerResponse(
     const handled = await withinDurableContext(["monitor", key], () =>
       handler(context)
     );
-    return isLockedNode(handled)
+    return isLaunchTarget(handled)
       ? launchTarget(handled, `monitor "${key}"`)
       : undefined;
   };

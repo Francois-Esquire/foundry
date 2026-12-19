@@ -11,7 +11,7 @@ leave it hosted with `marbles start` once its results are useful.
 
 | Blueprint | Scale | What it does | Marbles |
 | --- | --- | --- | --- |
-| [Docs drift watcher](/marbles/use-cases/docs-drift) | Small recipe | Flags README and instruction statements a code change made untrue. | `monitor`, structured agent output, `feed.artifact` |
+| [Docs drift watcher](/marbles/use-cases/docs-drift) | Small recipe | Flags README and instruction statements a code change made untrue. | `monitor`, structured agent output, `artifact.write`, `feed.post` |
 | [Release patrol](/marbles/use-cases/release-patrol) | Small recipe | Turns upstream releases into upgrade tasks. | HTTP `monitor`, `agent(name, fn)` routed by `usage`, `tasks` |
 | [Evaluations](/marbles/use-cases/evaluations) | Guided workflow | Compares models, harnesses, and skills on recorded cases. | Sessions, structured output, artifacts, file monitor |
 | [Design](/marbles/use-cases/design) | Guided workflow | Carries a brief through wireframes, iterations, and Figma token sync. | Artifacts, agent critique, approvals, HTTP integration |

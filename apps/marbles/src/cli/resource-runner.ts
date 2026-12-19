@@ -18,6 +18,7 @@ export interface ResourceCommandContext {
   readonly layout: Layout;
   readonly print: (line: string) => void;
   readonly source?: string;
+  readonly write?: (bytes: Uint8Array) => void;
 }
 
 export interface ResourceScopeInput {
@@ -325,6 +326,75 @@ export async function getResource(
     for (const line of resourceDetailLines(kind, found)) {
       context.print(line);
     }
+  } finally {
+    client.close();
+  }
+}
+
+export async function readArtifactFile(
+  id: string,
+  path: string,
+  scopeInput: ResourceScopeInput,
+  context: ResourceCommandContext
+): Promise<void> {
+  const client = await connect({
+    layout: context.layout,
+    replace: false,
+    start: true,
+  });
+  try {
+    const { workspace } = await resolveScope(client, scopeInput, context);
+    const found = await client
+      .command("artifacts.get", {
+        id,
+        ...(workspace === undefined ? {} : { workspace }),
+      })
+      .catch((error: unknown) => {
+        if (error instanceof RemoteError && error.code === "not_found") {
+          throw new ResourceNotFoundError(`no artifact "${id}"`, {
+            cause: error,
+          });
+        }
+        throw error;
+      });
+    const paths = found.files.map((file) => file.path);
+    if (!paths.includes(path)) {
+      throw new ResourceNotFoundError(
+        paths.length === 0
+          ? `artifact "${id}" has no file "${path}"; it has no files`
+          : `artifact "${id}" has no file "${path}"; files: ${paths.join(", ")}`
+      );
+    }
+    const { content, encoding } = await client.command("artifacts.read", {
+      id,
+      path,
+      workspace: found.item.workspaceId,
+    });
+    if (context.json) {
+      context.print(
+        JSON.stringify(
+          {
+            content,
+            ...(encoding === "base64" ? { encoding } : {}),
+            id,
+            path,
+          },
+          null,
+          2
+        )
+      );
+      return;
+    }
+    const write =
+      context.write ??
+      ((bytes: Uint8Array) => {
+        process.stdout.write(bytes);
+      });
+    write(
+      encoding === "base64"
+        ? Buffer.from(content, "base64")
+        : new TextEncoder().encode(content)
+    );
   } finally {
     client.close();
   }

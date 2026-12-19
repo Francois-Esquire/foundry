@@ -8,15 +8,17 @@ import type {
   ApprovalRequest,
   ArtifactRef,
   ArtifactVersion,
+  CurrentSandboxState,
   FeedArtifactInput,
   FeedPostInput,
   OpenWorktreeOptions,
   Question,
   RunArtifact,
   RunArtifactLink,
+  SandboxDefinition,
   SandboxHandle,
+  SandboxSpec,
   SessionRef,
-  WorkspaceHandle,
   WorkspaceWorktree,
   WorktreeConnectTarget,
 } from "~/lib/definitions/types";
@@ -193,10 +195,6 @@ export function activeRunSandbox(): Promise<SandboxHandle | null> {
   return activeRunEnvironment()?.sandbox() ?? Promise.resolve(null);
 }
 
-export function activeRunWorkspace(): WorkspaceHandle | null {
-  return activeRunEnvironment()?.workspace ?? null;
-}
-
 const borrowedWorktrees = new WeakMap<WorkspaceWorktree, WorkspaceWorktree>();
 
 export function borrowedWorktree(target: WorkspaceWorktree): WorkspaceWorktree {
@@ -361,6 +359,14 @@ export async function withConnectedWorktree<T>(
 
 export function activeRunSandboxConfigured(): boolean {
   return activeRunEnvironment()?.sandboxConfigured ?? false;
+}
+
+export function activeRunSandboxSpec(): SandboxDefinition | SandboxSpec | null {
+  return activeRunEnvironment()?.sandboxSpec ?? null;
+}
+
+export function activeRunSandboxState(): CurrentSandboxState | null {
+  return activeRunEnvironment()?.sandboxState ?? null;
 }
 
 export function activeRunCwd(): string | null {

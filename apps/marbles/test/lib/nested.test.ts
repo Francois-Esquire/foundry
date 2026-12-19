@@ -59,8 +59,8 @@ it("nested calls share run identity, reporting, streaming, and suspension", asyn
       };
     });
   const outer = step("outer").do(async () => {
-    const first = await once.run();
-    const result = await child.run({ value: "hello" });
+    const first = await run.invoke(once);
+    const result = await run.invoke(child, { value: "hello" });
     return { child: result, first };
   });
   const engine = await startEngine({
@@ -109,7 +109,7 @@ it("a parent timeout aborts and settles a nested body", async () => {
   );
   const timedParent = step("timed-parent")
     .config({ timeout: 30 })
-    .do(() => child.run());
+    .do(() => run.invoke(child));
   const engine = await startEngine({ collect: [child, timedParent] });
   engines.push(engine);
   await expect(engine.run("timed-parent", {})).rejects.toThrow("timed out");
@@ -123,7 +123,7 @@ it("nested questions recover in the parent run after a restart", async () => {
     const child = step("recover-child").do(() =>
       run.ask.question({ title: "Recover child?" })
     );
-    const parent = step("recover-parent").do(() => child.run());
+    const parent = step("recover-parent").do(() => run.invoke(child));
     const first = await startEngine({
       askable: true,
       collect: [child, parent],
@@ -169,7 +169,7 @@ it("parallel nested calls resume from the checkpoint, running again a sibling th
     run.ask.question({ title: "Parallel child?" })
   );
   const parent = step("parallel-parent").do(() =>
-    Promise.all([slow.run(), asks.run()])
+    Promise.all([run.invoke(slow), run.invoke(asks)])
   );
   const engine = await startEngine({
     askable: true,
@@ -213,7 +213,7 @@ it("a failing nested sibling stops the others before returning the failure", asy
     throw new Error("nested failure");
   });
   const parent = step("failing-parent").do(() =>
-    Promise.all([slow.run(), fails.run()])
+    Promise.all([run.invoke(slow), run.invoke(fails)])
   );
   const engine = await startEngine({ collect: [slow, fails, parent] });
   engines.push(engine);
@@ -230,8 +230,8 @@ it("answers parallel child questions at their own step paths", async () => {
     .do((input) => run.ask.question({ title: input.title }));
   const twoQuestions = step("two-questions").do(() =>
     Promise.all([
-      asks.run({ title: "First child?" }),
-      asks.run({ title: "Second child?" }),
+      run.invoke(asks, { title: "First child?" }),
+      run.invoke(asks, { title: "Second child?" }),
     ])
   );
   const engine = await startEngine({
@@ -266,7 +266,7 @@ it("pauses and resumes a parent while a dynamic child is running", async () => {
     }
     return "resumed";
   });
-  const parent = step("pausable-parent").do(() => child.run());
+  const parent = step("pausable-parent").do(() => run.invoke(child));
   const engine = await startEngine({ collect: [child, parent] });
   engines.push(engine);
   const launched = await engine.launch("pausable-parent", {});

@@ -92,10 +92,10 @@ export const leaveWork = step("leave-work")
     if (Date.parse(at) > Date.now()) {
       throw new Error("Departure must not be in the future.");
     }
-    const version = await departures.write({
+    await departures.write({
       "departure.json": JSON.stringify({ at }),
     });
-    return { at, version: version.id };
+    return { at };
   });
 
 const prepare = step("morning-window")
@@ -265,14 +265,15 @@ const writeReport = step("write-morning-report")
   .input(z.object({ evidence }))
   .do(async ({ evidence: data }) => {
     const body = renderBriefing(data);
-    const version = await feed.artifact(
-      briefings,
-      {
-        "briefing.md": `# Morning briefing\n\n${body}`,
-        "evidence.json": JSON.stringify(data, null, 2),
-      },
-      { body }
-    );
+    const version = await artifact.write(briefings, {
+      "briefing.md": `# Morning briefing\n\n${body}`,
+      "evidence.json": JSON.stringify(data, null, 2),
+    });
+    await feed.post({
+      artifact: briefings,
+      caption: body,
+      title: "Morning briefing",
+    });
     return {
       incomplete: data.sources.some((entry) => entry.status !== "checked"),
       version: version.id,
@@ -281,6 +282,8 @@ const writeReport = step("write-morning-report")
 
 export const morningReport = workflow("morning-report")
   .input(windowInput)
-  .build((input) =>
-    writeReport({ evidence: collect({ window: prepare({}, input) }) })
-  );
+  .do(async (input) => {
+    const window = await run.invoke(prepare, input);
+    const collected = await run.invoke(collect, { window });
+    return await run.invoke(writeReport, { evidence: collected });
+  });

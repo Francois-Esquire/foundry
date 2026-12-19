@@ -15,7 +15,7 @@ Save this file as `.foundry/marbles/inventory.ts`:
 
 <include>/_shared/marbles/inventory.ts</include>
 
-Exporting `inventory` registers it in the catalog. `workspace.current` points
+Exporting `inventory` registers it in the catalog. `workspace` points
 to your project root, `feed.log` writes to the run stream, and the returned
 JSON object becomes the step result.
 

@@ -65,7 +65,11 @@ export {
 export { bail } from "@foundry/workflows/types";
 export type { CommandResult, Exec, ExecOptions } from "~/lib/commands";
 export { CommandError } from "~/lib/commands";
-export type { LockedNode, StepConfig, WorkflowConfig } from "~/lib/definitions";
+export type {
+  BoundDefinition,
+  StepConfig,
+  WorkflowConfig,
+} from "~/lib/definitions";
 export type { MonitorRecord } from "~/lib/definitions/registry";
 export type {
   Agent,
@@ -74,6 +78,7 @@ export type {
   AgentRoute,
   AgentSettings,
   Agents,
+  AgentTurnOptions,
   Approval,
   ApprovalRequest,
   ArtifactDefinition,
@@ -88,6 +93,7 @@ export type {
   CopyOnWriteDiff,
   CopyOnWriteDiffOptions,
   CopyOnWriteExtractOptions,
+  CurrentSandbox,
   CutWorktreePolicy,
   DeferredAgent,
   ExecutionConfig,
@@ -207,9 +213,12 @@ export type {
   WorkflowDefinition,
 } from "./lock";
 export { models } from "./models";
-export type { ObserveOptions, Observer } from "./observe";
+export type {
+  ObserveOptions,
+  Observer,
+  TaskObserveOptions,
+} from "./observe";
 export { observe } from "./observe";
-export type { BoundDefinition } from "./pipeline-types";
 export { agent, artifact, sandbox, skills, workspace } from "./resources";
 export type { RunApi, RunReads } from "./run";
 export { run } from "./run";

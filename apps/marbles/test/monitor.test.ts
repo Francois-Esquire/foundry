@@ -6,6 +6,7 @@ import {
   monitor,
   run,
   step,
+  workflow,
 } from "@foundry.sh/marbles";
 import { Catalog } from "@foundry.sh/marbles/lib";
 import { afterEach, describe, expect, it } from "vitest";
@@ -33,7 +34,8 @@ const SHA_256_HEX_PATTERN_2 = /^[0-9a-f]{64}$/;
 const SOURCE_PATTERN = /source is required/;
 const CADENCE_PATTERN = /cadence/;
 const KEY_PATTERN = /^[a-z0-9-]+-[0-9a-f]{6}$/;
-const WRAP_PATTERN = /wrap it in a named workflow/;
+const INPUT_AS_VALUES_PATTERN =
+  /monitor ".+": give the input as values, as in \.with\(\{ key: value \}\)/;
 const REQUEST_PATTERN = /only an http or https source sends a request/;
 const RETRIES_PATTERN = /non-negative integer/;
 const STRICT_PATTERN = /only an http or https source can be strict/;
@@ -185,24 +187,45 @@ describe("files detector", () => {
     await expect(launch(guides)).resolves.toEqual({ changed: false });
   });
 
-  it("asks the tick to start a locked node the handler returns", async () => {
+  it("asks the tick to start what the handler returns: a step with its input, or a workflow", async () => {
     const root = temporaryDirectory("marbles-mon-");
     writeFileSync(join(root, "guide.md"), "one\n");
     const ship = step("ship")
       .input(z.object({ task: z.string() }))
       .do((input) => input.task);
-    const watched = monitor("**/*.md").do(({ files }) =>
-      ship({}, { task: files?.added[0]?.path ?? "" })
-    );
-    const collected = Catalog.collect([ship, watched]);
+    const release = workflow("release").next(step("tag", () => "tagged"));
+    const watched = monitor("**/*.md")
+      .name("watch-input")
+      .do(({ files }) => ship.with({ task: files?.added[0]?.path ?? "" }));
+    const released = monitor("**/*.md")
+      .name("watch-workflow")
+      .do(() => release);
+    const reported = monitor("**/*.md")
+      .name("watch-report")
+      .do(() => ({ kind: "step", status: "done" }));
+    const collected = Catalog.collect([
+      ship,
+      release,
+      watched,
+      released,
+      reported,
+    ]);
     harness.hostIn(root);
-    const [key] = [...collected.monitors.keys()] as [string];
-    const detect = declared(collected).definitions.get(key) as AnyDefinition;
+    const detectorOf = (key: string) =>
+      declared(collected).definitions.get(key) as AnyDefinition;
 
-    await expect(launch(detect)).resolves.toEqual({
+    await expect(launch(detectorOf("watch-input"))).resolves.toEqual({
       changed: true,
       launch: { input: { task: "guide.md" }, workflow: "ship" },
     });
+    await expect(launch(detectorOf("watch-workflow"))).resolves.toEqual({
+      changed: true,
+      launch: { input: null, workflow: "release" },
+    });
+    await expect(
+      launch(detectorOf("watch-report")),
+      "a returned record that only looks like a step starts nothing"
+    ).resolves.toEqual({ changed: true });
   });
 
   it("hands a launch out again every tick until the tick that started it acknowledges", async () => {
@@ -216,7 +239,7 @@ describe("files detector", () => {
     let handled = 0;
     const detect = harness.detectorIn("m", spec, ({ files }) => {
       handled += 1;
-      return ship({}, { task: files?.added[0]?.path ?? "" });
+      return ship.with({ task: files?.added[0]?.path ?? "" });
     });
     const expected = {
       changed: true,
@@ -247,7 +270,7 @@ describe("files detector", () => {
         throw new Error(`cannot ship ${input.task}`);
       });
     const watched = monitor("**/*.md").do(({ files }) =>
-      ship({}, { task: files?.added[0]?.path ?? "" })
+      ship.with({ task: files?.added[0]?.path ?? "" })
     );
     const collected = Catalog.collect([ship, watched]);
     harness.hostIn(root, state);
@@ -327,7 +350,7 @@ describe("files detector", () => {
   it("registers a declared schedule as a schedule's and a monitor as a monitor's", () => {
     const root = temporaryDirectory("marbles-mon-");
     const tidy = step("tidy").do(() => "tidied");
-    const scheduled = declareSchedule(tidy({})).every("1h");
+    const scheduled = declareSchedule(tidy).every("1h");
     const watched = monitor("**/*.md").do(() => undefined);
     harness.hostIn(root);
     const kinds = [
@@ -355,7 +378,7 @@ describe("files detector", () => {
       let handled = 0;
       const detect = harness.detectorIn("m", spec, ({ files }) => {
         handled += 1;
-        return ship({}, { task: files?.added[0]?.path ?? "" });
+        return ship.with({ task: files?.added[0]?.path ?? "" });
       });
       await harness.hosted.triggers.forgetMonitor("m");
       const expected = {
@@ -371,19 +394,18 @@ describe("files detector", () => {
     }
   );
 
-  it("refuses a tree with children from the handler", async () => {
+  it("refuses input given as a function from the handler", async () => {
     const root = temporaryDirectory("marbles-mon-");
     writeFileSync(join(root, "guide.md"), "one\n");
-    const a = step("a").do(() => 1);
     const b = step("b")
       .input(z.object({ a: z.number() }))
       .do((input) => input.a);
-    const watched = monitor("**/*.md").do(() => b({ a: a({}) }));
-    const collected = Catalog.collect([a, b, watched]);
+    const watched = monitor("**/*.md").do(() => b.with(() => ({ a: 1 })));
+    const collected = Catalog.collect([b, watched]);
     harness.hostIn(root);
     const [key] = [...collected.monitors.keys()] as [string];
     const detect = declared(collected).definitions.get(key) as AnyDefinition;
-    await expect(launch(detect)).rejects.toThrow(WRAP_PATTERN);
+    await expect(launch(detect)).rejects.toThrow(INPUT_AS_VALUES_PATTERN);
   });
 });
 

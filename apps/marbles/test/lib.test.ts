@@ -17,7 +17,8 @@ const CADENCE_PATTERN = /cadence/;
 const POSITIVE_CADENCE_PATTERN = /must be a positive interval/;
 const ALREADY_REGISTERED_PATTERN = /already registered/;
 const SHOUT_KEY_PATTERN = /^shout-[0-9a-f]{8}$/;
-const WRAP_PATTERN = /wrap it in a named workflow/;
+const INPUT_AS_VALUES_PATTERN =
+  /schedule\(\): give the input as values, as in \.with\(\{ key: value \}\)/;
 const NO_NAME_PATTERN = /has no name/;
 
 const text = z.object({ text: z.string() });
@@ -31,7 +32,7 @@ describe("definitions", () => {
     const shout = step("shout")
       .input(text)
       .do((input) => input.text.toUpperCase());
-    const loud = workflow("loud", shout({}, { text: "hi" }));
+    const loud = workflow("loud").next(shout.with({ text: "hi" }));
     const collected = Catalog.collect([shout, loud]);
     expect(collected.definitions.get("shout")).toBe(shout);
     expect(shout.name).toBe("shout");
@@ -72,7 +73,7 @@ describe("definitions", () => {
 
   it("refuse a duplicate name across steps and workflows", () => {
     const first = step("x").do(() => null);
-    const second = workflow("x", step().do(() => 1)({}));
+    const second = workflow("x").next(step("y").do(() => 1));
     expect(() => Catalog.collect([first, second])).toThrow(
       ALREADY_REGISTERED_PATTERN
     );
@@ -97,12 +98,13 @@ describe("definitions", () => {
     const shout = step("shout")
       .input(text)
       .do((input) => input.text.toUpperCase());
-    const bang = step()
+    const bang = step("bang")
       .input(z.object({ a: z.string() }))
       .do((input) => `${input.a}!`);
     const twice = workflow("twice")
       .input(text)
-      .build((input) => bang({ a: shout({}, input) }));
+      .parallel({ a: shout })
+      .next(bang);
     expect(twice.name).toBe("twice");
     await expect(launch(twice, { text: "hey" })).resolves.toBe("HEY!");
   });
@@ -114,13 +116,13 @@ describe("definitions", () => {
     await expect(launch(bare, null)).resolves.toEqual({});
   });
 
-  it("schedule a definition, bare or locked, keyed by target and input", () => {
+  it("schedule a definition, bare or with input, keyed by target and input", () => {
     const shout = step("shout")
       .input(text)
       .do((input) => input.text);
-    const s1 = schedule(shout({}, { text: "a" })).every("6h");
-    const s2 = schedule(shout({}, { text: "a" })).every("30m");
-    const s3 = schedule(shout({}, { text: "b" })).every("1h");
+    const s1 = schedule(shout.with({ text: "a" })).every("6h");
+    const s2 = schedule(shout.with({ text: "a" })).every("30m");
+    const s3 = schedule(shout.with({ text: "b" })).every("1h");
     const collected = Catalog.collect([shout, s1, s2, s3]);
     const keys = [...collected.schedules.keys()];
     expect(keys).toHaveLength(3);
@@ -151,13 +153,14 @@ describe("definitions", () => {
     });
   });
 
-  it("refuses a tree with children and a nameless target", () => {
+  it("refuses input given as a function and a nameless target", () => {
     const shout = step("shout")
       .input(text)
       .do((input) => input.text);
-    const say = step("say").do(() => "x");
-    expect(() => schedule(shout({ text: say({}) }))).toThrow(WRAP_PATTERN);
-    const unnamed = schedule(step().do(() => 1)).every("1h");
+    expect(() => schedule(shout.with(() => ({ text: "x" })))).toThrow(
+      INPUT_AS_VALUES_PATTERN
+    );
+    const unnamed = schedule(workflow().do(() => 1)).every("1h");
     expect(() => Catalog.collect([unnamed])).toThrow(NO_NAME_PATTERN);
   });
 

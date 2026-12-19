@@ -471,7 +471,7 @@ describe("lib2 through the engine", () => {
     const parent = step("parent")
       .input(z.object({ text: z.string() }))
       .do((input) => input.text.toUpperCase());
-    const flow = workflow("flow", parent({ text: child({}) }));
+    const flow = workflow("flow").parallel({ text: child }).next(parent);
     const engine = await startEngine({
       ...mock.instances,
       collect: [reviewer, child, parent, flow],
@@ -566,7 +566,7 @@ describe("lib2 through the engine", () => {
           await run.ask.approval({ title: "Count?" });
           return input.n;
         });
-      return [tally, workflow("counting").build(() => tally({}, { n: seed }))];
+      return [tally, workflow("counting").next(tally.with({ n: seed }))];
     };
     const one = await startEngine({
       artifacts: openFeed(feedRoot, { id: "ws", root }).artifacts,
@@ -738,7 +738,7 @@ describe("lib2 through the engine", () => {
     const both = step("both")
       .input(z.object({ a: z.string(), b: z.string() }))
       .do((input) => `${input.a}+${input.b}`);
-    const pair = workflow("pair", both.parallel({ a: asks({}), b: slow({}) }));
+    const pair = workflow("pair").parallel({ a: asks, b: slow }).next(both);
     const store = openFeed(undefined, { id: "ws", root });
     const engine = await startEngine({
       artifacts: store.artifacts,

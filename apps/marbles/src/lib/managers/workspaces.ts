@@ -11,6 +11,7 @@ import type {
 } from "~/lib/definitions/types";
 import { withinDurableContext } from "~/lib/durable";
 import { type WorktreeEvent, worktreeEvent } from "~/lib/events/source";
+import { scopedWorktrees } from "~/lib/managers/scoped-worktrees";
 import {
   bindWorkspaceMethods,
   DISPOSE_EPHEMERAL_WORKSPACE,
@@ -114,66 +115,11 @@ function wrapGit<G extends WorkspaceGit>(
   const overrides: Partial<WorkspaceGit> = {
     openWorktree: async (path, options) =>
       wrap(await target.openWorktree(path, options)),
-    withWorktree: async (options, body) => {
-      const worktree = await target.worktree(withHome(options));
-      const wrapped = wrap(worktree);
-      const store = current.getStore();
-      const ownRun =
-        store !== undefined &&
-        (context === undefined || store.bindings?.context === context);
-      const runId =
-        (ownRun ? store.scope?.id : undefined) ??
-        ambient.currentWorkflow.get()?.id;
-      const meta = {
-        branch: worktree.branch,
-        repository: worktree.repository,
-        root: worktree.root,
-        ...(runId === undefined ? {} : { runId }),
-      };
-      await onWorktreeEvent?.(
-        worktreeEvent({ ...meta, owned: true, type: "worktree.created" })
-      );
-      let bodyFailed = false;
-      try {
-        const run = () =>
-          withinDurableContext(
-            [
-              "workspace",
-              target.root,
-              "worktree",
-              options.branch ?? options.base ?? "HEAD",
-            ],
-            () => body(wrapped)
-          );
-        return ownRun
-          ? await current.run({ ...store, cwd: worktree.root }, run)
-          : await withinContext(context, run);
-      } catch (error) {
-        bodyFailed = true;
-        throw error;
-      } finally {
-        let removed = false;
-        if (bodyFailed) {
-          removed = await worktree
-            .remove()
-            .then(() => true)
-            .catch(() => false);
-        } else {
-          await worktree.remove();
-          removed = true;
-        }
-        if (removed) {
-          await onWorktreeEvent?.(
-            worktreeEvent({ ...meta, owned: true, type: "worktree.removed" })
-          );
-        }
-      }
-    },
     worktree: async (options?: WorktreeOptions) =>
       wrap(await target.worktree(withHome(options))),
     worktrees: async () => (await target.worktrees()).map(wrap),
   };
-  return new Proxy(target, {
+  const wrapped = new Proxy(target, {
     get(object, property) {
       if (Object.hasOwn(overrides, property)) {
         return Reflect.get(overrides, property);
@@ -182,6 +128,62 @@ function wrapGit<G extends WorkspaceGit>(
       return typeof value === "function" ? value.bind(object) : value;
     },
   });
+  scopedWorktrees.set(wrapped, async (options, body) => {
+    const worktree = await target.worktree(withHome(options));
+    const cut = wrap(worktree);
+    const store = current.getStore();
+    const ownRun =
+      store !== undefined &&
+      (context === undefined || store.bindings?.context === context);
+    const runId =
+      (ownRun ? store.scope?.id : undefined) ??
+      ambient.currentWorkflow.get()?.id;
+    const meta = {
+      branch: worktree.branch,
+      repository: worktree.repository,
+      root: worktree.root,
+      ...(runId === undefined ? {} : { runId }),
+    };
+    await onWorktreeEvent?.(
+      worktreeEvent({ ...meta, owned: true, type: "worktree.created" })
+    );
+    let bodyFailed = false;
+    try {
+      const run = () =>
+        withinDurableContext(
+          [
+            "workspace",
+            target.root,
+            "worktree",
+            options.branch ?? options.base ?? "HEAD",
+          ],
+          () => body(cut)
+        );
+      return ownRun
+        ? await current.run({ ...store, cwd: worktree.root }, run)
+        : await withinContext(context, run);
+    } catch (error) {
+      bodyFailed = true;
+      throw error;
+    } finally {
+      let removed = false;
+      if (bodyFailed) {
+        removed = await worktree
+          .remove()
+          .then(() => true)
+          .catch(() => false);
+      } else {
+        await worktree.remove();
+        removed = true;
+      }
+      if (removed) {
+        await onWorktreeEvent?.(
+          worktreeEvent({ ...meta, owned: true, type: "worktree.removed" })
+        );
+      }
+    }
+  });
+  return wrapped;
 }
 
 function handle(

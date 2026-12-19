@@ -17,7 +17,7 @@ a worktree, a parallel check, an artifact of evidence, and an approval that
 suspends until a person answers.
 
 The factory is built from smaller factories. `factory-verify` is a whole
-workflow you can run on its own, and `factory-change` locks it under the
+workflow you can run on its own, and `factory-change` runs it after the
 build, so one run takes a task from a plan to a verdict. Delivery is a
 separate run, because it waits on a person.
 
@@ -35,9 +35,9 @@ intake ─▶ task ─▶ factory-change: build ─▶ factory-verify (tests ∥
 
 | Stage | Marbles | Page |
 | --- | --- | --- |
-| Intake | `tasks.create`, `observe(tasks)`, `.enqueue()` with a key | [Take work in](/marbles/use-cases/software-factory/intake) |
-| Plan and build | `withWorktree`, an agent session | [Plan and build](/marbles/use-cases/software-factory/build) |
-| Parallel verify | A nested `workflow`, `.parallel`, structured output, `feed.artifact` | [Verify in parallel](/marbles/use-cases/software-factory/verify) |
+| Intake | `tasks.create`, `observe(tasks)`, `run.enqueue` with a key | [Take work in](/marbles/use-cases/software-factory/intake) |
+| Plan and build | `worktree.create`, an agent session | [Plan and build](/marbles/use-cases/software-factory/build) |
+| Parallel verify | A nested `workflow`, `.parallel`, structured output, `artifact.write`, `feed.post` | [Verify in parallel](/marbles/use-cases/software-factory/verify) |
 | Human gate and deliver | `run.ask.approval`, a later step that pushes | [Approve and deliver](/marbles/use-cases/software-factory/deliver) |
 | Revision loop | Task status, metadata, `observe(run)`, `run.get` | [Close the loop](/marbles/use-cases/software-factory/revise) |
 

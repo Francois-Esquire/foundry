@@ -22,11 +22,14 @@ import type {
   AgentLike,
   AgentRoute,
   AgentSettings,
+  AgentTurnOptions,
   ArtifactDefinition,
   ArtifactFiles,
   ArtifactInstance,
   ArtifactVersion,
   ArtifactWriteOptions,
+  CurrentSandbox,
+  CurrentSandboxState,
   DeferredAgent,
   OutputSpec,
   PersistentSandbox,
@@ -36,12 +39,12 @@ import type {
   SandboxDefinition,
   SandboxHandle,
   SandboxInstance,
+  SandboxSpec,
   Session,
   SessionOptions,
   SessionReply,
   SkillsInput,
   TurnInput,
-  TurnOptions,
   WorkspaceDefinition,
   WorkspaceHandle,
   WorkspaceInstance,
@@ -198,7 +201,7 @@ function invocable<INSTANCE extends AgentLike<Output.Output>>(
   const scope = captureScope();
   const generate = <CALL extends OutputSpec>(
     input: TurnInput,
-    options?: TurnOptions<CALL>
+    options?: AgentTurnOptions<CALL>
   ): Promise<SessionReply<ResolvedOutput<CALL>>> => {
     const run = inRun();
     if (run) {
@@ -221,7 +224,7 @@ function invocable<INSTANCE extends AgentLike<Output.Output>>(
   };
   const stream = <CALL extends OutputSpec>(
     input: TurnInput,
-    options?: TurnOptions<CALL>
+    options?: AgentTurnOptions<CALL>
   ): SessionStream<ResolvedOutput<CALL>> => {
     const run = inRun();
     if (run) {
@@ -503,56 +506,6 @@ export function enqueueDefinition(
     .then(quiet);
 }
 
-type Kind = AnyDefinition["kind"];
-
-function enqueueable(
-  kind: Kind,
-  name: string,
-  found: AnyDefinition | undefined
-): AnyDefinition {
-  const word = `${kind}.enqueue(${JSON.stringify(name)})`;
-  if (found === undefined) {
-    throw new Error(
-      `${word}: this workspace declares no step or workflow named ${JSON.stringify(name)}`
-    );
-  }
-  if (found.kind !== kind) {
-    throw new Error(
-      `${word}: ${JSON.stringify(name)} is a ${found.kind}, not a ${kind}; use ${found.kind}.enqueue(${JSON.stringify(name)})`
-    );
-  }
-  return found;
-}
-
-export async function enqueueNamed(
-  kind: Kind,
-  name: unknown,
-  input: unknown,
-  options: DefinitionLaunch = {}
-): Promise<Launched<unknown>> {
-  if (typeof name !== "string" || name.trim() === "") {
-    throw new TypeError(
-      `${kind}.enqueue(): give it the name of a ${kind} the workspace declares`
-    );
-  }
-  const running = ownRun();
-  const runs = running?.bindings.runs;
-  if (running !== undefined && runs !== undefined) {
-    const scoped = runs({
-      frame: running.frame,
-      scope: running.scope,
-      write: running.write,
-    });
-    const found = scoped.named(name);
-    return await scoped
-      .enqueue(enqueueable(kind, name, found), input, options)
-      .then(quiet);
-  }
-  const { runtime } = await enqueuingRuntime(`${kind}.enqueue()`);
-  const definition = enqueueable(kind, name, runtime.definition(name));
-  return quiet(await runtime.enqueueDefinition(definition, input, options));
-}
-
 export async function enqueueAnyNamed(
   name: unknown,
   input: unknown,
@@ -702,6 +655,52 @@ function lazyFacet(
   );
 }
 
+function lazySandboxOperations(started: () => Promise<SandboxHandle>) {
+  return {
+    ...Object.fromEntries(
+      Object.entries(SANDBOX_FACETS).map(([name, facet]) => [
+        name,
+        lazyFacet(started, facet),
+      ])
+    ),
+    diff: (options?: Parameters<NonNullable<SandboxHandle["diff"]>>[0]) =>
+      started().then((handle) => {
+        if (handle.diff === undefined) {
+          throw new Error(
+            "copy-on-write diff is not available for this sandbox handle"
+          );
+        }
+        return handle.diff(options);
+      }),
+    exec: (...args: Parameters<SandboxHandle["exec"]>) =>
+      started().then((handle) => handle.exec(...args)),
+  };
+}
+
+const DEFINITION_IDENTITY = new Set(["id", "kind"]);
+
+export function lazySandboxHandle(
+  spec: SandboxDefinition | SandboxSpec,
+  started: () => Promise<SandboxHandle>,
+  state: () => CurrentSandboxState | null
+): CurrentSandbox {
+  const fields = Object.fromEntries(
+    Object.entries(spec).filter(([name]) => !DEFINITION_IDENTITY.has(name))
+  );
+  return Object.freeze(
+    Object.defineProperties(
+      { ...fields, ...lazySandboxOperations(started) },
+      {
+        id: { enumerable: true, get: () => state()?.id ?? null },
+        status: {
+          enumerable: true,
+          get: () => state()?.status ?? "configured",
+        },
+      }
+    )
+  ) as CurrentSandbox;
+}
+
 export function sandboxInstance(
   definition: SandboxDefinition,
   persistentMeta?: PersistentSandboxMeta
@@ -767,30 +766,13 @@ export function sandboxInstance(
     const key = options?.key?.trim() || definition.id;
     return sandboxInstance(definition, { key }) as PersistentSandbox;
   };
-  const facets = Object.fromEntries(
-    Object.entries(SANDBOX_FACETS).map(([name, facet]) => [
-      name,
-      lazyFacet(started, facet),
-    ])
-  );
+  const { diff, ...operations } = lazySandboxOperations(started);
   const methods: Record<PropertyKey, unknown> = {
-    ...facets,
+    ...operations,
     close,
     ...(!("files" in definition) && definition.access === "copy-on-write"
-      ? {
-          diff: (options?: Parameters<NonNullable<SandboxHandle["diff"]>>[0]) =>
-            started().then((handle) => {
-              if (handle.diff === undefined) {
-                throw new Error(
-                  "copy-on-write diff is not available for this sandbox handle"
-                );
-              }
-              return handle.diff(options);
-            }),
-        }
+      ? { diff }
       : {}),
-    exec: (...args: Parameters<SandboxHandle["exec"]>) =>
-      started().then((handle) => handle.exec(...args)),
     persistent,
     [SANDBOX_HANDLE]: started,
     ...(persistentMeta === undefined

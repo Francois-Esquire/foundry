@@ -21,12 +21,11 @@ export const skillWatch = monitor("skills/review/SKILL.md")
       feed.log.warn("Review skill removed; evaluation needs a skill.");
       return;
     }
-    return evaluateSkill({}, { variant: "candidate", provider: "codex" });
+    return evaluateSkill.with({ variant: "candidate", provider: "codex" });
   });
 ```
 
-The handler returns a childless lock of a named step. A bare definition would
-not launch anything. Run `marbles list`, test the monitor with
+The handler returns a named step with its input as values. Run `marbles list`, test the monitor with
 `marbles trigger skill-watch`, then run `marbles start` (or open `marbles`) to
 poll continuously. The first observation includes an existing file,
 so it can launch the first check without an edit.
@@ -49,7 +48,7 @@ modules themselves starts the Marbles process's next engine generation on its ow
 ## Add recurrence deliberately
 
 A scheduled trial can catch provider changes even when files stay the same.
-Export `export const dailyEval = schedule(evaluateSkill({}, { variant: "candidate", provider: "codex" })).every("1d")`
+Export `export const dailyEval = schedule(evaluateSkill.with({ variant: "candidate", provider: "codex" })).every("1d")`
 to the module and import `schedule` when that recurring cost is useful. Rerun
 the baseline under the same conditions before attributing a score change to
 the skill.

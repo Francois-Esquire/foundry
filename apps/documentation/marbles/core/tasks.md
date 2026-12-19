@@ -99,7 +99,13 @@ export const pickNext = step("pick-next").do(async () => {
 
 Combine `tasks`, [`observe`](/marbles/core/triggers/observers), and keyed
 [`run.enqueue`](/marbles/core/workflows#enqueue-once-per-key) to dispatch work
-automatically as tasks arrive or dependencies settle:
+automatically. When a tag marks the stage a task is in, pass
+`{ tags: ["review"] }` so the handler runs once for each task that gains the
+tag; see
+[React when a task gains a tag](/marbles/core/triggers/observers#react-when-a-task-gains-a-tag).
+
+When dependencies gate the work, a task can become ready without its tags
+changing. Observe every change and ask for what is ready:
 
 ```ts
 import { observe, run, tasks } from "@foundry.sh/marbles";
@@ -130,7 +136,7 @@ export const dispatch = observe(tasks, async () => {
   an attempt counter in `task.metadata` and include it in the key
   (`` `review:${task.id}:attempt-${attempt}` ``).
 - When you don't want to import the workflow directly, enqueue by name with
-  `workflow.enqueue("review", { task: task.id }, { key: ... })`.
+  `run.enqueue("review", { task: task.id }, { key: ... })`.
 
 Manage tasks from the shell with `marbles tasks`, or expose them to external
 coding agents over the [MCP server](/marbles/reference/mcp). See

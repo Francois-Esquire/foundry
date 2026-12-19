@@ -52,12 +52,15 @@ Save this as `.foundry/marbles/inventory.ts` in your project:
 ```ts
 import { feed, step, workspace } from "@foundry.sh/marbles";
 
-export const inventory = step("inventory").do(async () => {
-  const files = await workspace.current.files();
+export const inventory = step("inventory", async () => {
+  const files = await workspace.files();
   feed.log(`Found ${files.length} files`);
   return { files: files.length };
 });
 ```
+
+`step("name", fn)` is a name plus a function. A step that needs settings uses
+the longer form: `step("name").input(schema).do(fn)`.
 
 From that project's root:
 
@@ -136,7 +139,7 @@ export const reviewer = agent({
   prompt: "Review the staged changes. Report findings without editing files.",
 });
 
-export const review = step("review").do(async () => {
+export const review = step("review", async () => {
   const claude = await usage.query("claude-code");
   const route = claude.weekly?.exhausted
     ? reviewer.extend({ provider: "codex" })
@@ -292,9 +295,9 @@ Add `--async [--key <key>]` to put one step or workflow on the workspace's
 queue in the Marbles process, starting the process when none runs, and exit at
 once. Its run ID is the only line on stdout, so a script can keep it
 (`id=$(marbles trigger build --async)`); a line on stderr says what was
-queued. `--key` enqueues the definition once per key, the key a definition's
-own `enqueue(input, { key })` and `step.enqueue(name, input, { key })` match
-too: a later trigger with the same key prints the first run's ID, whatever
+queued. `--key` enqueues the definition once per key, the key
+`run.enqueue(definition, input, { key })` and `run.enqueue(name, input, { key })`
+match too: a later trigger with the same key prints the first run's ID, whatever
 became of it. Pass `--json` to any data command (such as `workspaces`, `list`,
 `trigger`, `tasks`, `start`, `stop`, `settings`, or resource commands) for
 structured JSON on stdout.
@@ -474,7 +477,9 @@ session can use the same ID.
 Tasks, runs, sessions, artifacts and sandboxes record the workspace where they
 were created. For runs, sessions, artifacts and sandboxes, `list` defaults to the
 current workspace. Use `--workspace <id|dir>` to select another or `--all` to
-list them together. The dashboard's
+list them together. `marbles artifacts get <id> --file <path>` writes one
+file's current content to stdout. Feed posts are not listed as artifacts, though
+`artifacts get` still resolves a post by its ID. The dashboard's
 run and trigger lists show this workspace's own (live),
 and `g` shows every workspace's; another workspace's runs and triggers are read
 only there, as are its Feed questions.
@@ -495,7 +500,7 @@ limit is `Infinity`, so it never holds a bounded one. Source files configure
 pools with `export default defineConfig({ pools: { review: 2 }, pool: "review" })`.
 Pool limits are positive integers or `Infinity`. Hosted and script engines use
 limit 4 in `default`; raw engines use 1. Awaiting an enqueued run holds the
-caller's place; use `.run()` inline or separate pools. `engine.executions` reads
+caller's place; use `run.invoke(...)` inline or separate pools. `engine.executions` reads
 and follows the runs and their model-turn, tool-call and host observations. Task
 sessions and borrowed sandbox handles stop with the task; closing a borrowed
 handle leaves its container with its owner.

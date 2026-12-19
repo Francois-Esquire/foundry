@@ -62,11 +62,9 @@ export const factoryImport = step("factory-import")
 
 export const change = workflow("factory-change")
   .input(workInput)
-  .build((input) =>
-    verify(
-      { commit: build({}, input) },
-      { branch: branchOf(input.task), task: input.task }
-    )
+  .parallel({ commit: build })
+  .next(
+    verify.with((input: { task: string }) => ({ branch: branchOf(input.task) }))
   );
 
 async function claim(id: string, revision: number): Promise<void> {

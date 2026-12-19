@@ -34,8 +34,9 @@ top and reconnects recorded operations by call order:
 | `reviewer.generate(...)` / `.stream(...)` | Reuses a completed one-shot reply when recorded. |
 | `run.ask.*` | Returns the recorded answer immediately. |
 | `durable([name,] fn, deps?)` | Returns the retained JSON value without running `fn` again. |
-| `feed.artifact(...)` / managed artifact write | Returns the recorded version instead of writing a duplicate. |
-| `run.enqueue(...)` / `def.enqueue(...)` | Returns the previously enqueued run for the same definition at that position. |
+| `artifact.write(...)` inside a run | Returns what it recorded instead of writing a duplicate. |
+| `feed.post({ artifact, ... })` | Reuses the artifact link recorded for that post. |
+| `run.enqueue(...)` | Returns the previously enqueued run for the same definition at that position. |
 | `run.exec`, raw `fs`, or `fetch` | Runs again. Put non-repeatable work in an earlier step or after the final `run.ask`. |
 
 Put `run.ask.approval` at the start of its own step, with analysis in an
@@ -82,9 +83,8 @@ instead of temporary paths or live handles:
 | Artifact version | `$FOUNDRY_ROOT/artifacts/` | Temporary Git worktrees and sandboxes. |
 
 Because step retries and retried observer handlers can re-enter your code, pass
-a deduplication `{ key }` to `run.enqueue(...)`, keep `workflow().build()` tree
-setup pure, and save outputs as artifacts or commits before a worktree cleans
-up.
+a deduplication `{ key }` to `run.enqueue(...)` and save outputs as artifacts
+or commits before a worktree cleans up.
 
 For database layout, restart adoption details, and concurrency pool rules, see
 [State](/marbles/reference/operations/state) and

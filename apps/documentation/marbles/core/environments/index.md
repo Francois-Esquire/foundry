@@ -19,9 +19,9 @@ Exports in this pillar: `workspace`, `sandbox`.
 
 | Need | Use |
 | --- | --- |
-| Read or inspect the current project | `workspace.current` |
+| Read or inspect the current project | `workspace` |
 | Work on a sibling repository | `workspace({ path: "../website" })` |
-| Isolate edits on a throwaway Git checkout | `worktree` policy in `defineConfig` / `workflow().config(...)`, or `workspace.current.git.withWorktree(...)` |
+| Isolate edits on a throwaway Git checkout | `worktree` policy in `defineConfig` / `workflow().config(...)`, or `worktree.create(...)` |
 | Isolate command execution and network access | `sandbox(...)` configured on the run, workflow, or step |
 
 ## Shared run environments
@@ -42,15 +42,14 @@ export const verify = workflow("verify")
     worktree: { base: "main", cleanup: "on-success" },
     sandbox: box,
   })
-  .build(() => runChecks());
+  .next(runChecks);
 ```
 
 Once configured on a run or workflow:
 
-- `run.workspace`, `run.worktree`, `run.cwd`, and `await run.sandbox()` (plus
-  their `workflow.*` counterparts) expose the active environment to every step
-  and nested workflow.
-- `run.exec(...)`, `step().exec(...)`, and `agent.session(...)` automatically
+- `workspace`, `worktree.current`, `run.cwd`, and `sandbox.current`
+  expose the active environment to every step and nested workflow.
+- `run.exec(...)`, `step("name").exec(...)`, and `agent.session(...)` automatically
   inherit the active worktree directory and auto-drill into the active sandbox.
 - A workflow's `sandbox: box` is lazily booted on first use and shared across
   steps in that workflow run. Pass `sandbox: false` in `defineConfig` (for

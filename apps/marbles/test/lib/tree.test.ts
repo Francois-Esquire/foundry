@@ -14,6 +14,7 @@ import { RunScopes } from "~/lib/runs/scope";
 import { factoryFor } from "~/lib/runs/tree";
 import { createLog } from "~/lib/shared/log";
 import { named } from "../helpers/launch";
+import { locked, lockedWorkflow } from "../helpers/locked";
 
 function unbound<T extends object>(name: string): T {
   return new Proxy({} as T, {
@@ -78,18 +79,18 @@ async function collect(
 describe("trees", () => {
   it("runs children first and hands the parent their results merged with literals", async () => {
     const order: string[] = [];
-    const review = step()
+    const review = step("review")
       .input(z.object({ target: z.string().default(".") }))
       .output(z.string())
       .do((input) => {
         order.push(`review:${input.target}`);
         return `reviewed ${input.target}`;
       });
-    const test = step().do(() => {
+    const test = step("test").do(() => {
       order.push("test");
       return 0;
     });
-    const publish = step()
+    const publish = step("publish")
       .input(
         z.object({
           exitCode: z.number(),
@@ -101,13 +102,9 @@ describe("trees", () => {
         order.push("publish");
         return `${input.title}: ${input.findings} (${input.exitCode})`;
       });
-    const weekly = workflow(
-      "weekly",
-      publish.parallel(
-        { exitCode: test({}), findings: review({}, { target: "docs" }) },
-        { title: "Weekly" }
-      )
-    );
+    const weekly = workflow("weekly")
+      .parallel({ exitCode: test, findings: review.with({ target: "docs" }) })
+      .next(publish.with({ title: "Weekly" }));
 
     const { wf } = await launch(weekly);
     await expect(wf.run()).resolves.toBe("Weekly: reviewed docs (0)");
@@ -122,29 +119,30 @@ describe("trees", () => {
 
   it("series runs children in key order; parallel runs them together", async () => {
     const seen: string[] = [];
-    const slow = step().do(async () => {
+    const slow = step("slow").do(async () => {
       seen.push("slow:start");
       await new Promise((resolve) => setTimeout(resolve, 15));
       seen.push("slow:end");
       return 1;
     });
-    const fast = step().do(() => {
+    const fast = step("fast").do(() => {
       seen.push("fast");
       return 2;
     });
-    const sum = step()
+    const sum = step("sum")
       .input(z.object({ a: z.number(), b: z.number() }))
       .do((input) => input.a + input.b);
 
-    const inSeries = workflow("series", sum({ a: slow({}), b: fast({}) }));
+    const inSeries = lockedWorkflow("series", () =>
+      locked(sum, { a: locked(slow), b: locked(fast) })
+    );
     await expect((await launch(inSeries)).wf.run()).resolves.toBe(3);
     expect(seen).toEqual(["slow:start", "slow:end", "fast"]);
 
     seen.length = 0;
-    const together = workflow(
-      "parallel",
-      sum.parallel({ a: slow({}), b: fast({}) })
-    );
+    const together = workflow("parallel")
+      .parallel({ a: slow, b: fast })
+      .next(sum);
     await expect((await launch(together)).wf.run()).resolves.toBe(3);
     expect(seen).toEqual(["slow:start", "fast", "slow:end"]);
   });
@@ -167,15 +165,17 @@ describe("trees", () => {
 
   it("a workflow's setup runs each time and returns the tree", async () => {
     let setups = 0;
-    const echo = step()
+    const echo = step("echo")
       .input(z.object({ task: z.string() }))
       .do((input) => input.task.toUpperCase());
-    const ship = workflow("ship")
-      .input(z.object({ task: z.string() }))
-      .build((input) => {
+    const ship = lockedWorkflow(
+      "ship",
+      (input: { task: string }) => {
         setups += 1;
-        return echo({}, { task: input.task });
-      });
+        return locked(echo, {}, { task: input.task });
+      },
+      { input: z.object({ task: z.string() }) }
+    );
     const first = await launch(ship, { task: "a" });
     await expect(first.wf.run()).resolves.toBe("A");
     const second = await launch(ship, { task: "b" });
@@ -185,11 +185,11 @@ describe("trees", () => {
 
   it("a finished child is skipped when a suspended sibling resumes", async () => {
     const ran: string[] = [];
-    const gather = step().do(() => {
+    const gather = step("gather").do(() => {
       ran.push("gather");
       return "notes";
     });
-    const approve = step()
+    const approve = step("approve")
       .input(z.object({ notes: z.string() }))
       .do(async (input) => {
         ran.push("approve");
@@ -199,7 +199,7 @@ describe("trees", () => {
         });
         return approved;
       });
-    const flow = workflow("flow", approve({ notes: gather({}) }));
+    const flow = workflow("flow").parallel({ notes: gather }).next(approve);
     const { wf } = await launch(flow);
 
     const signal = await wf.run().then(
@@ -301,20 +301,19 @@ describe("trees", () => {
   });
 
   it("stream.write tags chunks with the step path and log reaches the host", async () => {
-    const talk = step()
+    const talk = step("talk")
       .input(z.object({ who: z.string() }))
       .do((input) => {
         run.stream.write(`hi ${input.who}`);
         feed.log("logged", input.who);
         return input.who;
       });
-    const join = step()
+    const join = step("join")
       .input(z.object({ a: z.string(), b: z.string() }))
       .do((input) => `${input.a}+${input.b}`);
-    const flow = workflow(
-      "chat",
-      join({ a: talk({}, { who: "x" }), b: talk({}, { who: "y" }) })
-    );
+    const flow = workflow("chat")
+      .parallel({ a: talk.with({ who: "x" }), b: talk.with({ who: "y" }) })
+      .next(join);
     const { root, wf } = await launch(flow);
     const controller = new AbortController();
     const messages = collect(root.subscribe(controller.signal));
@@ -331,7 +330,7 @@ describe("trees", () => {
 
   it("run.abort fails the run and aborts every frame's signal", async () => {
     const seen: boolean[] = [];
-    const hang = step().do(
+    const hang = step("hang").do(
       () =>
         new Promise<string>((_resolve, reject) => {
           const { signal } = run;
@@ -341,14 +340,14 @@ describe("trees", () => {
           });
         })
     );
-    const bail = step().do(() => {
+    const bail = step("bail").do(() => {
       run.abort(new Error("unrecoverable"));
       return "never";
     });
-    const both = step()
+    const both = step("both")
       .input(z.object({ a: z.string(), b: z.string() }))
       .do((input) => input);
-    const flow = workflow("abort", both.parallel({ a: hang({}), b: bail({}) }));
+    const flow = workflow("abort").parallel({ a: hang, b: bail }).next(both);
     const { wf } = await launch(flow);
     await expect(wf.run()).rejects.toThrow("unrecoverable");
     expect(wf.status).toBe("failed");
@@ -377,18 +376,18 @@ describe("trees", () => {
 
   it("a failing parallel sibling aborts the others, and the run fails only once they have stopped", async () => {
     const seen: string[] = [];
-    const hang = step().do(async () => {
+    const hang = step("hang").do(async () => {
       await new Promise((resolve) => setTimeout(resolve, 30));
       seen.push(run.signal?.aborted ? "stopped after the abort" : "ran");
       return "late";
     });
-    const bail = step().do((): string => {
+    const bail = step("bail").do((): string => {
       throw new Error("boom");
     });
-    const both = step()
+    const both = step("both")
       .input(z.object({ a: z.string(), b: z.string() }))
       .do((input) => input);
-    const flow = workflow("fails", both.parallel({ a: hang({}), b: bail({}) }));
+    const flow = workflow("fails").parallel({ a: hang, b: bail }).next(both);
     const { wf } = await launch(flow);
     await expect(wf.run()).rejects.toThrow("boom");
     expect(seen).toEqual(["stopped after the abort"]);
@@ -417,10 +416,9 @@ describe("trees", () => {
     const both = step("both")
       .input(z.object({ a: z.string(), b: z.string() }))
       .do((input) => input);
-    const subWf = workflow(
-      "sub-parallel",
-      both.parallel({ a: hang({}), b: bail({}) })
-    );
+    const subWf = workflow("sub-parallel")
+      .parallel({ a: hang, b: bail })
+      .next(both);
     const followUp = step("follow-up").do(() => ({
       aborted: run.signal?.aborted ?? true,
       value: "recovered",
@@ -428,11 +426,11 @@ describe("trees", () => {
     const caller = step("caller").do(async () => {
       let caught = "";
       try {
-        await subWf.run({});
+        await run.invoke(subWf, {});
       } catch (error) {
         caught = error instanceof Error ? error.message : String(error);
       }
-      const after = (await followUp.run({})) as {
+      const after = (await run.invoke(followUp, {})) as {
         readonly aborted: boolean;
         readonly value: string;
       };
@@ -458,7 +456,7 @@ describe("trees", () => {
     await expect(
       factoryFor(named(typed), () => bindings, scopes)({ n: "x" }, undefined)
     ).rejects.toThrow(TYPED_INPUT);
-    const broken = workflow("broken").build(() => {
+    const broken = lockedWorkflow("broken", () => {
       throw new Error("no tree today");
     });
     await expect(
@@ -469,12 +467,12 @@ describe("trees", () => {
 
   it("runs a workflow inside a run's tree as a subtree it sets up when its turn comes", async () => {
     let ran = 0;
-    const leaf = step().do(() => {
+    const leaf = step("leaf").do(() => {
       ran += 1;
       return 1;
     });
-    const inner = workflow("inner", leaf({}));
-    const outer = workflow("outer").build(() => inner({}));
+    const inner = workflow("inner").next(leaf);
+    const outer = workflow("outer").next(inner);
     const { wf } = await launch(outer);
     expect(ran).toBe(0);
     await expect(wf.run()).resolves.toBe(1);
@@ -516,11 +514,11 @@ describe("step config", () => {
     let inner = 0;
     let child = 0;
     let attempts = 0;
-    const count = step().do(() => {
+    const count = step("count").do(() => {
       inner += 1;
       return inner;
     });
-    const prepare = step().do(() => {
+    const prepare = step("prepare").do(() => {
       child += 1;
       return "ready";
     });
@@ -528,14 +526,14 @@ describe("step config", () => {
       .config({ retry: { maxAttempts: 2 } })
       .do(async () => {
         attempts += 1;
-        const seenInner = await count.run();
+        const seenInner = await run.invoke(count);
         if (attempts === 1) {
           throw new Error("first attempt fails");
         }
         return seenInner;
       });
     const { wf } = await launch(
-      workflow("retrying", flaky({ ready: prepare({}) }))
+      workflow("retrying").parallel({ ready: prepare }).next(flaky)
     );
     await expect(wf.run()).resolves.toBe(2);
     expect(attempts).toBe(2);
@@ -557,7 +555,7 @@ describe("step config", () => {
   });
 
   it("refuses a timeout it cannot read", () => {
-    expect(() => step().config({ timeout: "soon" })).toThrow(
+    expect(() => step("late").config({ timeout: "soon" })).toThrow(
       UNREADABLE_TIMEOUT
     );
   });

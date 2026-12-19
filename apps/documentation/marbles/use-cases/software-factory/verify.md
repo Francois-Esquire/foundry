@@ -5,7 +5,7 @@ description: Run the tests and an agent review of the exact commit side by side,
 
 Verification checks the exact commit the build produced. Tests and review
 run at the same time, each in its own worktree at that commit. A verdict
-step reads both, saves the evidence as an artifact version, and either
+step reads both, saves the evidence as an artifact, and either
 enqueues delivery or sends the task back.
 
 Save this as `.foundry/marbles/_factory/verify.ts`:
@@ -15,8 +15,8 @@ Save this as `.foundry/marbles/_factory/verify.ts`:
 ## The tree
 
 `factory-verify` is a workflow whose root is `verdict` with two parallel
-children. `factory-change`, in `factory.ts`, locks it with the build as its
-`commit` child:
+children. `factory-change`, in `factory.ts`, runs it after the build, which
+fills its `commit` key:
 
 ```text
 factory-change
@@ -26,12 +26,10 @@ factory-change
    └─ review     agent session in a worktree at the commit
 ```
 
-The build runs first. Marbles then checks its SHA, with the branch and task
-id given as literal input, against `factory-verify`'s input schema, and
-calls the workflow's setup. Setup passes that input to every node as
-literal input, so both siblings check out the same commit. Locking the
-build under each sibling instead would run it twice, since data flows only
-from children to their parent.
+The build runs first. Marbles then checks its SHA, with the task id from the
+workflow input and the branch from `.with(...)`, against `factory-verify`'s
+input schema, and runs the workflow. Both siblings receive that input, so
+both check out the same commit.
 
 It all stays one run. The dashboard shows the verification steps under
 `$workflow`, and cancelling `factory-change` stops a review in progress.
@@ -56,11 +54,12 @@ memory](/marbles/use-cases/software-factory/revise#keep-the-reviewers-memory).
 ## The verdict
 
 The commit passes when the tests exit 0 and the review has no blockers.
-Either way, `feed.artifact` writes a version of **Factory verification**
-with the test output and the verdict, and posts the summary to the Feed.
+Either way, `artifact.write` saves the test output and the verdict to
+**Factory verification**, and `feed.post` posts the summary to the Feed.
 
-- **Passed.** `deliver.enqueue(...)` starts the delivery run with the
-  artifact version id, so the approval names the evidence for this commit.
+- **Passed.** `run.enqueue(deliver, ...)` starts the delivery run with the
+  version id that write returned, so the approval names the evidence for
+  this commit.
   Its key, `factory-deliver:<commit>`, asks for one approval per commit.
   Verifying the same commit again, from `marbles trigger factory-verify` or a
   second engine, gets the existing delivery back.

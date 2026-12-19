@@ -14,7 +14,7 @@ automatically to whatever run is currently executing:
 | [`run`](/marbles/core/runtime/execution) | Control and inspect the active run (`exec`, `ask`, `invoke`, `enqueue`, `stats`, and metadata), plus query history (`get`, `list`). |
 | [`durable`](/marbles/core/runtime/durability) | Memoize a JSON-returning work block across retries, replays, callback schedules, and restarts. |
 | [`bail`](/marbles/core/runtime/durability#bail) | Fail a step immediately without triggering its retry policy. |
-| [`feed`](/marbles/core/runtime/feed) | Post milestones, results, linked artifact versions, and structured logs to the run and dashboard Feed. |
+| [`feed`](/marbles/core/runtime/feed) | Post milestones, results, linked artifacts, and structured logs to the run and dashboard Feed. |
 
 Exports in this pillar: `run`, `durable`, `bail`, `feed`.
 
@@ -43,16 +43,16 @@ signal.
 
 In observers or plain scripts where no run is active (`run.active === false`):
 
-- Metadata getters (`run.id`, `run.path`, `run.signal`, `run.cwd`,
-  `run.workspace`, `run.worktree`) return `null`, so patterns like
+- Metadata getters (`run.id`, `run.path`, `run.signal`, `run.cwd`) return
+  `null`, so patterns like
   `fetch(url, { signal: run.signal })` work everywhere.
 - `run.sessions` returns an empty collection and `run.stats` returns zeroed
   counters.
 - `run.get()` and `run.list()` still query run history, and `run.invoke()` /
   `run.enqueue()` start runs on the active host.
 - `feed.log(...)` falls back cleanly to host logging.
-- Run-only operations (`run.exec`, `run.ask.*`, `feed.milestone`,
-  `feed.result`, `feed.artifact`) throw a clear error if called outside a run.
+- Run-only operations (`run.exec`, `run.ask.*`, `feed.post`) fail with a
+  clear error if called outside a run.
 
 Explore each piece:
 - [Run controls](/marbles/core/runtime/execution)

@@ -47,11 +47,11 @@ test("an exported nameless definition takes its export key name without requirin
   const loaded = await load(
     dir,
     `
-export const review = step().do(() => 1);
-export const implement = step()
+export const review = workflow().do(() => 1);
+export const implement = workflow()
   .describe("multi-line chain")
   .do(() => 2);
-export const weekly = workflow(() => review({}));
+export const weekly = workflow().next(review);
 export const hourly = schedule(implement).every("1h");
 `
   );
@@ -74,11 +74,11 @@ test("an unexported call stays nameless and scheduling it fails cleanly on colle
   const loaded = await load(
     dir,
     `
-const make = () => step().do(() => 1);
+const make = () => workflow().do(() => 1);
 const a = make();
 const b = make();
 export const both = [a.name, b.name];
-export const badSchedule = schedule(step().do(() => 2)).every("1h");
+export const badSchedule = schedule(workflow().do(() => 2)).every("1h");
 `
   );
   expect(loaded.exports.both).toEqual([undefined, undefined]);
@@ -91,9 +91,9 @@ test("a definition passed to another inside one initializer stays nameless and e
   const loaded = await load(
     dir,
     `
-export const job = workflow(step().do(() => 42)({}));
-export const named = workflow("named-flow", step().do(() => 1)({}));
-export const chained = step()
+export const job = workflow().next(workflow().do(() => 42));
+export const named = workflow("named-flow").next(step("one").do(() => 1));
+export const chained = workflow()
   .describe("wrapped in parentheses and a cast")
   .do(() => 3) as unknown as { name?: string };
 `
@@ -110,12 +110,12 @@ test("two files exporting the same name collide with both file origins", async (
   const dir = configDir();
   const one = await load(
     dir,
-    "export const shared = step().do(() => 1);\n",
+    "export const shared = workflow().do(() => 1);\n",
     "one"
   );
   const two = await load(
     dir,
-    "export const shared = step().do(() => 2);\n",
+    "export const shared = workflow().do(() => 2);\n",
     "two"
   );
   let failure = "";
@@ -206,7 +206,7 @@ describe("identity reload", () => {
     await mkdir(dir, { recursive: true });
     const source = join(dir, "marbles.ts");
     const declare = (name: string) =>
-      `import { step } from "@foundry.sh/marbles";\nexport const ${name} = step().do(() => 1);\n`;
+      `import { workflow } from "@foundry.sh/marbles";\nexport const ${name} = workflow().do(() => 1);\n`;
     await writeFile(source, declare("alpha"));
     const script = join(root, "host.ts");
     await writeFile(

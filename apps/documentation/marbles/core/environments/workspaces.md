@@ -9,8 +9,8 @@ A `workspace` represents a directory Marbles operates on, backed by
 ## The current workspace (`workspace`)
 
 With the default `.foundry/marbles/` folder, `workspace` targets the project
-root above `.foundry` directly (and `workspace.current` remains available as an
-alias):
+root above `.foundry` directly. `workspace.current` returns the same workspace
+as a handle you can pass, store, or compare:
 
 ```ts
 import { step, workspace } from "@foundry.sh/marbles";
@@ -31,8 +31,10 @@ Available operations on `workspace` (and any workspace handle) include:
 - **Catalog & inspection:** `root`, `files()`, `entries()`, `read(pathOrId)`,
   `save({ fileId, text, expectedDigest })`, `createFile({ path, text })`,
   `refresh()`, `scan()`, `summary()`.
-- **Git & worktrees:** `git` (`head`, `isDirty`, `status`, `hasBranch`,
-  `withWorktree`, `worktree`, `worktrees`).
+- **Git & worktrees (handles only):** `git` (`head`, `isDirty`, `status`,
+  `hasBranch`, `worktree`, `worktrees`) on `workspace.current`
+  and any other handle. For the current repository, use the top-level `git`
+  word.
 
 ## Additional workspaces (`workspace({ path })`)
 
@@ -56,7 +58,7 @@ It does not restrict arbitrary Node or Bun filesystem calls.
 ## Git (`git`)
 
 Import `git` from `@foundry.sh/marbles` to inspect the active workspace or
-worktree repository without reaching through `workspace.current.git`:
+worktree repository:
 
 ```ts
 import { git, step } from "@foundry.sh/marbles";
@@ -65,7 +67,6 @@ export const repoCheck = step("repo-check").do(async () => ({
   head: await git.head(),
   dirty: await git.isDirty(),
   hasMain: await git.hasBranch("main"),
-  worktrees: (await git.listWorktrees()).length,
 }));
 ```
 
@@ -88,15 +89,35 @@ workflow("fix-issue")
       ifNotGit: "skip",      // "skip" | "error"
     },
   })
-  .build(() => fix());
+  .next(fix);
 ```
 
-Every step in the run inherits that worktree via `run.cwd`, `run.worktree`,
-`worktree.current`, `git`, and `workspace`.
+Every step in the run inherits that worktree via `run.cwd`, `worktree.current`,
+`git`, and `workspace`.
 
 ### 2. Explicit worktree inside a step (`worktree.create`)
 
-Create an isolated worktree with `worktree.create(options?)` and let
+`worktree.create` has two forms. Give it a body to run work inside a
+throwaway worktree. It cuts the worktree from the current workspace, runs the
+body with that worktree as the active checkout, and removes it when the body
+returns or throws:
+
+```ts
+import { run, step, worktree } from "@foundry.sh/marbles";
+
+export const testMain = step("test-main").do(() =>
+  worktree.create({ base: "main" }, async (wt) => {
+    const result = await run.exec(["bun", "test"], { throwOnError: false });
+    return { checkout: wt.root, exitCode: result.exitCode };
+  })
+);
+```
+
+Sessions and `run.exec` inside the body use the worktree as their working
+directory. Options are optional: `worktree.create(async (wt) => { ... })`
+cuts from `HEAD`. The call resolves to whatever the body returns.
+
+Without a body, `worktree.create(options?)` returns a handle. Let
 `await using` remove it automatically when the scope exits (or call
 `await wt.remove()` manually):
 
@@ -125,11 +146,10 @@ export const verifyCommit = step("verify-commit").do(async () => {
 - Uncommitted files disappear when the worktree is cleaned up. Return a commit
   SHA or persist an [artifact](/marbles/core/artifacts) before cleanup so
   downstream steps have durable evidence.
-- `worktree.create(...)` returns an explicit handle (`wt.exec(...)`,
+- The handle form gives you an explicit handle (`wt.exec(...)`,
   `cwd: wt.root`, `wt.git`, `wt.files()`) without changing ambient `run.cwd` or
-  `workspace.current`. Use `workspace.current.git.withWorktree(...)` for
-  callback-scoped worktrees that rebind ambient `run.cwd` / `run.exec` for the
-  duration of the callback.
+  `workspace.current`. Use the body form when `run.cwd`, `run.exec`, and
+  sessions should use the worktree for the duration of the body.
 - `workspace` is also observable via `observe(workspace, ...)` for
   `workspace.created`, `workspace.updated`, `workspace.entries.changed`, and
   `workspace.removed`.

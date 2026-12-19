@@ -6,7 +6,7 @@ export const release = step("release")
   .do(async ({ ref }) => {
     const resolved = await run.exec(["git", "rev-parse", "--verify", ref]);
     const commit = resolved.stdout.trim();
-    const { id, result } = await step.enqueue<{ commit: string; ok: boolean }>(
+    const { id, result } = await run.enqueue<{ commit: string; ok: boolean }>(
       "package-build",
       { commit },
       { key: `package-build:${commit}` }

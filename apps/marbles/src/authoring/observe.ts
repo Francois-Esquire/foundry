@@ -1,6 +1,7 @@
 import type { SessionChangeEvent } from "@foundry/agents/session";
 import type { ArtifactEvent } from "@foundry/artifacts";
 import type { SandboxEvent } from "@foundry/sandbox/store";
+import type { TaskEvent } from "@foundry/tasks";
 import type { WorkspaceEvent } from "@foundry/workspaces/schema";
 import type { workflow } from "~/authoring/builder";
 import type { worktree } from "~/authoring/git";
@@ -12,6 +13,7 @@ import type {
 } from "~/authoring/resources";
 import type { run } from "~/authoring/run";
 import { trackCreatedDeclaration } from "~/authoring/runtime";
+import type { tasks } from "~/authoring/tasks";
 import { OBSERVER_META } from "~/lib/definitions/handles";
 import type {
   DomainEvent,
@@ -21,7 +23,7 @@ import type {
   Source,
   WorktreeEvent,
 } from "~/lib/events/source";
-import { SOURCE, sourceKey } from "~/lib/events/source";
+import { SOURCE, sourceKey, TASKS } from "~/lib/events/source";
 import type { RunEvent } from "~/lib/runs/records";
 
 export interface ObserverMeta {
@@ -34,6 +36,11 @@ export interface ObserverMeta {
   readonly types?: readonly string[];
 }
 
+export function observe(
+  source: typeof tasks,
+  handler: Handler<DomainEvent<TaskEvent>>,
+  options?: TaskObserveOptions
+): Observer;
 export function observe<T extends MarblesEvent>(
   source: Observable<T>,
   handler: Handler<T>,
@@ -72,7 +79,7 @@ export function observe(
 export function observe(
   source: unknown,
   handler: Handler<never>,
-  options: ObserveOptions<MarblesEvent> = {}
+  options: ObserveOptions<MarblesEvent> & Pick<TaskObserveOptions, "tags"> = {}
 ): Observer {
   const symbol: unknown = (
     source as Partial<Observable<MarblesEvent>> | null
@@ -85,6 +92,17 @@ export function observe(
     throw new TypeError("observe: the handler must be a function");
   }
   validateObserveOptions(options);
+  const tagsAdded = addedTags(options.tags);
+  if (tagsAdded !== undefined && symbol !== TASKS) {
+    throw new TypeError("observe: `tags` is only for the `tasks` source");
+  }
+  const called =
+    tagsAdded === undefined
+      ? (handler as Handler<unknown>)
+      : (whenTagAdded(
+          handler as Handler<DomainEvent<TaskEvent>>,
+          tagsAdded
+        ) as Handler<unknown>);
   const explicitName = options.name !== undefined;
   const name = explicitName ? options.name.trim() : handler.name;
   const types = options.types === undefined ? undefined : [...options.types];
@@ -97,7 +115,7 @@ export function observe(
     ...(types === undefined ? {} : { types }),
   };
   const observer: Observer = {
-    handler: handler as Handler<unknown>,
+    handler: called,
     kind: "observer",
     name,
     source: key,
@@ -106,7 +124,7 @@ export function observe(
   Object.defineProperty(observer, OBSERVER_META, {
     value: {
       explicitName,
-      handler: handler as Handler<unknown>,
+      handler: called,
       source: symbol,
       ...extras,
     } satisfies ObserverMeta,
@@ -114,6 +132,40 @@ export function observe(
   const frozen = Object.freeze(observer);
   trackCreatedDeclaration(frozen);
   return frozen;
+}
+
+function addedTags(
+  tags: TaskObserveOptions["tags"]
+): readonly string[] | undefined {
+  if (tags === undefined) {
+    return;
+  }
+  if (
+    !Array.isArray(tags) ||
+    tags.length === 0 ||
+    tags.some((tag) => typeof tag !== "string")
+  ) {
+    throw new TypeError("observe: `tags` is a list of at least one tag");
+  }
+  return [...tags];
+}
+
+function whenTagAdded(
+  handler: Handler<DomainEvent<TaskEvent>>,
+  tags: readonly string[]
+): Handler<DomainEvent<TaskEvent>> {
+  return (event) => {
+    const gained = event.data.tasks.filter(({ after, before }) =>
+      tags.some(
+        (tag) =>
+          after?.tags.includes(tag) === true &&
+          before?.tags.includes(tag) !== true
+      )
+    );
+    return gained.length === 0
+      ? undefined
+      : handler({ ...event, data: { ...event.data, tasks: gained } });
+  };
 }
 
 function validateObserveOptions(options: ObserveOptions<MarblesEvent>): void {
@@ -153,6 +205,11 @@ export interface ObserveOptions<T extends MarblesEvent> {
   readonly retries?: number;
   readonly timeout?: number;
   readonly types?: readonly T["type"][];
+}
+
+export interface TaskObserveOptions
+  extends ObserveOptions<DomainEvent<TaskEvent>> {
+  readonly tags?: readonly string[];
 }
 
 export interface Observer {

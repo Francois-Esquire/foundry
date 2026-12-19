@@ -20,6 +20,7 @@ import { asBusy } from "~/database/busy";
 import { inList } from "~/database/lists";
 import { DatabaseSessionStore } from "~/database/sessions";
 import type { StoreDatabase } from "~/database/types";
+import { FEED_ENTRY_TYPE } from "~/lib/feed/entry";
 
 const recordTables = {
   artifact: artifactRows,
@@ -49,7 +50,12 @@ export async function recordCount(
       .from(table)
       .where(
         and(
-          kind === "artifact" ? ne(artifactRows.status, "archived") : undefined,
+          kind === "artifact"
+            ? and(
+                ne(artifactRows.status, "archived"),
+                ne(artifactRows.type, FEED_ENTRY_TYPE)
+              )
+            : undefined,
           scope === undefined ? undefined : eq(table.scope, scope)
         )
       )
@@ -121,13 +127,21 @@ export async function artifactRecords(
 ) {
   const store = new SqliteArtifactStore({ database, exactTotal: false, scope });
   if (id === undefined) {
-    return collectPages(async (after: ArtifactCursor | undefined) => {
-      const { artifacts } = await store.listArtifacts({
-        ...(after === undefined ? {} : { after }),
-        limit: MAX_PAGE_LIMIT + 1,
-      });
-      return pageFromRows(artifacts, MAX_PAGE_LIMIT, undefined, artifactCursor);
-    });
+    const listed = await collectPages(
+      async (after: ArtifactCursor | undefined) => {
+        const { artifacts } = await store.listArtifacts({
+          ...(after === undefined ? {} : { after }),
+          limit: MAX_PAGE_LIMIT + 1,
+        });
+        return pageFromRows(
+          artifacts,
+          MAX_PAGE_LIMIT,
+          undefined,
+          artifactCursor
+        );
+      }
+    );
+    return listed.filter((listing) => listing.type !== FEED_ENTRY_TYPE);
   }
   const parsed = artifactIdSchema.safeParse(id);
   const artifact = parsed.success ? await store.getArtifact(parsed.data) : null;

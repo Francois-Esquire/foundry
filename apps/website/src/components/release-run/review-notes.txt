@@ -17,15 +17,17 @@ const openReview = step("open-review").do(async () => {
 
 export const review = workflow("review-notes")
   .next(openReview)
-  .do(async (id) => {
-    const answer = await run.ask.approval({
-      title: "Are the release notes ready?",
-    });
-    if (answer.approved) {
-      await tasks.complete(id);
-    }
-    return answer;
-  });
+  .next(
+    step("Ask if ready", async (id) => {
+      const answer = await run.ask.approval({
+        title: "Are the release notes ready?",
+      });
+      if (answer.approved) {
+        await tasks.complete(id);
+      }
+      return answer;
+    })
+  );
 
 export const morning = schedule(review).at({ hour: 9 });
 
@@ -34,7 +36,7 @@ export const changelog = monitor("CHANGELOG.md")
   .every("1m")
   .do(({ files }) => {
     if (files?.modified.length) {
-      return review();
+      return review;
     }
   });
 

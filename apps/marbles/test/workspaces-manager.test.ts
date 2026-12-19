@@ -7,7 +7,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { run, step, workspace } from "@foundry.sh/marbles";
+import { git, run, step, workspace } from "@foundry.sh/marbles";
 import { Catalog } from "@foundry.sh/marbles/lib";
 import { expect, it } from "vitest";
 import { releaseEngine, setHost } from "~/authoring/runtime";
@@ -16,6 +16,7 @@ import {
   localWorkspaces,
   nodeGitAt,
 } from "~/host/workspaces";
+import { runInWorktree } from "~/lib/managers/scoped-worktrees";
 import { WorkspacesManager } from "~/lib/managers/workspaces";
 import type { ExecutionContext } from "~/lib/runs/context";
 import { activeContext } from "~/lib/runs/context";
@@ -47,7 +48,7 @@ it("runs a worktree callback as its own engine's work inside another engine's ru
   const foreign = { bindings: { context: theirs }, cwd: "/elsewhere" };
   try {
     const seen = await current.run(foreign as unknown as Current, () =>
-      manager.current.git.withWorktree({ base: "main" }, () =>
+      runInWorktree(manager.current.git, { base: "main" }, () =>
         Promise.resolve({
           context: activeContext(),
           store: current.getStore(),
@@ -78,7 +79,7 @@ it("keeps its own run and moves it into the worktree", async () => {
   const own = { bindings: { context: mine }, cwd: root };
   try {
     const seen = await current.run(own as unknown as Current, () =>
-      manager.current.git.withWorktree({ base: "main" }, (worktree) =>
+      runInWorktree(manager.current.git, { base: "main" }, (worktree) =>
         Promise.resolve({ root: worktree.root, store: current.getStore() })
       )
     );
@@ -115,7 +116,7 @@ it("exposes flattened workspace file helpers and keeps workspace.current as alia
     const nestedBin = Array.from(
       (await workspace.readBytes("nested/bin.dat")) ?? []
     );
-    const gitStatus = await workspace.git.status();
+    const gitStatus = await git.status();
 
     return {
       aliasMatches,
@@ -164,9 +165,7 @@ it("exposes flattened workspace file helpers and keeps workspace.current as alia
     expect(result.nestedBin, "write() creates nested binary file").toEqual([
       0x00, 0xff, 0x42,
     ]);
-    expect(result.gitKind, "workspace.git exposes repository handle").toBe(
-      "repository"
-    );
+    expect(result.gitKind, "git exposes repository handle").toBe("repository");
   } finally {
     await engine.dispose();
     releaseEngine(engine);

@@ -5,22 +5,19 @@ import {
   runDefinition,
 } from "~/authoring/instances";
 import type { Enqueued, EnqueueOptions, Runnable } from "~/authoring/lock";
+import { declaredScopeOf } from "~/authoring/lock";
 import { ownRun, readingRuntime } from "~/authoring/runtime";
 import type { CommandResult, ExecOptions } from "~/lib/commands";
 import type { AnyDefinition } from "~/lib/definitions";
 import {
   abortActiveRun,
-  activeRunArtifact,
   activeRunCwd,
   activeRunId,
   activeRunPath,
-  activeRunSandbox,
   activeRunSession,
   activeRunSessionTracker,
   activeRunSignal,
   activeRunStats,
-  activeRunWorkspace,
-  activeRunWorktree,
   askApproval,
   askQuestion,
   execInRun,
@@ -32,14 +29,10 @@ import {
 import type {
   Ask,
   Run,
-  RunArtifact,
   RunStats,
-  SandboxHandle,
   SessionCollection,
   SessionRef,
   Stream,
-  WorkspaceHandle,
-  WorkspaceWorktree,
 } from "~/lib/definitions/types";
 import type { DomainEvent, Observable } from "~/lib/events/source";
 import { observable, RUNS } from "~/lib/events/source";
@@ -106,10 +99,7 @@ function checkedId(runId: unknown): string {
 }
 
 function isDefinition(value: unknown): value is AnyDefinition {
-  if (
-    (typeof value !== "function" && typeof value !== "object") ||
-    value === null
-  ) {
+  if (typeof value !== "object" || value === null) {
     return false;
   }
   const kind: unknown = Reflect.get(value, "kind");
@@ -137,9 +127,6 @@ const api = {
   get active(): boolean {
     return isInActiveRun();
   },
-  get artifact(): RunArtifact | null {
-    return activeRunArtifact();
-  },
   ask,
   get cwd(): string | null {
     return activeRunCwd();
@@ -156,7 +143,7 @@ const api = {
       return enqueueDefinition(
         target,
         input ?? {},
-        undefined,
+        declaredScopeOf(target),
         options
       ) as Promise<Enqueued<unknown>>;
     }
@@ -186,7 +173,7 @@ const api = {
       return invokeNamed(target, input ?? {});
     }
     if (isDefinition(target)) {
-      return runDefinition(target, input ?? {});
+      return runDefinition(target, input ?? {}, declaredScopeOf(target));
     }
     return Promise.reject(
       new TypeError(
@@ -204,9 +191,6 @@ const api = {
   get path(): readonly string[] | null {
     return activeRunPath();
   },
-  sandbox(): Promise<SandboxHandle | null> {
-    return activeRunSandbox();
-  },
   get session(): SessionRef | null {
     return activeRunSession();
   },
@@ -220,12 +204,6 @@ const api = {
     return activeRunStats();
   },
   stream,
-  get workspace(): WorkspaceHandle | null {
-    return activeRunWorkspace();
-  },
-  get worktree(): WorkspaceWorktree | null {
-    return activeRunWorktree();
-  },
 };
 
 export const run: RunApi = Object.freeze(observable(api, RUNS) as RunApi);

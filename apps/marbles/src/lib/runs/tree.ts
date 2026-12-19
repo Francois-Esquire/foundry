@@ -362,7 +362,7 @@ async function runNested(
       .map((each) => `"${nameOfNested(each, key)}"`)
       .join(" → ");
     throw new Error(
-      `${describe(definition, key)}: a workflow cannot be locked inside itself (${chain}); to recurse, call it with .run() from a step`
+      `${describe(definition, key)}: a workflow cannot contain itself (${chain}); to recurse, use run.invoke() from a step`
     );
   }
   const existing = ctx.children

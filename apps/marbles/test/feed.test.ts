@@ -373,7 +373,6 @@ describe("engine", () => {
         return {
           artifactId: artifact.id,
           initiallyPopulated,
-          workflowArtifactId: workflow.artifact?.id ?? null,
         };
       });
 
@@ -396,7 +395,7 @@ describe("engine", () => {
       const planText = await artifact.readText("plan.md");
       await artifact.write("decision.txt", approval.approved ? "yes" : "no");
       await feed.post({
-        artifact: workflow.artifact ?? undefined,
+        artifact,
         caption: `Published after approval (${planText})`,
         images: ["parallel/plot.png"],
         title: `Bundle ${planText}`,
@@ -413,8 +412,8 @@ describe("engine", () => {
     const pipeline = workflow("bundle-pipeline")
       .input(z.object({ label: z.string() }))
       .next(plan)
-      .parallel([branchA, branchB])
-      .next(finish, () => ({}));
+      .parallel({ a: branchA, b: branchB })
+      .next(finish);
 
     const engine = await engineOver(store, {
       askable: true,
@@ -430,7 +429,6 @@ describe("engine", () => {
       planned: {
         artifactId: string | null;
         initiallyPopulated: boolean;
-        workflowArtifactId: string | null;
       };
     }>("bundle-pipeline", { label: "v1" });
 
@@ -452,10 +450,6 @@ describe("engine", () => {
       resultOne.planned.initiallyPopulated,
       "lazy before first write"
     ).toBe(false);
-    expect(
-      resultOne.planned.workflowArtifactId,
-      "workflow.artifact matches artifact.id"
-    ).toBe(resultOne.planned.artifactId);
     expect(resultOne.artifactId, "same ambient artifact across steps").toBe(
       resultOne.planned.artifactId
     );
@@ -523,8 +517,7 @@ describe("engine", () => {
       await run.ask.approval({ title: "Continue branch A?" });
       const files = await artifact.files();
       const bText = await artifact.readText("b.txt");
-      const versionId = run.artifact?.versionId;
-      const resolved = await run.artifact?.resolve();
+      const latest = await artifact.latest();
       await feed.post({
         artifact,
         caption: `files=${files.join(",")}`,
@@ -533,8 +526,7 @@ describe("engine", () => {
       return {
         bText,
         files,
-        resolvedContentId: resolved?.contentId,
-        versionId,
+        latestContentId: latest?.version.id,
       };
     });
 
@@ -544,7 +536,10 @@ describe("engine", () => {
       return "done-b";
     });
 
-    const parallelWf = workflow("parallel-replay").parallel([branchA, branchB]);
+    const parallelWf = workflow("parallel-replay").parallel({
+      a: branchA,
+      b: branchB,
+    });
 
     const engine = await engineOver(store, {
       askable: true,
@@ -552,17 +547,14 @@ describe("engine", () => {
       print: () => undefined,
     });
 
-    const launched = await engine.launch<
-      readonly [
-        {
-          bText: string | undefined;
-          files: readonly string[];
-          resolvedContentId: string | undefined;
-          versionId: string | undefined;
-        },
-        string,
-      ]
-    >("parallel-replay", {});
+    const launched = await engine.launch<{
+      a: {
+        bText: string | undefined;
+        files: readonly string[];
+        latestContentId: string | undefined;
+      };
+      b: string;
+    }>("parallel-replay", {});
 
     await expect
       .poll(
@@ -578,20 +570,19 @@ describe("engine", () => {
     }
     await engine.answer(open.id, "approve");
 
-    const [resultA] = await launched.result;
+    const { a: resultA } = await launched.result;
     expect(resultA.files, "sibling write preserved after replay").toEqual([
       "a.txt",
       "b.txt",
     ]);
     expect(resultA.bText, "sibling file readable after replay").toBe("from-b");
-    expect(
-      resultA.versionId,
-      "persisted versionId matches live head instead of stale frozen revision"
-    ).toBe(resultA.resolvedContentId);
 
     const post = (await store.read()).find((e) => e.title === "After Replay");
     expect(post?.body).toContain("files=a.txt,b.txt");
-    expect(post?.artifact).toBeDefined();
+    expect(
+      post?.artifact?.contentId,
+      "the post links the live head, not a stale frozen revision"
+    ).toBe(resultA.latestContentId);
 
     await engine.stop();
     await engine.dispose();

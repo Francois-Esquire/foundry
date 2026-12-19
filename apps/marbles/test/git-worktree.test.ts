@@ -25,6 +25,7 @@ import { z } from "zod";
 import { configOf } from "~/authoring/config";
 import { createEngine } from "~/create";
 import { localWorkspaces } from "~/host/workspaces";
+import { activeRunSandbox } from "~/lib/definitions/context";
 import type { Engine } from "~/lib/engine";
 import { startEngine } from "./helpers/engine";
 import { seedRepository } from "./helpers/repository";
@@ -84,10 +85,6 @@ describe("top-level git and worktree resources", () => {
         kind: "repository",
         paths: [],
       });
-      expect(
-        await git.listWorktrees(),
-        "no active worktrees initially"
-      ).toEqual([]);
       expect(worktree.current, "no declarative worktree").toBeNull();
       expect(await worktree.list(), "worktree.list initially empty").toEqual(
         []
@@ -103,10 +100,6 @@ describe("top-level git and worktree resources", () => {
         expect(
           (await worktree.list()).map((entry) => entry.root),
           "listed while open"
-        ).toContain(wt.root);
-        expect(
-          (await git.listWorktrees()).map((entry) => entry.root),
-          "git.listWorktrees matches"
         ).toContain(wt.root);
 
         const pwd = await wt.exec(["pwd"]);
@@ -266,12 +259,11 @@ describe("top-level git and worktree resources", () => {
       currentRoot: worktree.current?.root ?? null,
       gitHead: await git.head(),
       gitRoot: git.root,
-      matchesRun: worktree.current === run.worktree,
     }));
 
     const isolated = workflow("isolated-workflow")
       .config({ worktree: true })
-      .build(() => inspect());
+      .next(inspect);
 
     const engine = await startEngine({
       collect: [inspect, isolated],
@@ -291,7 +283,6 @@ describe("top-level git and worktree resources", () => {
     expect(seen.currentRoot, "worktree is distinct from repo root").not.toBe(
       root
     );
-    expect(seen.matchesRun, "worktree.current matches run.worktree").toBe(true);
     expect(seen.gitRoot, "git.root points to active worktree").toBe(
       seen.currentRoot
     );
@@ -333,23 +324,8 @@ describe("top-level git and worktree resources", () => {
         "disposing worktree.list() entry does not remove unmanaged worktree"
       ).toBe(true);
 
-      const gitListed = await git.listWorktrees();
-      const gitEntry = gitListed.find((e) => e.root === external.root);
-      if (gitEntry !== undefined) {
-        await using _borrowedGit = gitEntry;
-        expect(_borrowedGit.root).toBe(external.root);
-      }
-      expect(
-        existsSync(external.root),
-        "disposing git.listWorktrees() entry does not remove unmanaged worktree"
-      ).toBe(true);
-
       const active = worktree.current;
       expect(active, "workflow worktree active").not.toBeNull();
-      expect(
-        active === run.worktree && active === workflow.worktree,
-        "worktree.current, run.worktree, and workflow.worktree stay referentially equal"
-      ).toBe(true);
       if (active !== null) {
         await using _borrowedCurrent = active;
         expect(_borrowedCurrent.root).toBe(active.root);
@@ -391,7 +367,7 @@ describe("top-level git and worktree resources", () => {
 
     const wf = workflow("worktree-safety-wf")
       .config({ sandbox: false, worktree: true })
-      .build(() => inspect());
+      .next(inspect);
 
     const engine = await startEngine({
       collect: [extraBox, inspect, wf],
@@ -478,18 +454,13 @@ describe("top-level git and worktree resources", () => {
           worktree.current?.root,
           "same-step worktree.current updated"
         ).toBe(canonicalFirst);
-        expect(
-          worktree.current === run.worktree &&
-            worktree.current === workflow.worktree,
-          "all active worktree accessors match"
-        ).toBe(true);
         return { root: connected.root };
       });
 
     const useConnected = step("use-connected").do(async () => {
       const hostPwd = await run.exec(["pwd"], { sandbox: false });
       const marker = await workspace.readText("marker.txt");
-      const box = await run.sandbox();
+      const box = await activeRunSandbox();
       expect(box, "lazy shared sandbox boots after connect").not.toBeNull();
       const createdSpec = driver.handles.at(-1)?.spec;
       const mountPath =
@@ -523,7 +494,7 @@ describe("top-level git and worktree resources", () => {
           expect(worktree.current?.root, "scoped worktree.current").toBe(
             canonicalSecond
           );
-          const scopedBox = await run.sandbox();
+          const scopedBox = await activeRunSandbox();
           expect(
             scopedBox,
             "scoped connect preserves parent workflow sandbox"
@@ -674,7 +645,7 @@ describe("top-level git and worktree resources", () => {
     });
 
     const inspectConnected = step("inspect-connected").do(async () => {
-      const box = await run.sandbox();
+      const box = await activeRunSandbox();
       return {
         branch: worktree.current?.branch ?? null,
         cwd: run.cwd,
@@ -688,23 +659,23 @@ describe("top-level git and worktree resources", () => {
         sandbox: warmBox,
         worktree: { connect: ".worktrees/static-wt" },
       })
-      .build(() => inspectConnected());
+      .next(inspectConnected);
 
     const dynamicFlow = workflow("dynamic-connect")
       .input(z.object({ wtPath: z.string() }))
       .config({
         worktree: { connect: ({ input }) => String(input.wtPath) },
       })
-      .build(() => inspectConnected());
+      .next(inspectConnected);
 
     const afterSandboxStep = step("connect-after-sandbox").do(async () => {
-      await run.sandbox();
+      await activeRunSandbox();
       await worktree.connect(staticWt);
       return "unreachable";
     });
     const afterSandboxFlow = workflow("connect-after-sandbox-wf")
       .config({ sandbox: sandbox({ image: "img:early", mount: "." }) })
-      .build(() => afterSandboxStep());
+      .next(afterSandboxStep);
 
     const overOwnedStep = step("connect-over-owned").do(async () => {
       await worktree.connect(staticWt);
@@ -712,16 +683,14 @@ describe("top-level git and worktree resources", () => {
     });
     const overOwnedFlow = workflow("connect-over-owned-wf")
       .config({ worktree: true })
-      .build(() => overOwnedStep());
+      .next(overOwnedStep);
 
     const conflictStep = step("connect-conflict").do(async () => {
       await worktree.connect(staticWt);
       await worktree.connect(dynamicWt);
       return "unreachable";
     });
-    const conflictFlow = workflow("connect-conflict-wf").build(() =>
-      conflictStep()
-    );
+    const conflictFlow = workflow("connect-conflict-wf").next(conflictStep);
 
     const engine = await startEngine({
       collect: [
@@ -1024,7 +993,7 @@ describe("top-level git and worktree resources", () => {
     });
     const ownedGuardFlow = workflow("owned-persistent-mount-guard-wf")
       .config({ worktree: true })
-      .build(() => ownedGuardStep());
+      .next(ownedGuardStep);
 
     const engine = await startEngine({
       collect: [explicitMountStep, ownedGuardStep, ownedGuardFlow],
@@ -1114,7 +1083,7 @@ describe("top-level git and worktree resources", () => {
     const cutStep = step("observed-cut-step").do(() => worktree.current?.root);
     const cutFlow = workflow("observed-cut-wf")
       .config({ worktree: { branch: "feat/obs-cut", cleanup: "always" } })
-      .build(() => cutStep());
+      .next(cutStep);
 
     const imperativeStep = step("observed-imperative-step").do(async () => {
       let createdRoot = "";
@@ -1125,13 +1094,10 @@ describe("top-level git and worktree resources", () => {
         await wt.remove();
       }
       let withWtRoot = "";
-      await workspace.current.git.withWorktree(
-        { branch: "feat/obs-with" },
-        async (wt) => {
-          withWtRoot = wt.root;
-          await wt.head();
-        }
-      );
+      await worktree.create({ branch: "feat/obs-with" }, async (wt) => {
+        withWtRoot = wt.root;
+        await wt.head();
+      });
       return { createdRoot, withWtRoot };
     });
 
@@ -1157,7 +1123,7 @@ describe("top-level git and worktree resources", () => {
     );
     const declarativeConnectFlow = workflow("observed-decl-connect-wf")
       .config({ worktree: { connect: externalWt } })
-      .build(() => declarativeConnectStep());
+      .next(declarativeConnectStep);
 
     const engine = await startEngine({
       collect: [
@@ -1192,13 +1158,6 @@ describe("top-level git and worktree resources", () => {
     const declLaunch = await engine.launch("observed-decl-connect-wf", {});
     await declLaunch.result;
 
-    // Expected 9 events total:
-    // - declarative cut: created + removed (2)
-    // - worktree.create() + double remove + asyncDispose: created + 1 removed (2)
-    // - git.withWorktree(): created + removed (2)
-    // - imperative worktree.connect() + idempotent retry: 1 connected (1)
-    // - scoped worktree.connect(target, body): 1 connected (1)
-    // - declarative worktree: { connect }: 1 connected (1)
     await vi.waitFor(() => {
       expect(
         allEvents.length,
@@ -1263,7 +1222,7 @@ describe("top-level git and worktree resources", () => {
 
     expect(
       byRoot(withWtRoot),
-      "workspace.current.git.withWorktree emits created and removed"
+      "worktree.create with a body emits created and removed"
     ).toEqual([
       {
         branch: "feat/obs-with",
@@ -1452,7 +1411,7 @@ describe("top-level git and worktree resources", () => {
       .do(
         async () =>
           await worktree.connect(wtA, async () => {
-            const activeSandbox = await run.sandbox();
+            const activeSandbox = await activeRunSandbox();
             return {
               handlesStarted: driver.handles.length,
               hasSandbox: activeSandbox !== null,
@@ -1488,7 +1447,7 @@ describe("top-level git and worktree resources", () => {
     const siblingSandboxStep = step("sibling-sandbox-step")
       .config({ sandbox: { image: "img:sibling" } })
       .do(async () => {
-        await run.sandbox();
+        await activeRunSandbox();
         sandboxStarted();
         await siblingDone;
         return run.cwd;
@@ -1503,26 +1462,23 @@ describe("top-level git and worktree resources", () => {
       }
     });
     const siblingJoinStep = step("sibling-guard-join").do(() => "joined");
-    const siblingGuardFlow = workflow("sibling-sandbox-guard-wf").build(() =>
-      siblingJoinStep.parallel({
-        a: siblingSandboxStep(),
-        b: siblingConnectStep(),
-      })
-    );
+    const siblingGuardFlow = workflow("sibling-sandbox-guard-wf")
+      .parallel({ a: siblingSandboxStep, b: siblingConnectStep })
+      .next(siblingJoinStep);
 
     // Inherited connect after own sandbox started on matching cwd still binds worktree.current.
     const sameCwdAfterSandboxStep = step("same-cwd-after-sandbox-step")
       .config({ sandbox: { image: "img:same-cwd" } })
       .do(async () => {
-        await run.sandbox();
+        await activeRunSandbox();
         const connected = await worktree.connect(".");
         return {
           connectedRoot: connected.root,
           currentRoot: worktree.current?.root ?? null,
         };
       });
-    const sameCwdAfterSandboxFlow = workflow("same-cwd-after-sandbox-wf").build(
-      () => sameCwdAfterSandboxStep()
+    const sameCwdAfterSandboxFlow = workflow("same-cwd-after-sandbox-wf").next(
+      sameCwdAfterSandboxStep
     );
 
     const engine = await startEngine({

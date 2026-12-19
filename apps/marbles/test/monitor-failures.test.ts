@@ -2,7 +2,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { monitor, run, step, workflow } from "@foundry.sh/marbles";
+import { monitor, run, step } from "@foundry.sh/marbles";
 import { Catalog } from "@foundry.sh/marbles/lib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -14,6 +14,7 @@ import { triggerRows } from "~/tui/state/dashboard-rows";
 import { hostWorkspace } from "~/workspace/host";
 
 import { declared, startEngine } from "./helpers/engine";
+import { locked, lockedWorkflow } from "./helpers/locked";
 import {
   createMonitorHarness,
   httpSpec,
@@ -85,17 +86,17 @@ describe("monitor failure tracking and retries", () => {
       bodies.push("shipped");
       return "shipped";
     });
-    const flaky = workflow("flaky").build(() => {
+    const flaky = lockedWorkflow("flaky", () => {
       setups += 1;
       if (setups === 1) {
         throw new Error("not yet");
       }
-      return ship({});
+      return locked(ship);
     });
     let handled = 0;
     const watched = monitor("**/*.md").do(() => {
       handled += 1;
-      return flaky({});
+      return flaky;
     });
     const collected = Catalog.collect([ship, flaky, watched]);
     harness.hostIn(root, state);
@@ -304,7 +305,7 @@ describe("monitor failure tracking and retries", () => {
           choices: ["yes", "no"],
           title: `Ship ${files?.added[0]?.path ?? ""}?`,
         });
-        return answer === "yes" ? ship({}, { answer }) : undefined;
+        return answer === "yes" ? ship.with({ answer }) : undefined;
       });
     const collected = Catalog.collect([ship, watched]);
     harness.hostIn(root);
@@ -805,7 +806,7 @@ describe("http monitor failures and strict mode", () => {
         });
       const watched = monitor(url).do(({ change }) =>
         change.kind === "http" && change.status >= 400
-          ? alert({}, { status: change.status })
+          ? alert.with({ status: change.status })
           : undefined
       );
       const collected = Catalog.collect([alert, watched]);

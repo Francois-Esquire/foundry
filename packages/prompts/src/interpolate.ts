@@ -87,5 +87,8 @@ export type Interpolation =
   | Prompt
   | PromptReference
   | Referenceable
+  | false
+  | null
   | number
-  | string;
+  | string
+  | undefined;

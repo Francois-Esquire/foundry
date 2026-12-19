@@ -1,12 +1,12 @@
 import { monitor, step, workspace } from "@foundry.sh/marbles";
 
 export async function readNotes() {
-  const files = await workspace.current.files();
+  const files = await workspace.files();
   const entry = files.find((file) => file.path === "notes.md");
   if (!entry) {
     return "";
   }
-  const content = await workspace.current.read(entry.id);
+  const content = await workspace.read(entry.id);
   return content.kind === "text" ? content.text : "";
 }
 
@@ -24,6 +24,6 @@ export const watchNotes = monitor("notes.md")
   .every("10s")
   .do(({ files }) => {
     if (files?.modified.length) {
-      return tomorrow();
+      return tomorrow.with({});
     }
   });

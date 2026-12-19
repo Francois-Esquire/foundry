@@ -60,11 +60,14 @@ export const evalTriage = step("eval-triage").do(async () => {
   }
 
   const body = rows.join("\n\n");
-  const version = await feed.artifact(
-    evalReport,
-    { "report.md": `# Triage eval\n\n${body}\n` },
-    { title: `Ran ${cards.length} triage cards`, body }
-  );
+  await artifact.write(evalReport, {
+    "report.md": `# Triage eval\n\n${body}\n`,
+  });
+  await feed.post({
+    artifact: evalReport,
+    caption: body,
+    title: `Ran ${cards.length} triage cards`,
+  });
 
-  return { cards: cards.length, version: version.id };
+  return { cards: cards.length };
 });

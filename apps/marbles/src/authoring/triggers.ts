@@ -1,7 +1,7 @@
 import { canonicalizeJson } from "@foundry/lib/json";
 import { trackCreatedDeclaration } from "~/authoring/runtime";
-import type { AnyDefinition, LockedNode, StepFn } from "~/lib/definitions";
-import { isLockedNode } from "~/lib/definitions";
+import type { AnyDefinition, BoundDefinition, StepFn } from "~/lib/definitions";
+import { isBoundDefinition } from "~/lib/definitions";
 import { MONITOR_META, SCHEDULE_META } from "~/lib/definitions/handles";
 import type { MonitorRecord } from "~/lib/definitions/registry";
 import { DEFAULT_EVERY, parseAt } from "~/lib/schedule/cadence";
@@ -63,14 +63,17 @@ export interface CallbackScheduleBuilder {
 
 export function schedule(name: string): CallbackScheduleBuilder;
 export function schedule(
-  target: AnyDefinition | LockedNode | StepFn<Record<string, never>, unknown>
+  target:
+    | AnyDefinition
+    | BoundDefinition<unknown, unknown>
+    | StepFn<Record<string, never>, unknown>
 ): ScheduleBuilder;
 export function schedule(
   target:
     | string
     | StepFn<Record<string, never>, unknown>
     | AnyDefinition
-    | LockedNode
+    | BoundDefinition<unknown, unknown>
 ): ScheduleBuilder | CallbackScheduleBuilder {
   if (typeof target === "string") {
     if (target.trim() === "") {
@@ -87,11 +90,7 @@ export function schedule(
       }),
     };
   }
-  if (
-    typeof target === "function" &&
-    Reflect.get(target, "kind") !== "step" &&
-    Reflect.get(target, "kind") !== "workflow"
-  ) {
+  if (typeof target === "function") {
     const name = `schedule-${sha256HexSync(target.toString()).slice(0, 16)}`;
     const definition = step(name).do(target);
     return {
@@ -99,29 +98,22 @@ export function schedule(
       every: (interval) => scheduled(definition, null, parseAt(interval), true),
     };
   }
-  const node = isLockedNode(target) ? target : undefined;
-  if (node && node.children.length > 0) {
-    throw new Error(
-      "schedule(): a locked tree has children; wrap it in a named workflow first"
+  const bound = isBoundDefinition(target) ? target : undefined;
+  if (bound && bound.binding.kind === "mapper") {
+    throw new TypeError(
+      "schedule(): give the input as values, as in .with({ key: value }); a function has nothing to read here"
     );
   }
-  const candidate: unknown = node ? node.definition : target;
-  if (
-    candidate === null ||
-    candidate === undefined ||
-    (typeof candidate !== "object" && typeof candidate !== "function")
-  ) {
-    throw new TypeError(
-      "schedule(): expected a step, workflow, or locked node"
-    );
+  const candidate: unknown = bound ? bound.definition : target;
+  if (candidate === null || typeof candidate !== "object") {
+    throw new TypeError("schedule(): expected a step or a workflow");
   }
   const definition = candidate as AnyDefinition;
   if (definition.kind !== "step" && definition.kind !== "workflow") {
-    throw new TypeError(
-      "schedule(): expected a step, workflow, or locked node"
-    );
+    throw new TypeError("schedule(): expected a step or a workflow");
   }
-  const literal = node?.literal ?? {};
+  const literal =
+    bound && bound.binding.kind === "literal" ? bound.binding.values : {};
   const input = Object.keys(literal).length === 0 ? null : literal;
   const create = (trigger: Trigger) => scheduled(definition, input, trigger);
   return {

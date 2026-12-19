@@ -96,17 +96,11 @@ describe("Engine", () => {
   it("prints step start and complete lines with the path, in order", async () => {
     const { lines, print } = collector();
     const text = z.object({ text: z.string() });
-    const shout = step()
+    const shout = step("shout")
       .input(text)
       .do((input) => input.text.toUpperCase());
-    const join = step()
-      .input(z.object({ a: z.string(), b: z.string() }))
-      .do((input) => `${input.a}${input.b}`);
-    const twice = workflow("twice")
-      .input(text)
-      .build((input) =>
-        join({ a: shout({}, input), b: shout({}, { text: "!" }) })
-      );
+    const join = step("join", (shouted: string) => `${shouted}!`);
+    const twice = workflow("twice").input(text).next(shout).next(join);
     const engine = await startEngine({ collect: [twice], print });
 
     await expect(engine.run<string>("twice", { text: "hey" })).resolves.toBe(
@@ -114,10 +108,8 @@ describe("Engine", () => {
     );
     expect(lines).toEqual([
       "[step] twice started",
-      "[step] twice.a started",
-      "[step] twice.a complete",
-      "[step] twice.b started",
-      "[step] twice.b complete",
+      "[step] twice.$prev started",
+      "[step] twice.$prev complete",
       "[step] twice complete",
     ]);
     await engine.stop();

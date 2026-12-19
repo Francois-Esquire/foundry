@@ -8,6 +8,6 @@ export const sourceWatch = monitor("src/**/*.ts")
   .every("10m")
   .do(({ files }) => {
     if (files?.modified.length) {
-      return prePush();
+      return prePush;
     }
   });

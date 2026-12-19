@@ -1,12 +1,8 @@
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type {
-  CommandResult,
-  LockedNode,
-  StepDefinition,
-} from "@foundry.sh/marbles";
-import { agent, monitor, step, workflow } from "@foundry.sh/marbles";
+import type { CommandResult, StepDefinition } from "@foundry.sh/marbles";
+import { agent, monitor, run, step, workflow } from "@foundry.sh/marbles";
 import { Catalog } from "@foundry.sh/marbles/lib";
 import { afterEach, describe, expect, expectTypeOf, it } from "vitest";
 import { z } from "zod";
@@ -19,6 +15,8 @@ const BLANK_AGENT = /a name cannot be blank/;
 const TAKEN_AGENT = /agent "shared" already declared/;
 const BLANK_MONITOR = /\.name\(\): a name cannot be blank/;
 const ONE_WORD = /a name is one word/;
+const NAME_AND_FUNCTION =
+  /workflow\(\): give it a name and a function, as in workflow\("checks", async \(\) => \.\.\.\)/;
 const MONITOR_TAKEN =
   /monitor "docs": a schedule or monitor of that name is already registered/;
 
@@ -93,7 +91,7 @@ describe("monitor(source).name(key)", () => {
   });
 });
 
-describe("step().exec(command, options)", () => {
+describe("step(name).exec(command, options)", () => {
   let root: string;
 
   afterEach(async () => {
@@ -144,76 +142,28 @@ describe("step().exec(command, options)", () => {
   });
 });
 
-describe("locking a leaf", () => {
-  it("locks a definition with no input and no children when called with nothing", async () => {
+describe("workflow(name, body)", () => {
+  it("runs the whole workflow as one function with no input and returns its value", async () => {
     const checks = step("checks").do(() => "checked");
-    const node = checks();
-    expectTypeOf(node).toEqualTypeOf<LockedNode<string>>();
-    expect(node).toMatchObject({ children: [], kind: "node", literal: {} });
-    const parallelNode = checks.parallel();
-    const seriesNode = checks.series();
-    expectTypeOf(parallelNode).toEqualTypeOf<LockedNode<string>>();
-    expectTypeOf(seriesNode).toEqualTypeOf<LockedNode<string>>();
-    expect(parallelNode).toMatchObject({
-      children: [],
-      kind: "node",
-      literal: {},
-      mode: "parallel",
+    const both = workflow("both", async () => {
+      const first = await checks;
+      return `${first} twice`;
     });
-    expect(seriesNode).toMatchObject({
-      children: [],
-      kind: "node",
-      literal: {},
-      mode: "series",
-    });
-    const both = workflow("both", () => checks());
+    expect(both).toMatchObject({ kind: "workflow", name: "both" });
     const engine = await startEngine({
       collect: [checks, both],
       print: () => undefined,
     });
     engines.push(engine);
-    await expect(both.run()).resolves.toBe("checked");
+    await expect(run.invoke(both)).resolves.toBe("checked twice");
+    await expect(engine.run("both", {})).resolves.toBe("checked twice");
   });
 
-  it("lets workflow() take such a definition uncalled, as a function returning its node", async () => {
+  it("refuses a second argument that is not a function", () => {
     const leaf = step("bare-leaf").do(() => "bare");
-    const wrapped = workflow("wrapped", leaf);
-    const engine = await startEngine({
-      collect: [leaf, wrapped],
-      print: () => undefined,
-    });
-    engines.push(engine);
-    await expect(wrapped.run()).resolves.toBe("bare");
-  });
-
-  it("still asks for the input a definition requires", () => {
-    const greet = step("needs-input")
-      .input(z.object({ name: z.string() }))
-      .do((input) => input.name);
-    const review = step("needs-child")
-      .input(z.object({ code: z.string() }))
-      .do((input) => input.code);
-    const typeOnly = () => {
-      // @ts-expect-error a definition with required input cannot lock with nothing
-      greet();
-      // @ts-expect-error nor via parallel()
-      greet.parallel();
-      // @ts-expect-error nor via series()
-      greet.series();
-      // @ts-expect-error nor can one whose input a child must supply
-      review();
-      // @ts-expect-error nor via parallel()
-      review.parallel();
-      // @ts-expect-error nor via series()
-      review.series();
-      // @ts-expect-error nor be run with nothing
-      greet.run();
-      // @ts-expect-error nor enqueued with nothing
-      greet.enqueue();
-    };
-    expect(typeOnly).toBeTypeOf("function");
-    expectTypeOf(greet({}, { name: "Ada" })).toEqualTypeOf<
-      LockedNode<string>
-    >();
+    // @ts-expect-error a step is not a body
+    expect(() => workflow("wrapped", leaf)).toThrow(NAME_AND_FUNCTION);
+    // @ts-expect-error nor is a value
+    expect(() => workflow("wrapped", "leaf")).toThrow(NAME_AND_FUNCTION);
   });
 });

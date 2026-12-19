@@ -56,10 +56,9 @@ const combine = step("combine")
   .input(z.object({ claude: z.string(), codex: z.string() }))
   .do((input) => input);
 
-export const adversarialReview = workflow(
-  "adversarial-review",
-  combine.parallel({ claude: claudePass(), codex: codexPass() })
-);
+export const adversarialReview = workflow("adversarial-review")
+  .parallel({ claude: claudePass, codex: codexPass })
+  .next(combine);
 ```
 
 Once `adversarial-review` has a name, three ways of using it open up without

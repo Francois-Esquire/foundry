@@ -5,14 +5,16 @@ import type { WorkflowDefinition } from "@foundry.sh/marbles";
 import { run, step, workflow } from "@foundry.sh/marbles";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import type { WorkflowRecord } from "~/lib/definitions";
 import type { Engine } from "~/lib/engine";
 import type { FeedEntrySnapshot } from "~/lib/feed/read";
 import type { StepSnapshot } from "~/model/dashboard";
 import { dashboardSnapshot } from "~/workspace/snapshot";
 import { startEngine } from "./helpers/engine";
 import { openFeed } from "./helpers/feed";
+import { locked, lockedWorkflow } from "./helpers/locked";
 
-const SELF_NESTED = /a workflow cannot be locked inside itself/;
+const SELF_NESTED = /a workflow cannot contain itself/;
 const RESERVED_WORKFLOW_CHILD = /reserved for nested workflows/;
 const CHAIN = /"ping" → "pong" → "ping"/;
 const BROKE = /broke/;
@@ -62,7 +64,7 @@ function incrementing() {
     });
   const plusOne = workflow("plus-one")
     .input(z.object({ n: z.number() }))
-    .build((input) => add({}, { n: input.n }));
+    .next(add);
   const sum = step("sum")
     .input(z.object({ a: z.number(), b: z.number() }))
     .do((input) => input.a + input.b);
@@ -70,25 +72,25 @@ function incrementing() {
 }
 
 describe("a workflow locked inside another", () => {
-  it("runs two nested workflows in series, its steps a subtree under the place it is locked", async () => {
+  it("runs two nested workflows, its steps a subtree under the place it is locked", async () => {
     const { paths, plusOne, sum } = incrementing();
-    const outer = workflow("outer", () =>
-      sum({ a: plusOne({}, { n: 1 }), b: plusOne({}, { n: 10 }) })
-    );
+    const outer = workflow("outer")
+      .parallel({ a: plusOne.with({ n: 1 }), b: plusOne.with({ n: 10 }) })
+      .next(sum);
     const engine = await engineFor({ collect: [outer] });
 
     await expect(engine.execute(outer, {})).resolves.toBe(13);
-    expect(paths).toEqual([
-      ["outer", "a", "$workflow"],
-      ["outer", "b", "$workflow"],
+    expect(paths.map((path) => path.join(".")).sort()).toEqual([
+      "outer.a.$workflow",
+      "outer.b.$workflow",
     ]);
   });
 
   it("shows a nested workflow's steps on the dashboard as a subtree of the place it is locked", async () => {
     const { plusOne, sum } = incrementing();
-    const shown = workflow("shown", () =>
-      sum({ a: plusOne({}, { n: 1 }), b: plusOne({}, { n: 2 }) })
-    );
+    const shown = workflow("shown")
+      .parallel({ a: plusOne.with({ n: 1 }), b: plusOne.with({ n: 2 }) })
+      .next(sum);
     const engine = await engineFor({ collect: [shown] });
     const launched = await engine.launch<number>("shown", {});
     await expect(launched.result).resolves.toBe(5);
@@ -134,16 +136,16 @@ describe("a workflow locked inside another", () => {
       });
     const waiting = workflow("waiting")
       .input(z.object({ label: z.string() }))
-      .build((input) => wait({}, { label: input.label }));
+      .next(wait);
     const joined = step("join")
       .input(z.object({ a: z.string(), b: z.string() }))
       .do((input) => `${input.a}+${input.b}`);
-    const outer = workflow("side-by-side", () =>
-      joined.parallel({
-        a: waiting({}, { label: "left" }),
-        b: waiting({}, { label: "right" }),
+    const outer = workflow("side-by-side")
+      .parallel({
+        a: waiting.with({ label: "left" }),
+        b: waiting.with({ label: "right" }),
       })
-    );
+      .next(joined);
     const engine = await engineFor();
 
     await expect(engine.execute(outer, {})).resolves.toBe("left+right");
@@ -158,29 +160,30 @@ describe("a workflow locked inside another", () => {
     const shout = step("shout")
       .input(z.object({ text: z.string() }))
       .do((input) => input.text.toUpperCase());
-    const greet = workflow("greet")
-      .input(z.object({ name: z.string() }))
-      .build((input) => {
+    const greet = lockedWorkflow(
+      "greet",
+      (input: { name: string }) => {
         order.push(`setup ${input.name}`);
-        return shout({}, { text: `hi ${input.name}` });
-      });
-    const wrap = step("wrap")
-      .input(z.object({ greeting: z.string() }))
-      .do((input) => `[${input.greeting}]`);
-    const outer = workflow("greeting", () =>
-      wrap({ greeting: greet({ name: fetchName() }) })
+        return locked<string>(shout, {}, { text: `hi ${input.name}` });
+      },
+      { input: z.object({ name: z.string() }) }
     );
+    const wrap = step("wrap", (greeting: string) => `[${greeting}]`);
+    const outer = workflow("greeting")
+      .parallel({ name: fetchName })
+      .next(greet)
+      .next(wrap);
     const engine = await engineFor();
 
     await expect(engine.execute(outer, {})).resolves.toBe("[HI ADA]");
     expect(order).toEqual(["fetch", "setup ada"]);
   });
 
-  it("runs a workflow whose root is another workflow, and one a step calls with .run()", async () => {
+  it("runs a workflow whose root is another workflow, and one a step calls with run.invoke", async () => {
     const { plusOne } = incrementing();
-    const rooted = workflow("rooted", () => plusOne({}, { n: 4 }));
+    const rooted = workflow("rooted").next(plusOne.with({ n: 4 }));
     const caller = step("caller").do(
-      async () => `got ${String(await rooted.run())}`
+      async () => `got ${String(await run.invoke(rooted))}`
     );
     const engine = await engineFor();
 
@@ -188,25 +191,32 @@ describe("a workflow locked inside another", () => {
     await expect(engine.execute(caller, {})).resolves.toBe("got 5");
   });
 
-  it("refuses a workflow locked inside itself, directly or through another, and lets .run() recurse", async () => {
-    const selfish: WorkflowDefinition = workflow("selfish").build(() =>
-      selfish()
+  it("refuses a workflow that contains itself, directly or through another, and lets run.invoke recurse", async () => {
+    const selfish: WorkflowRecord<Record<string, never>> = lockedWorkflow(
+      "selfish",
+      () => locked(selfish)
     );
-    const ping: WorkflowDefinition = workflow("ping").build(() => pong());
-    const pong: WorkflowDefinition = workflow("pong").build(() => ping());
+    const ping: WorkflowRecord<Record<string, never>> = lockedWorkflow(
+      "ping",
+      () => locked(pong)
+    );
+    const pong: WorkflowRecord<Record<string, never>> = lockedWorkflow(
+      "pong",
+      () => locked(ping)
+    );
     const countdown = step("countdown")
       .input(z.object({ n: z.number() }))
       .do(async (input): Promise<number> => {
         if (input.n === 0) {
           return 0;
         }
-        return (await counting.run({ n: input.n - 1 })) + 1;
+        return (await run.invoke(counting, { n: input.n - 1 })) + 1;
       });
     const counting: WorkflowDefinition<{ n: number }, number> = workflow(
       "counting"
     )
       .input(z.object({ n: z.number() }))
-      .build((input) => countdown({}, { n: input.n }));
+      .next(countdown);
     const engine = await engineFor();
 
     await expect(engine.execute(selfish, {})).rejects.toThrow(SELF_NESTED);
@@ -230,14 +240,15 @@ describe("a workflow locked inside another", () => {
         }
         return "ok";
       });
-      const holder = workflow(`holder-${String(nested)}`, () => flaky());
+      const holder = workflow(`holder-${String(nested)}`).next(flaky);
       const parent = step(`retrying-${String(nested)}`)
         .config({ retry: { maxAttempts: 2 } })
         .input(z.object({ value: z.string() }))
         .do((input) => input.value);
-      const outer = workflow(`retried-${String(nested)}`, () =>
-        parent({ value: nested ? holder() : flaky() })
-      );
+      const retried = workflow(`retried-${String(nested)}`);
+      const outer = nested
+        ? retried.parallel({ value: holder }).next(parent)
+        : retried.parallel({ value: flaky }).next(parent);
       outcomes.push(
         await engine.execute<string>(outer, {}).then(
           (value) => ({ calls, settled: value }),
@@ -263,31 +274,47 @@ describe("a workflow locked inside another", () => {
       .do((input) => input.text);
     const typed = workflow("typed")
       .input(z.object({ n: z.number() }))
-      .build((input) => plusOne({}, { n: input.n }));
+      .next(plusOne);
     expect(() => {
-      typed({ n: plusOne({}, { n: 1 }) });
-      sum({ a: typed({}, { n: 1 }), b: typed({}, { n: 2 }) });
-      // @ts-expect-error a string cannot feed a number input
-      typed({ n: named() });
-      // @ts-expect-error a nested workflow's number output cannot feed a string input
-      words({ text: typed({}, { n: 1 }) });
+      workflow("fed")
+        .parallel({ n: plusOne.with({ n: 1 }) })
+        .next(typed);
+      workflow("summed")
+        .parallel({ a: typed.with({ n: 1 }), b: typed.with({ n: 2 }) })
+        .next(sum);
+      workflow("misfed")
+        .parallel({ n: named })
+        // @ts-expect-error a string cannot feed a number input
+        .next(typed);
+      workflow("misworded")
+        .parallel({ text: typed.with({ n: 1 }) })
+        // @ts-expect-error a nested workflow's number output cannot feed a string input
+        .next(words);
     }).not.toThrow();
   });
 
-  it("rejects $workflow as a declared input child name on a locked workflow, while allowing it as a literal input", async () => {
+  it("rejects $workflow as a branch feeding a nested workflow, while allowing it as a preset input", async () => {
     const leaf = step("leaf").do(() => "child-value");
     const body = step("body")
       .input(z.object({ label: z.string() }))
       .do((input) => `ran:${input.label}`);
     const inner = workflow("reserved-input")
       .input(z.object({ $workflow: z.string() }))
-      .build((input) => body({}, { label: input.$workflow }));
-    expect(() => inner({ $workflow: leaf() })).toThrow(RESERVED_WORKFLOW_CHILD);
-
-    const outer = workflow("literal-reserved", () =>
-      inner({}, { $workflow: "from-literal" })
+      .next(
+        body.with((input: { $workflow: string }) => ({
+          label: input.$workflow,
+        }))
+      );
+    const reserved = workflow("branch-reserved")
+      .parallel({ $workflow: leaf })
+      .next(inner);
+    const outer = workflow("literal-reserved").next(
+      inner.with({ $workflow: "from-literal" })
     );
     const engine = await engineFor();
+    await expect(engine.execute(reserved, {})).rejects.toThrow(
+      RESERVED_WORKFLOW_CHILD
+    );
     await expect(engine.execute(outer, {})).resolves.toBe("ran:from-literal");
   });
 });
@@ -310,18 +337,25 @@ describe("a nested workflow's run", () => {
         const { approved } = await run.ask.approval({ title: "Ship it?" });
         return `${input.state} ${input.prepared}: ${approved ? "shipped" : "held"}`;
       });
-    const gate = workflow("gate")
-      .input(z.object({ state: z.string() }))
-      .build((input) => {
+    const gate = lockedWorkflow(
+      "gate",
+      (input: { state: string }) => {
         counts.setup += 1;
-        return approve({ prepared: prep() }, { state: input.state });
-      });
+        return locked<string>(
+          approve,
+          { prepared: locked(prep) },
+          { state: input.state }
+        );
+      },
+      { input: z.object({ state: z.string() }) }
+    );
     const report = step("report")
       .input(z.object({ outcome: z.string() }))
       .do((input) => `report ${input.outcome}`);
-    const release = workflow("release", () =>
-      report({ outcome: gate({ state: before() }) })
-    );
+    const gated = workflow("gated").parallel({ state: before }).next(gate);
+    const release = workflow("release")
+      .parallel({ outcome: gated })
+      .next(report);
     return { counts, release };
   }
 
@@ -403,12 +437,12 @@ describe("a nested workflow's run", () => {
         });
       const sequence = step("sequence-body").do(async () => {
         parentCalls += 1;
-        const prior = await first.run();
-        const result = await second.run(prior);
+        const prior = await run.invoke(first);
+        const result = await run.invoke(second, prior);
         await run.ask.approval({ title: "Keep saved result?" });
         return { prior, result };
       });
-      return workflow("sequential-output", () => sequence());
+      return workflow("sequential-output").next(sequence);
     }
     const seqOne = defineSequence();
     const feedOne = openFeed(feedRoot, { id: "ws", root });
@@ -480,11 +514,11 @@ describe("a nested workflow's run", () => {
       prepared += 1;
       return "ready";
     });
-    const inner = workflow("inner", () => slow({ ready: prepare() }));
+    const inner = workflow("inner").parallel({ ready: prepare }).next(slow);
     const shell = step("shell")
       .input(z.object({ value: z.string() }))
       .do((input) => input.value.toUpperCase());
-    const paused = workflow("paused", () => shell({ value: inner() }));
+    const paused = workflow("paused").parallel({ value: inner }).next(shell);
     const engine = await engineFor({ collect: [paused] });
 
     const launched = await engine.launch<string>("paused", {});
@@ -519,13 +553,13 @@ describe("a nested workflow's run", () => {
           );
         })
     );
-    const inner = workflow("hanging", () => hang());
+    const inner = workflow("hanging").next(hang);
     const shell = step("hang-shell")
       .input(z.object({ value: z.string() }))
       .do((input) => input.value);
-    const cancelledOuter = workflow("cancelled-outer", () =>
-      shell({ value: inner() })
-    );
+    const cancelledOuter = workflow("cancelled-outer")
+      .parallel({ value: inner })
+      .next(shell);
     const engine = await engineFor({ collect: [cancelledOuter] });
 
     const launched = await engine.launch<string>("cancelled-outer", {});
@@ -553,7 +587,7 @@ describe("a nested workflow's run", () => {
           );
         })
     );
-    const inner = workflow("sibling-hanging", () => hang());
+    const inner = workflow("sibling-hanging").next(hang);
     const failing = step("failing").do(async (): Promise<string> => {
       await started.promise;
       throw new Error("broke");
@@ -561,9 +595,9 @@ describe("a nested workflow's run", () => {
     const both = step("both")
       .input(z.object({ a: z.string(), b: z.string() }))
       .do((input) => input.a + input.b);
-    const outer = workflow("failing-parallel", () =>
-      both.parallel({ a: inner(), b: failing() })
-    );
+    const outer = workflow("failing-parallel")
+      .parallel({ a: inner, b: failing })
+      .next(both);
     const engine = await engineFor();
 
     await expect(engine.execute(outer, {})).rejects.toThrow(BROKE);
@@ -589,11 +623,11 @@ it("resumes an explicit suspension inside a nested workflow after restart", asyn
         });
       });
     });
-    const inner = workflow("restart-inner", () => work());
+    const inner = workflow("restart-inner").next(work);
     const output = step("restart-output")
       .input(z.object({ value: z.string() }))
       .do((input) => input.value);
-    return workflow("restart-outer", () => output({ value: inner() }));
+    return workflow("restart-outer").parallel({ value: inner }).next(output);
   };
   const firstDef = declare();
   const first = await engineFor({ collect: [firstDef], state });

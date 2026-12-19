@@ -125,6 +125,24 @@ describe("parseArgs", () => {
         `${command} list takes no arguments besides --workspace or --all`
       );
     }
+    expect(
+      parseArgs(["artifacts", "get", "id-1", "--file", "docs/a.md", "--all"])
+    ).toMatchObject({
+      action: "get",
+      all: true,
+      command: "artifacts",
+      file: "docs/a.md",
+      id: "id-1",
+    });
+    expect(() => parseArgs(["artifacts", "get", "id-1", "--file"])).toThrow(
+      "--file"
+    );
+    expect(() => parseArgs(["artifacts", "list", "--file", "a.md"])).toThrow(
+      "artifacts: --file goes with get <id>"
+    );
+    expect(() => parseArgs(["runs", "get", "rn-1", "--file", "a.md"])).toThrow(
+      "--file"
+    );
   });
 
   it("reads workspaces list and get", () => {

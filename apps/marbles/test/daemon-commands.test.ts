@@ -447,6 +447,21 @@ describe("daemon validated command interface", () => {
       });
       expect(artifactById.item.workspaceId).toBe(summary.id);
       expect(artifactById.files.map((f) => f.path)).toEqual(["README.md"]);
+      expect(
+        await client.command("artifacts.read", {
+          id: artifactId,
+          path: "README.md",
+        })
+      ).toEqual({
+        content: "# hello\n",
+        encoding: "utf8",
+        id: artifactId,
+        path: "README.md",
+        workspaceId: summary.id,
+      });
+      await expect(
+        client.command("artifacts.read", { id: artifactId, path: "nope.md" })
+      ).rejects.toMatchObject({ code: "not_found" });
       const listedArtifacts = await client.command("artifacts.list", {});
       expect(listedArtifacts.total).toBe(1);
       expect(listedArtifacts.items.map((a) => a.artifact.id)).toEqual([

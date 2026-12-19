@@ -18,6 +18,7 @@ import {
   step,
   workflow,
   workspace,
+  worktree,
 } from "@foundry.sh/marbles";
 import { Catalog } from "@foundry.sh/marbles/lib";
 import { simulateReadableStream } from "ai";
@@ -26,6 +27,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { releaseEngine, setHost } from "~/authoring/runtime";
 import { nodeGitAt } from "~/host/workspaces";
+import { activeRunSandbox } from "~/lib/definitions/context";
 import type { Engine } from "~/lib/engine";
 import { SandboxesManager } from "~/lib/managers/sandboxes";
 import { WorkspacesManager } from "~/lib/managers/workspaces";
@@ -34,6 +36,7 @@ import { Ledger } from "~/lib/runs/ledger";
 import { RunScopes } from "~/lib/runs/scope";
 import { startEngine } from "./helpers/engine";
 import { openFeed } from "./helpers/feed";
+import { locked, lockedWorkflow } from "./helpers/locked";
 import { temporaryDirectory } from "./helpers/temporary";
 
 const engines: Engine[] = [];
@@ -63,14 +66,10 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     expect(workflow.sessions.list(), "empty workflow sessions").toEqual([]);
     expect(workflow.sessions.active(), "empty active sessions").toEqual([]);
     expect(workflow.stats.sessions.total, "empty workflow stats").toBe(0);
-    expect(workflow.workspace, "empty workflow workspace").toBeNull();
-    expect(workflow.worktree, "empty workflow worktree").toBeNull();
-    expect(await workflow.sandbox(), "empty workflow sandbox").toBeNull();
     expect(run.sessions.list(), "empty run sessions").toEqual([]);
     expect(run.stats.sessions.total, "empty run stats").toBe(0);
-    expect(run.workspace, "empty run workspace").toBeNull();
-    expect(run.worktree, "empty run worktree").toBeNull();
-    expect(await run.sandbox(), "empty run sandbox").toBeNull();
+    expect(worktree.current, "empty run worktree").toBeNull();
+    expect(sandbox.current, "no sandbox outside a run").toBeNull();
 
     const root = temporaryDirectory("marbles-wf-sessions-");
     const coder = agent({ name: "coder", prompt: "Write code." });
@@ -88,7 +87,7 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
       };
     });
 
-    const innerWorkflow = workflow("inner-wf").build(() => innerStep());
+    const innerWorkflow = workflow("inner-wf").next(innerStep);
 
     const snapshots: {
       readonly afterCreateCount: number;
@@ -151,9 +150,9 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
         };
       });
 
-    const mainWf = workflow("main-wf").build(() =>
-      stepTwo({ first: stepOne() })
-    );
+    const mainWf = workflow("main-wf")
+      .parallel({ first: stepOne })
+      .next(stepTwo);
 
     const catalog = Catalog.collect([
       coder,
@@ -293,7 +292,7 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     const extraBox = sandbox({ image: "img:extra" });
 
     const parA = step("par-a").do(async () => {
-      const box = await workflow.sandbox();
+      const box = await activeRunSandbox();
       const out = await run.exec(["echo", "from-a"]);
       const extraOut = await extraBox.exec(["echo", "extra-a"]);
       const hostOut = await run.exec(["sh", "-c", "printf host-a"], {
@@ -308,7 +307,7 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     });
 
     const parB = step("par-b").do(async () => {
-      const box = await workflow.sandbox();
+      const box = await activeRunSandbox();
       const out = await run.exec(["echo", "from-b"]);
       const extraOut = await extraBox.exec(["echo", "extra-b"]);
       const session = await netAgent.session();
@@ -325,6 +324,29 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     });
 
     const cmdStep = step("cmd-step").exec("echo from-step-exec");
+
+    const ownBoxStep = step("own-box-step")
+      .config({ sandbox: { image: "img:own" } })
+      .do(async () => {
+        const box = sandbox.current;
+        if (box === null) {
+          throw new Error("expected the step's own sandbox");
+        }
+        const before = { id: box.id, image: box.image, status: box.status };
+        const firstUse = box.exec(["echo", "own"]);
+        const booting = { id: box.id, status: box.status };
+        await firstUse;
+        return {
+          after: { id: box.id, status: box.status },
+          before,
+          booting,
+          boxId: (await activeRunSandbox())?.id,
+        };
+      });
+
+    const noBoxStep = step("no-box-step")
+      .config({ sandbox: false })
+      .do(() => ({ hasBox: sandbox.current !== null }));
 
     const summarize = step("summarize")
       .input(
@@ -344,28 +366,55 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
             sessionTurns: z.number(),
           }),
           c: z.object({ stdout: z.string() }),
+          none: z.object({ hasBox: z.boolean() }),
+          own: z.object({
+            after: z.object({ id: z.string().nullable(), status: z.string() }),
+            before: z.object({
+              id: z.string().nullable(),
+              image: z.string().optional(),
+              status: z.string(),
+            }),
+            booting: z.object({
+              id: z.string().nullable(),
+              status: z.string(),
+            }),
+            boxId: z.string().optional(),
+          }),
         })
       )
-      .do(async ({ a, b, c }) => {
-        const box = await workflow.sandbox();
+      .do(async ({ a, b, c, none, own }) => {
+        const box = await activeRunSandbox();
         return {
           a,
           b,
           c: c.stdout,
+          currentIsWorkflowBox:
+            box !== null &&
+            sandbox.current?.id === box.id &&
+            sandbox.current.status === "running",
+          noBoxStepHasBox: none.hasBox,
+          own,
+          ownBoxIsOwn: own.boxId !== undefined && own.boxId !== box?.id,
           sameBoxAcrossAllSteps: box?.id === a.boxId && a.boxId === b.boxId,
           sessionCount: workflow.sessions.list().length,
         };
       });
 
-    const mainWf = workflow("sandboxed-wf").build(() =>
-      summarize.parallel({ a: parA(), b: parB(), c: cmdStep() })
-    );
+    const mainWf = workflow("sandboxed-wf")
+      .parallel({
+        a: parA,
+        b: parB,
+        c: cmdStep,
+        none: noBoxStep,
+        own: ownBoxStep,
+      })
+      .next(summarize);
 
     const tick = schedule("sandboxed-tick")
       .every("1h")
       .do(async () => {
         const out = await run.exec(["echo", "from-schedule"]);
-        return { out: out.stdout, sandboxId: (await run.sandbox())?.id };
+        return { out: out.stdout, sandboxId: sandbox.current?.id };
       });
 
     const config = defineConfig({ sandbox: true });
@@ -377,6 +426,8 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
         parA,
         parB,
         cmdStep,
+        ownBoxStep,
+        noBoxStep,
         summarize,
         mainWf,
         tick,
@@ -411,6 +462,22 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
         readonly sessionTurns: number;
       };
       readonly c: string;
+      readonly currentIsWorkflowBox: boolean;
+      readonly noBoxStepHasBox: boolean;
+      readonly own: {
+        readonly after: { readonly id: string | null; readonly status: string };
+        readonly before: {
+          readonly id: string | null;
+          readonly image?: string;
+          readonly status: string;
+        };
+        readonly booting: {
+          readonly id: string | null;
+          readonly status: string;
+        };
+        readonly boxId?: string;
+      };
+      readonly ownBoxIsOwn: boolean;
       readonly sameBoxAcrossAllSteps: boolean;
       readonly sessionCount: number;
     };
@@ -419,13 +486,41 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
       wfOutput.sameBoxAcrossAllSteps,
       "single shared workflow sandbox across parallel & sequential steps"
     ).toBe(true);
+    expect(
+      wfOutput.ownBoxIsOwn,
+      "a step with its own sandbox gets that one, not the workflow's"
+    ).toBe(true);
+    expect(
+      wfOutput.own.before,
+      "before first use the current sandbox is its definition"
+    ).toEqual({ id: null, image: "img:own", status: "configured" });
+    expect(
+      wfOutput.own.booting,
+      "while the first operation boots the container it has no id yet"
+    ).toEqual({ id: null, status: "starting" });
+    expect(
+      wfOutput.own.after,
+      "after first use the current sandbox is the running container"
+    ).toEqual({ id: wfOutput.own.boxId, status: "running" });
+    expect(
+      driver.handles.find((h) => h.spec.image === "img:own")?.commands,
+      "the step's own container ran the first operation"
+    ).toEqual(expect.arrayContaining([["echo", "own"]]));
+    expect(
+      wfOutput.currentIsWorkflowBox,
+      "a later step reads the inherited workflow sandbox as running"
+    ).toBe(true);
+    expect(
+      wfOutput.noBoxStepHasBox,
+      "a step with sandbox: false has no current sandbox"
+    ).toBe(false);
     expect(wfOutput.a.out, "parA run.exec drilled into sandbox").toBe(
       "sandbox:echo from-a"
     );
     expect(wfOutput.b.out, "parB run.exec drilled into sandbox").toBe(
       "sandbox:echo from-b"
     );
-    expect(wfOutput.c, "step().exec drilled into sandbox").toBe(
+    expect(wfOutput.c, "step(name).exec drilled into sandbox").toBe(
       "sandbox:echo from-step-exec"
     );
     expect(wfOutput.a.hostOut, "sandbox: false opts out to host").toBe(
@@ -439,9 +534,10 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     );
     expect(wfOutput.sessionCount, "both session and generate tracked").toBe(2);
 
-    expect(driver.handles.length, "only 2 containers booted for workflow").toBe(
-      2
-    );
+    expect(
+      driver.handles.length,
+      "one workflow box, extraBox, and the step's own box"
+    ).toBe(3);
     const extraContainer = driver.handles.find(
       (h) => h.spec.image === "img:extra"
     );
@@ -465,7 +561,7 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     }
     const tickRes = (await engine.execute(tickDef, {})) as {
       readonly out: string;
-      readonly sandboxId: string | undefined;
+      readonly sandboxId: string | null | undefined;
     };
     expect(tickRes.sandboxId, "scheduled callback got a sandbox").toBeTruthy();
     expect(tickRes.out, "scheduled callback exec ran in sandbox").toBe(
@@ -482,11 +578,9 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     });
     const ciStep = step("ci-step").do(async () => ({
       exec: (await run.exec(["sh", "-c", "printf ci-host"])).stdout,
-      sandbox: await workflow.sandbox(),
+      sandbox: sandbox.current,
     }));
-    const ciWf = workflow("ci-wf")
-      .config({ sandbox: extraBox })
-      .build(() => ciStep());
+    const ciWf = workflow("ci-wf").config({ sandbox: extraBox }).next(ciStep);
     const ciCatalog = Catalog.collect({
       config: defineConfig({ sandbox: false }),
       declarations: [extraBox, ciStep, ciWf],
@@ -531,13 +625,19 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     const probeStep = step("probe")
       .input(z.object({ marker: z.string() }))
       .do(async ({ marker }) => {
-        const box = await workflow.sandbox();
+        const box = sandbox.current;
         if (box === null) {
           throw new Error("expected sandbox");
         }
+        const beforeUse = {
+          hidden: ["close", "kind", "persistent"].filter((name) => name in box),
+          id: box.id,
+          image: box.image,
+          status: box.status,
+        };
         let existing: string | undefined;
         try {
-          const bytes = await box.files.readFile("/tmp/marker.txt");
+          const bytes = await box.filesystem.readFile("/tmp/marker.txt");
           existing =
             bytes === null ? undefined : new TextDecoder().decode(bytes);
         } catch {
@@ -545,26 +645,31 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
         }
         const existed = existing !== undefined;
         if (!existed) {
-          await box.files.copyIn({ "/tmp/marker.txt": marker });
+          await box.filesystem.copyIn({ "/tmp/marker.txt": marker });
         }
-        const after = await box.files.readFile("/tmp/marker.txt");
+        const after = await box.filesystem.readFile("/tmp/marker.txt");
         const value = after === null ? "" : new TextDecoder().decode(after);
-        return { containerId: box.id, existed, value };
+        return {
+          beforeUse,
+          containerId: box.id,
+          existed,
+          value,
+        };
       });
 
     const templateWf = workflow("template-wf")
       .input(z.object({ marker: z.string() }))
       .config({ sandbox: templateBox })
-      .build((input) => probeStep({}, { marker: input.marker }));
+      .next(probeStep);
 
     const persistentWf = workflow("persistent-wf")
       .input(z.object({ marker: z.string() }))
       .config({ sandbox: persistentBox, worktree: false })
-      .build((input) => probeStep({}, { marker: input.marker }));
+      .next(probeStep);
 
     const invalidWf = workflow("invalid-wf")
       .config({ sandbox: persistentBox, worktree: true })
-      .build(() => probeStep({}, { marker: "bad" }));
+      .next(probeStep.with({ marker: "bad" }));
 
     const catalog = Catalog.collect([
       templateBox,
@@ -606,6 +711,12 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
       readonly value: string;
     };
     const p2 = (await run.invoke(persistentWf, { marker: "persisted-v2" })) as {
+      readonly beforeUse: {
+        readonly hidden: readonly string[];
+        readonly id: string | null;
+        readonly image?: string;
+        readonly status: string;
+      };
       readonly containerId: string;
       readonly existed: boolean;
       readonly value: string;
@@ -614,6 +725,19 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
       p1.containerId,
       "persistent box reuses exact same container across runs"
     ).toBe(p2.containerId);
+    expect(
+      p2.beforeUse,
+      "a persistent sandbox has no id in a run until that run uses it"
+    ).toEqual({
+      hidden: [],
+      id: null,
+      image: "img:dev",
+      status: "configured",
+    });
+    expect(
+      (await containers.get(p2.containerId))?.status,
+      "sandbox.current.id is the reconnected container's id"
+    ).toBe("running");
     expect(p1.existed, "first run creates marker").toBe(false);
     expect(p2.existed, "second run sees persisted container state").toBe(true);
     expect(p2.value, "persisted file content preserved").toBe("persisted-v1");
@@ -643,20 +767,18 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     });
 
     const nestedChildStep = step("nested-child-step").do(async () => ({
-      childBoxId: (await workflow.sandbox())?.id,
-      childWorktreeRoot: workflow.worktree?.root,
+      childBoxId: sandbox.current?.id ?? undefined,
+      childWorktreeRoot: worktree.current?.root,
     }));
-    const nestedChildWf = workflow("nested-child-wf").build(() =>
-      nestedChildStep()
-    );
+    const nestedChildWf = workflow("nested-child-wf").next(nestedChildStep);
 
     const editStep = step("edit-step").do(async () => {
-      const wt = workflow.worktree;
+      const wt = worktree.current;
       if (wt === null) {
         throw new Error("expected workflow worktree");
       }
       writeFileSync(join(wt.root, "work-in-progress.txt"), "before-suspend");
-      const box = await workflow.sandbox();
+      const box = await activeRunSandbox();
       return {
         boxId: box?.id,
         cwd: run.cwd,
@@ -678,7 +800,7 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
       )
       .do(async ({ edited }) => {
         await run.ask.approval({ title: "Resume in same worktree?" });
-        const wt = workflow.worktree;
+        const wt = worktree.current;
         if (wt === null) {
           throw new Error("expected reattached worktree after resume");
         }
@@ -686,7 +808,11 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
           join(wt.root, "work-in-progress.txt"),
           "utf8"
         );
-        const resumedBox = await workflow.sandbox();
+        const currentBeforeUse = {
+          id: sandbox.current?.id,
+          status: sandbox.current?.status,
+        };
+        const resumedBox = await activeRunSandbox();
         const child = (await run.invoke(nestedChildWf)) as {
           readonly childBoxId: string | undefined;
           readonly childWorktreeRoot: string | undefined;
@@ -696,6 +822,9 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
             resumedBox !== null && child.childBoxId === resumedBox.id,
           childInheritedWorktree:
             child.childWorktreeRoot === edited.worktreeRoot,
+          currentBeforeUse,
+          currentIsResumedBox:
+            resumedBox !== null && sandbox.current?.id === resumedBox.id,
           edited,
           fileAfterResume,
           freshBoxAfterSuspend:
@@ -704,36 +833,36 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
         };
       });
 
-    const ephemeralWf = workflow("ephemeral-wf").build(() =>
-      verifyStep({ edited: editStep() })
-    );
+    const ephemeralWf = workflow("ephemeral-wf")
+      .parallel({ edited: editStep })
+      .next(verifyStep);
 
     const apiRepo = workspace({ path: "../api-repo" });
     const apiStep = step("api-step").do(async () => {
-      const box = await workflow.sandbox();
+      const box = await activeRunSandbox();
       return {
-        apiWorkspaceRoot: workflow.workspace?.root,
-        apiWorktreeRoot: workflow.worktree?.root,
+        apiWorkspaceRoot: workspace.current.root,
+        apiWorktreeRoot: worktree.current?.root,
         boxId: box?.id,
       };
     });
     const apiWf = workflow("api-wf")
       .config({ sandbox: true, workspace: apiRepo, worktree: true })
-      .build(() => apiStep());
+      .next(apiStep);
 
     let keptOnFailRoot: string | undefined;
     const failingStep = step("failing-step").do(() => {
-      keptOnFailRoot = workflow.worktree?.root;
+      keptOnFailRoot = worktree.current?.root;
       throw new Error("deliberate failure");
     });
     const onSuccessFailWf = workflow("on-success-fail-wf")
       .config({ sandbox: false, worktree: { cleanup: "on-success" } })
-      .build(() => failingStep());
+      .next(failingStep);
 
     const nonGitWs = workspace({ path: "../plain-dir" });
     const nonGitStep = step("non-git-step").do(() => ({
       cwd: run.cwd,
-      worktree: workflow.worktree,
+      worktree: worktree.current,
     }));
     const nonGitSkipWf = workflow("non-git-skip-wf")
       .config({
@@ -741,14 +870,14 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
         workspace: nonGitWs,
         worktree: { ifNotGit: "skip" },
       })
-      .build(() => nonGitStep());
+      .next(nonGitStep);
     const nonGitErrorWf = workflow("non-git-error-wf")
       .config({
         sandbox: false,
         workspace: nonGitWs,
         worktree: { ifNotGit: "error" },
       })
-      .build(() => nonGitStep());
+      .next(nonGitStep);
 
     const catalog = Catalog.collect({
       config: defineConfig({ sandbox: true, worktree: true }),
@@ -814,6 +943,11 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
 
     const res = (await launched.result) as {
       readonly childInheritedBox: boolean;
+      readonly currentBeforeUse: {
+        readonly id?: string | null;
+        readonly status?: string;
+      };
+      readonly currentIsResumedBox: boolean;
       readonly childInheritedWorktree: boolean;
       readonly edited: {
         readonly boxId: string;
@@ -840,6 +974,14 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     expect(
       res.sameWorktreeAfterResume,
       "reattached to same worktree after suspend/resume"
+    ).toBe(true);
+    expect(
+      res.currentBeforeUse,
+      "after resume the current sandbox is not started until used"
+    ).toEqual({ id: null, status: "configured" });
+    expect(
+      res.currentIsResumedBox,
+      "sandbox.current.id follows the container provisioned after resume"
     ).toBe(true);
     expect(
       res.freshBoxAfterSuspend,
@@ -881,7 +1023,7 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     expect(apiRes.apiWorktreeRoot, "api worktree created").toBeTruthy();
     expect(
       apiRes.apiWorkspaceRoot,
-      "workflow.workspace points to api worktree"
+      "workspace.current points to api worktree"
     ).toBe(apiRes.apiWorktreeRoot);
     const apiMount = driver.handles
       .at(-1)
@@ -1253,10 +1395,10 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     });
     const badInstanceWf = workflow("bad-instance-wf")
       .config({ sandbox: false, worktree: true })
-      .build(() => badInstanceStep());
+      .next(badInstanceStep);
     const okInstanceWf = workflow("ok-instance-wf")
       .config({ sandbox: false, worktree: true })
-      .build(() => okInstanceStep());
+      .next(okInstanceStep);
     const wtCatalog = Catalog.collect([
       mountPersistent,
       nonePersistent,
@@ -1303,35 +1445,35 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
       cwd: run.cwd,
       ws: workspace.current.root,
     }));
-    const childWfB = workflow("child-wf-b")
-      .config({ sandbox: false, workspace: wsB, worktree: false })
-      .build(() => {
+    const childWfB = lockedWorkflow(
+      "child-wf-b",
+      () => {
         childSetupWorkspaceRoot = workspace.current.root;
-        return childLeaf();
-      });
+        return locked(childLeaf);
+      },
+      { config: { sandbox: false, workspace: wsB, worktree: false } }
+    );
 
     const plainDynamicStep = step("plain-dynamic-step").do(() => ({
       cwd: run.cwd,
       ws: workspace.current.root,
     }));
-    const plainDynamicWf = workflow("plain-dynamic-wf").build(() =>
-      plainDynamicStep()
-    );
+    const plainDynamicWf = workflow("plain-dynamic-wf").next(plainDynamicStep);
     const overriddenCaller = step("overridden-caller")
       .config({ sandbox: false, workspace: wsB, worktree: false })
       .do(async () => {
-        const dynStepOut = (await plainDynamicStep.run({})) as {
+        const dynStepOut = (await run.invoke(plainDynamicStep, {})) as {
           readonly cwd: string | null;
           readonly ws: string;
         };
-        const dynWfOut = (await plainDynamicWf.run({})) as {
+        const dynWfOut = (await run.invoke(plainDynamicWf, {})) as {
           readonly cwd: string | null;
           readonly ws: string;
         };
         return { dynStepOut, dynWfOut };
       });
     const callerInA = step("caller-in-a").do(async () => {
-      const childBOut = (await childWfB.run({})) as {
+      const childBOut = (await run.invoke(childWfB, {})) as {
         readonly cwd: string | null;
         readonly ws: string;
       };
@@ -1347,34 +1489,34 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
       .do((input) => input);
     const parentWf = workflow("parent-wf")
       .config({ sandbox: false, worktree: false })
-      .build(() =>
-        collectStep({
-          fromA: callerInA(),
-          fromOverride: overriddenCaller(),
-        })
-      );
+      .parallel({ fromA: callerInA, fromOverride: overriddenCaller })
+      .next(collectStep);
 
     let failedAlwaysWt: string | undefined;
-    const failSetupAlwaysWf = workflow("fail-setup-always")
-      .config({ sandbox: false, worktree: { cleanup: "always" } })
-      .build(() => {
-        failedAlwaysWt = workflow.worktree?.root;
+    const failSetupAlwaysWf = lockedWorkflow(
+      "fail-setup-always",
+      () => {
+        failedAlwaysWt = worktree.current?.root;
         throw new Error("boom in always setup");
-      });
+      },
+      { config: { sandbox: false, worktree: { cleanup: "always" } } }
+    );
     let failedOnSuccessWt: string | undefined;
-    const failSetupOnSuccessWf = workflow("fail-setup-on-success")
-      .config({ sandbox: false, worktree: { cleanup: "on-success" } })
-      .build(() => {
-        failedOnSuccessWt = workflow.worktree?.root;
+    const failSetupOnSuccessWf = lockedWorkflow(
+      "fail-setup-on-success",
+      () => {
+        failedOnSuccessWt = worktree.current?.root;
         throw new Error("boom in on-success setup");
-      });
+      },
+      { config: { sandbox: false, worktree: { cleanup: "on-success" } } }
+    );
 
     let durableFailedWt: string | undefined;
     const durableCallerStep = step("durable-caller")
       .config({ sandbox: false, worktree: false })
       .do(async () => {
         await durable("failing-durable", () => {
-          durableFailedWt = run.worktree?.root;
+          durableFailedWt = worktree.current?.root;
           throw new Error("durable failure");
         });
         return "unreachable";
@@ -1725,19 +1867,30 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     const wsB = workspace({ path: "../repo-b" });
 
     const makeDefs = () => {
+      const workflowMarkerStep = step("workflow-marker-step")
+        .config({ sandbox: false })
+        .do(() => {
+          const wfWt = worktree.current;
+          if (wfWt === null) {
+            throw new Error("expected workflow worktree");
+          }
+          writeFileSync(join(wfWt.root, "wf-marker.txt"), "wf-before-retire");
+          return { repository: wfWt.repository, root: wfWt.root };
+        });
       const rootStep = step("root-step")
         .config({ sandbox: false, workspace: wsB, worktree: true })
-        .do(async () => {
-          const wfWt = workflow.worktree;
-          const stepWt = run.worktree;
-          if (wfWt === null || stepWt === null) {
-            throw new Error("expected both workflow and step worktrees");
+        .input(
+          z.object({
+            wf: z.object({ repository: z.string(), root: z.string() }),
+          })
+        )
+        .do(async ({ wf }) => {
+          const stepWt = worktree.current;
+          if (stepWt === null) {
+            throw new Error("expected step worktree");
           }
-          const wfMarker = join(wfWt.root, "wf-marker.txt");
+          const wfMarker = join(wf.root, "wf-marker.txt");
           const stepMarker = join(stepWt.root, "step-marker.txt");
-          if (!existsSync(wfMarker)) {
-            writeFileSync(wfMarker, "wf-before-retire");
-          }
           if (!existsSync(stepMarker)) {
             writeFileSync(stepMarker, "step-before-retire");
           }
@@ -1747,14 +1900,15 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
             stepRepo: stepWt.repository,
             stepRoot: stepWt.root,
             wfMarker: readFileSync(wfMarker, "utf8"),
-            wfRepo: wfWt.repository,
-            wfRoot: wfWt.root,
+            wfRepo: wf.repository,
+            wfRoot: wf.root,
           };
         });
       const mainWf = workflow("retire-wt-wf")
         .config({ sandbox: false, worktree: { cleanup: "always" } })
-        .build(() => rootStep());
-      return { mainWf, rootStep };
+        .parallel({ wf: workflowMarkerStep })
+        .next(rootStep);
+      return { mainWf, rootStep, workflowMarkerStep };
     };
 
     const defs1 = makeDefs();
@@ -1762,7 +1916,7 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     const engine1 = await startEngine({
       artifacts: feed1.artifacts,
       askable: true,
-      collect: [wsB, defs1.rootStep, defs1.mainWf],
+      collect: [wsB, defs1.workflowMarkerStep, defs1.rootStep, defs1.mainWf],
       live: true,
       print: () => undefined,
       root: repoA,
@@ -1813,7 +1967,7 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     const engine2 = await startEngine({
       artifacts: feed2.artifacts,
       askable: true,
-      collect: [wsB, defs2.rootStep, defs2.mainWf],
+      collect: [wsB, defs2.workflowMarkerStep, defs2.rootStep, defs2.mainWf],
       live: true,
       print: () => undefined,
       root: repoA,
@@ -1988,10 +2142,10 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     });
     const badStartWf = workflow("bad-start-wf")
       .config({ sandbox: false, worktree: true })
-      .build(() => badStartStep());
+      .next(badStartStep);
     const okStartWf = workflow("ok-start-wf")
       .config({ sandbox: false, worktree: true })
-      .build(() => okStartStep());
+      .next(okStartStep);
 
     const engine = await startEngine({
       collect: [badStartStep, okStartStep, badStartWf, okStartWf],
@@ -2014,25 +2168,32 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
       "sandbox.start(mount: 'none' persistentBox) allowed inside ephemeral worktree"
     ).resolves.toBeTruthy();
 
-    const ancestorMountStep = step("ancestor-mount-step")
-      .config({ sandbox: false, worktree: false })
-      .do(async () => {
-        const wfRoot = workflow.worktree?.root;
-        if (wfRoot === undefined) {
+    const ancestorRootStep = step("ancestor-root-step")
+      .config({ sandbox: false })
+      .do(() => {
+        const ancestorRoot = worktree.current?.root;
+        if (ancestorRoot === undefined) {
           throw new Error("expected ancestor workflow worktree");
         }
+        return { root: ancestorRoot };
+      });
+    const ancestorMountStep = step("ancestor-mount-step")
+      .config({ sandbox: false, worktree: false })
+      .input(z.object({ ancestor: z.object({ root: z.string() }) }))
+      .do(async ({ ancestor }) => {
         const badAncestorBox = sandbox({
           image: "img:ancestor",
-          mount: workspace({ path: wfRoot }),
+          mount: workspace({ path: ancestor.root }),
         }).persistent({ key: "ancestor-key" });
         await sandbox.start(badAncestorBox);
         return "unreachable";
       });
     const ancestorMountWf = workflow("ancestor-mount-wf")
       .config({ sandbox: false, worktree: true })
-      .build(() => ancestorMountStep());
+      .parallel({ ancestor: ancestorRootStep })
+      .next(ancestorMountStep);
     const ancestorEngine = await startEngine({
-      collect: [ancestorMountStep, ancestorMountWf],
+      collect: [ancestorRootStep, ancestorMountStep, ancestorMountWf],
       containers,
       live: true,
       print: () => undefined,
@@ -2177,7 +2338,7 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
     const coder = agent({ name: "profile-coder", prompt: "Work in sandbox." });
 
     const runStep = step("profile-step").do(async () => {
-      const currentBox = await workflow.sandbox();
+      const currentBox = await activeRunSandbox();
       if (currentBox === null) {
         throw new Error("expected workflow sandbox");
       }
@@ -2210,7 +2371,7 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
 
     const wf = workflow("profile-wf")
       .config({ profile: permissive, sandbox: box, worktree: false })
-      .build(() => runStep());
+      .next(runStep);
 
     const catalog = Catalog.collect([box, coder, runStep, wf]);
     const engine = await startEngine({

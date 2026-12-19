@@ -4,12 +4,7 @@ import {
   ScheduleDispatch,
   type Schedule as StoredSchedule,
 } from "@foundry/scheduling";
-import {
-  workflow as defineWorkflow,
-  monitor,
-  run,
-  step,
-} from "@foundry.sh/marbles";
+import { monitor, run, step } from "@foundry.sh/marbles";
 import { Catalog } from "@foundry.sh/marbles/lib";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -22,6 +17,7 @@ import { ScheduleDispatcher } from "~/lib/schedule/dispatch";
 import { MemoryTriggerStore } from "~/lib/schedule/store";
 import type { Schedule } from "~/lib/schedule/triggers";
 import { startEngine, testInstances } from "./helpers/engine";
+import { lockedWorkflow } from "./helpers/locked";
 import { occurrencesOf, startScheduler } from "./helpers/schedules";
 import { temporaryDirectory } from "./helpers/temporary";
 
@@ -565,7 +561,7 @@ describe("the schedule loop", { timeout: 20_000 }, () => {
     });
     const watched = monitor("**/*.md")
       .every("1s")
-      .do(() => ship({}));
+      .do(() => ship.with({}));
     const collected = Catalog.collect([ship, watched]);
     const engine = await startEngine({
       catalog: collected,
@@ -626,16 +622,16 @@ describe("the schedule loop", { timeout: 20_000 }, () => {
       shipRuns += 1;
       return "shipped";
     });
-    const flaky = defineWorkflow("flaky").build(() => {
+    const flaky = lockedWorkflow("flaky", () => {
       flakySetups += 1;
       throw new Error("launch boom");
     });
     const watchFlaky = monitor("**/*.md")
       .name("watch-flaky")
-      .do(() => flaky({}));
+      .do(() => flaky);
     const watchBusy = monitor("**/*.md")
       .name("watch-busy")
-      .do(() => ship({}));
+      .do(() => ship.with({}));
     const engine = await startEngine({
       catalog: Catalog.collect([ship, flaky, watchFlaky, watchBusy]),
       print: () => undefined,

@@ -5,7 +5,7 @@ import {
   run,
   step,
   workflow,
-  workspace,
+  worktree,
 } from "@foundry.sh/marbles";
 import { Output } from "ai";
 import { z } from "zod";
@@ -30,7 +30,7 @@ const testReport = z.object({
 const tests = step("ranch-tests")
   .input(changeInput)
   .do(({ commit }) =>
-    workspace.current.git.withWorktree({ base: commit }, async () => {
+    worktree.create({ base: commit }, async () => {
       const install = await run.exec(["bun", "install", "--frozen-lockfile"], {
         throwOnError: false,
       });
@@ -54,7 +54,7 @@ const reviewer = agent({
 const review = step("ranch-review")
   .input(changeInput)
   .do(({ commit }) =>
-    workspace.current.git.withWorktree({ base: commit }, async () => {
+    worktree.create({ base: commit }, async () => {
       const reply = await reviewer.generate(`Review commit ${commit}.`, {
         output: Output.object({ schema: findings }),
       });
@@ -77,23 +77,20 @@ const verdict = step("ranch-verdict")
       type: "text/markdown",
     });
 
-    const version = await feed.artifact(
-      evidence,
-      { "tests.txt": testResult.output, "verdict.md": body },
-      {
-        title: `${task} ${passed ? "verified" : "needs changes"} at ${commit.slice(0, 8)}`,
-        body,
-      }
-    );
+    const version = await artifact.write(evidence, {
+      "tests.txt": testResult.output,
+      "verdict.md": body,
+    });
+    await feed.post({
+      artifact: evidence,
+      caption: body,
+      title: `${task} ${passed ? "verified" : "needs changes"} at ${commit.slice(0, 8)}`,
+    });
 
     return { evidence: version.id, passed };
   });
 
 export const verifyChange = workflow("ranch-verify")
   .input(changeInput)
-  .build((input) =>
-    verdict.parallel(
-      { review: review({}, input), tests: tests({}, input) },
-      input
-    )
-  );
+  .parallel({ review, tests })
+  .next(verdict);

@@ -41,6 +41,17 @@ describe("authoring", () => {
     );
   });
 
+  it("writes nothing for a false, null or undefined interpolation so a section can be conditional", () => {
+    const truncated = false as boolean;
+    const note: string | undefined = undefined;
+    const built = prompt`Review the diff.${truncated && " It was truncated."}${note}${null} Count: ${0}`;
+    expect(built.render(claudeCode).text).toBe("Review the diff. Count: 0");
+    const shown = prompt`Review the diff.${(true as boolean) && " It was truncated."}`;
+    expect(shown.render(claudeCode).text).toBe(
+      "Review the diff. It was truncated."
+    );
+  });
+
   it("accepts a reference read from a rendered prompt as an interpolation", () => {
     const [parsed] = prompt`Use $inspect`.render().references;
     const again = prompt`Again ${parsed ?? ref.skill("x")} and ${{ kind: "skill", name: "lint" }}`;

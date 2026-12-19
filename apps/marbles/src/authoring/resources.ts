@@ -6,6 +6,7 @@ import type { AgentDeclaration, DefineAgent } from "~/authoring/instances";
 import {
   agentInstance,
   artifactInstance,
+  lazySandboxHandle,
   promptFields,
   recipeInstance,
   sandboxInstance,
@@ -21,6 +22,9 @@ import { ambient } from "~/lib/async-context";
 import type { ManagerArgs } from "~/lib/definitions/bindings";
 import {
   activeRunArtifact,
+  activeRunSandbox,
+  activeRunSandboxSpec,
+  activeRunSandboxState,
   requireRunArtifact,
 } from "~/lib/definitions/context";
 import { normalizeSettings } from "~/lib/definitions/output";
@@ -37,6 +41,7 @@ import type {
   ArtifactRef,
   ArtifactVersion,
   ArtifactWriteOptions,
+  CurrentSandbox,
   DeferredAgent,
   LatestArtifact,
   LoadedWorkspace,
@@ -285,7 +290,9 @@ export const agent: AgentResource = Object.assign(
   }
 );
 
-export interface WorkspaceResource extends ScopedWorkspaces, WorkspaceHandle {
+export interface WorkspaceResource
+  extends ScopedWorkspaces,
+    Omit<WorkspaceHandle, "git"> {
   (spec: { readonly path: string }): WorkspaceInstance;
 }
 
@@ -347,12 +354,6 @@ Object.defineProperties(createWorkspace, {
     enumerable: true,
     get: currentWorkspaceHandle,
   },
-  git: {
-    enumerable: true,
-    get() {
-      return currentWorkspaceHandle().git;
-    },
-  },
   load: {
     enumerable: true,
     value(
@@ -377,6 +378,7 @@ export const workspace: WorkspaceResource =
   createWorkspace as WorkspaceResource;
 
 export interface SandboxResource extends Sandboxes {
+  readonly current: CurrentSandbox | null;
   (spec: SandboxSpec): SandboxInstance;
 }
 
@@ -420,6 +422,34 @@ export const sandbox: SandboxResource = Object.assign(
     },
   }
 );
+
+async function startedRunSandbox(): Promise<SandboxHandle> {
+  const handle = await activeRunSandbox();
+  if (handle === null) {
+    throw new Error("sandbox.current: no sandbox is active for this run");
+  }
+  return handle;
+}
+
+const currentSandboxes = new WeakMap<object, CurrentSandbox>();
+
+function currentSandbox(): CurrentSandbox | null {
+  const spec = activeRunSandboxSpec();
+  if (spec === null) {
+    return null;
+  }
+  let handle = currentSandboxes.get(spec);
+  if (handle === undefined) {
+    handle = lazySandboxHandle(spec, startedRunSandbox, activeRunSandboxState);
+    currentSandboxes.set(spec, handle);
+  }
+  return handle;
+}
+
+Object.defineProperty(sandbox, "current", {
+  enumerable: true,
+  get: currentSandbox,
+});
 
 export interface ArtifactResource
   extends Omit<ScopedArtifacts, "get" | "latest" | "write"> {

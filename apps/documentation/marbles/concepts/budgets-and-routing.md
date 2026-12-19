@@ -136,18 +136,18 @@ Marbles tracks usage automatically in two places:
   See [Dashboard / Economics & usage](/marbles/dashboard/economics).
 - **Inside your workflows.** Read `workflow.stats` or `run.stats` from any step
   (`{ sessions, agents, turns, tokens, costUsd?, durationMs }`) and include the
-  summary in your `feed.result` reports:
+  summary in your `feed.post` reports:
 
 ```ts
 import { feed, step, workflow } from "@foundry.sh/marbles";
 
-export const summarizeRun = step("summarize-run").do(() => {
+export const summarizeRun = step("summarize-run").do(async () => {
   const { turns, tokens, costUsd } = workflow.stats;
-  feed.result({
-    title: "Nightly audit finished",
-    body: `Completed in ${turns} turns (${tokens.total} tokens${
+  await feed.post({
+    caption: `Completed in ${turns} turns (${tokens.total} tokens${
       costUsd === undefined ? "" : `, $${costUsd.toFixed(2)}`
     }).`,
+    title: "Nightly audit finished",
   });
 });
 ```

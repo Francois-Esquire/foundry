@@ -1,12 +1,13 @@
 import { thisProcess } from "@foundry/lib/node/process-identity";
 import { Tasks } from "@foundry/tasks";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { step } from "~/authoring/builder";
+import { step, workflow } from "~/authoring/builder";
 import { run } from "~/authoring/run";
 import { setHost } from "~/authoring/runtime";
 import type { Engine } from "~/lib/engine";
 import { TASKS } from "~/lib/events/source";
 import { testEngine } from "../helpers/engine";
+import { locked } from "../helpers/locked";
 
 const engines: Engine[] = [];
 
@@ -400,11 +401,7 @@ describe("an engine that has begun to retire", () => {
       const inner = step("inner")
         .input(launching(engine, gate.promise, entered.resolve))
         .do((input) => input);
-      engine.define({
-        kind: "workflow",
-        name: "parent",
-        setup: () => inner({}),
-      });
+      engine.define(workflow("parent").next(inner));
       await engine.start();
       const parent = await engine.launch("parent", {});
       await entered.promise;
@@ -472,7 +469,7 @@ describe("an engine that has begun to retire", () => {
               engine.launch<number>("child", {}).then((child) => child.result)
             )
           );
-          return leaf({});
+          return locked(leaf);
         },
       });
       await engine.start();
@@ -546,7 +543,7 @@ describe("an engine that has begun to retire", () => {
         "~standard": {
           validate: async () => {
             await gate.promise;
-            return { value: await child.run({}) };
+            return { value: await run.invoke(child, {}) };
           },
           vendor: "test",
           version: 1 as const,

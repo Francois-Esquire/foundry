@@ -5,6 +5,7 @@ import {
   getResource,
   listResources,
   type ResourceCommandContext,
+  readArtifactFile,
 } from "~/cli/resource-runner";
 
 type ResourceCommandName = "artifacts" | "runs" | "sandboxes" | "sessions";
@@ -18,6 +19,7 @@ type ResourceAction =
   | {
       readonly action: "get";
       readonly all: boolean;
+      readonly file?: string;
       readonly id: string;
       readonly workspace?: string;
     };
@@ -27,15 +29,38 @@ const RESOURCE_FLAGS = {
   switches: new Set(["--all"]),
 } as const;
 
+const ARTIFACT_FLAGS = {
+  options: new Set(["--file", "--workspace"]),
+  switches: new Set(["--all"]),
+} as const;
+
+function flagValue(
+  command: ResourceCommandName,
+  flag: string,
+  value: string | undefined
+): string {
+  if (value === undefined) {
+    throw new UsageError(`${command}: ${flag} takes a value`);
+  }
+  if (isFlag(value)) {
+    throw new UsageError(
+      `${command}: ${flag} takes a value, not the flag ${value}`
+    );
+  }
+  return value;
+}
+
 function extractScopeFlags(
   command: ResourceCommandName,
   positionals: readonly string[]
 ): {
   readonly all: boolean;
+  readonly file?: string;
   readonly rest: readonly string[];
   readonly workspace?: string;
 } {
   let all = false;
+  let file: string | undefined;
   let workspace: string | undefined;
   const rest: string[] = [];
   const words = positionals.values();
@@ -43,16 +68,9 @@ function extractScopeFlags(
     if (word === "--all") {
       all = true;
     } else if (word === "--workspace") {
-      const { value } = words.next();
-      if (value === undefined) {
-        throw new UsageError(`${command}: --workspace takes a value`);
-      }
-      if (isFlag(value)) {
-        throw new UsageError(
-          `${command}: --workspace takes a value, not the flag ${value}`
-        );
-      }
-      workspace = value;
+      workspace = flagValue(command, word, words.next().value);
+    } else if (word === "--file" && command === "artifacts") {
+      file = flagValue(command, word, words.next().value);
     } else {
       rest.push(word);
     }
@@ -62,6 +80,7 @@ function extractScopeFlags(
   }
   return {
     all,
+    ...(file === undefined ? {} : { file }),
     rest,
     ...(workspace === undefined ? {} : { workspace }),
   };
@@ -75,18 +94,24 @@ function defineResourceCommand<Name extends ResourceCommandName>(spec: {
 }) {
   const { kind, name, summary, usage } = spec;
   return defineCommand({
-    flags: RESOURCE_FLAGS,
+    flags: name === "artifacts" ? ARTIFACT_FLAGS : RESOURCE_FLAGS,
     group: "resources",
     name,
     needs: "none",
     parse(positionals: readonly string[]): ResourceAction {
-      const { all, rest, workspace } = extractScopeFlags(name, positionals);
+      const { all, file, rest, workspace } = extractScopeFlags(
+        name,
+        positionals
+      );
       const scope = {
         all,
         ...(workspace === undefined ? {} : { workspace }),
       };
       const [first, ...tail] = rest;
       if (first === undefined || first === "list") {
+        if (file !== undefined) {
+          throw new UsageError(`${name}: --file goes with get <id>`);
+        }
         if (tail.length > 0) {
           throw new UsageError(
             `${name} list takes no arguments besides --workspace or --all`
@@ -99,7 +124,12 @@ function defineResourceCommand<Name extends ResourceCommandName>(spec: {
         if (id === undefined || extra.length > 0) {
           throw new UsageError(`${name} get takes one id`);
         }
-        return { action: "get", id, ...scope };
+        return {
+          action: "get",
+          ...(file === undefined ? {} : { file }),
+          id,
+          ...scope,
+        };
       }
       throw new UsageError(`${name} takes list or get <id>`);
     },
@@ -109,12 +139,16 @@ function defineResourceCommand<Name extends ResourceCommandName>(spec: {
         json: ctx.flags.json,
         layout: ctx.layout,
         print: ctx.io.print,
+        write: ctx.io.stdout,
         ...(ctx.flags.sourceExplicit ? { source: ctx.flags.config } : {}),
       };
       const scope = {
         all: args.all,
         ...(args.workspace === undefined ? {} : { workspace: args.workspace }),
       };
+      if (args.action === "get" && args.file !== undefined) {
+        return readArtifactFile(args.id, args.file, scope, context);
+      }
       if (args.action === "get") {
         return getResource(kind, args.id, scope, context);
       }
@@ -142,8 +176,9 @@ export const sessionsCommand = defineResourceCommand({
 export const artifactsCommand = defineResourceCommand({
   kind: "artifact",
   name: "artifacts",
-  summary: "artifacts: list or get <id>",
-  usage: "artifacts [list | get <id>] [--workspace <ws> | --all]",
+  summary: "artifacts: list, get <id>, or get <id> --file <path>",
+  usage:
+    "artifacts [list | get <id> [--file <path>]] [--workspace <ws> | --all]",
 });
 
 export const sandboxesCommand = defineResourceCommand({

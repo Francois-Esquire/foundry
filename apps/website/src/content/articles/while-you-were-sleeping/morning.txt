@@ -18,13 +18,16 @@ export const morningBrief = step("morning-brief").do(async () => {
     ? open.map((item) => `- ${item}`).join("\n")
     : "No open items in notes.md.";
 
-  const version = await feed.artifact(
-    morningReport,
-    { "brief.md": `# Morning brief\n\n${body}\n` },
-    { title: `${open.length} open items`, body }
-  );
+  await artifact.write(morningReport, {
+    "brief.md": `# Morning brief\n\n${body}\n`,
+  });
+  await feed.post({
+    artifact: morningReport,
+    caption: body,
+    title: `${open.length} open items`,
+  });
 
-  return { count: open.length, version: version.id };
+  return { count: open.length };
 });
 
 export const morning = schedule(morningBrief).at({

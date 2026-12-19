@@ -59,8 +59,8 @@ export const morningDigest = schedule("patrol-morning")
       ...waiting.map((task) => `- Waiting: ${task.title} (${task.id})`),
       ...failed.map((item) => `- Failed: ${item.name} (${item.id})`),
     ];
-    feed.result({
-      body: lines.join("\n") || "Nothing needs you.",
+    await feed.post({
+      caption: lines.join("\n") || "Nothing needs you.",
       title: "Release patrol",
     });
     return { failed: failed.length, waiting: waiting.length };

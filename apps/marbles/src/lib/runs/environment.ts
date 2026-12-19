@@ -6,6 +6,7 @@ import type {
 import { ambient } from "~/lib/async-context";
 import type {
   ConnectedWorktreePolicy,
+  CurrentSandboxState,
   CutWorktreePolicy,
   ExecutionConfig,
   PermissionProfile,
@@ -121,6 +122,21 @@ function sandboxIdOf(
     : undefined;
 }
 
+function sandboxStateOf(own: {
+  readonly handle: SandboxHandle | undefined;
+  readonly inheritedFrom: RunEnvironment | undefined;
+  readonly spec: SandboxDefinition | SandboxSpec | null;
+  readonly starting: boolean;
+}): CurrentSandboxState | null {
+  if (own.spec === null) {
+    return own.inheritedFrom?.sandboxState ?? null;
+  }
+  if (own.handle !== undefined) {
+    return { id: own.handle.id, status: "running" };
+  }
+  return { id: null, status: own.starting ? "starting" : "configured" };
+}
+
 export interface RunEnvironmentDeps {
   readonly config?: ExecutionConfig;
   readonly defaults?: ExecutionDefaults;
@@ -153,6 +169,7 @@ export interface RunEnvironment {
   readonly sandboxActive: boolean;
   readonly sandboxConfigured: boolean;
   readonly sandboxSpec: SandboxDefinition | SandboxSpec | null;
+  readonly sandboxState: CurrentSandboxState | null;
   sharedInstance(definition: SandboxDefinition): Promise<SandboxHandle>;
   readonly workspace: WorkspaceHandle;
   readonly workspaceRoot: string;
@@ -978,6 +995,14 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
         return null;
       }
       return inheritsSandbox ? (parent?.sandboxSpec ?? null) : ownSandboxSpec;
+    },
+    get sandboxState() {
+      return sandboxStateOf({
+        handle: ownSandboxHandle,
+        inheritedFrom: inheritsSandbox ? parent : undefined,
+        spec: ownSandboxSpec,
+        starting: ownSandboxPromise !== undefined,
+      });
     },
     sharedInstance,
     get workspace() {

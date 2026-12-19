@@ -75,14 +75,15 @@ export const bunReleases = monitor(
 
 ## Launch work from a change
 
-Return a childless locked node of a named step or workflow to launch it when
-the change matters (or return `undefined` to launch nothing):
+Return a named workflow, or `target.with({ ...input })` for a named step or
+workflow, to launch it when the change matters (or return `undefined` to launch
+nothing):
 
 ```ts
 import { monitor, step, workspace } from "@foundry.sh/marbles";
 
 export const inventory = step("markdown-inventory").do(async () => ({
-  files: (await workspace.current.files()).filter((f) =>
+  files: (await workspace.files()).filter((f) =>
     f.path.endsWith(".md")
   ).length,
 }));
@@ -92,13 +93,15 @@ export const docsWatch = monitor("**/*.md")
   .every("1m")
   .do(({ files }) => {
     if (files?.modified.length) {
-      return inventory();
+      return inventory.with({});
     }
   });
 ```
 
-Returning a bare definition (`return inventory`) does not launch it. Lock it
-first (`return inventory()` or `return deploy({}, { env: "staging" })`).
+Awaiting a step inside a run runs it, so a bare step returned from an `async`
+handler (`return inventory`) does not launch. Return `inventory.with({})`, or
+pass input as values with `return deploy.with({ env: "staging" })`. A function
+passed to `.with(...)` is rejected.
 
 A pending launch is persisted until start succeeds. A crash between starting
 and acknowledging can redeliver the launch, so keep external effects
