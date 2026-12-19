@@ -3,7 +3,7 @@ import type {
   BoundDefinition,
   StepRecord,
 } from "~/lib/definitions";
-import { isBoundDefinition } from "~/lib/definitions";
+import { isBoundDefinition, isDefinition } from "~/lib/definitions";
 
 export type Empty = Record<string, never>;
 
@@ -141,7 +141,7 @@ type OutputMismatch<PrevO, NextR> =
           : K;
       }[keyof NextR & PrevRecordKeys<PrevO>];
 
-export type UnboundFromPrev<PrevO, NextR> =
+type UnboundFromPrev<PrevO, NextR> =
   IsEmptyInput<NextR> extends true
     ? Empty
     : PrevRecordKeys<PrevO> extends never
@@ -201,6 +201,27 @@ export type NextConflict<Acc, PrevO, T extends PipelineTarget> =
   | OutputMismatch<PrevO, TargetInput<T>>
   | HasConflict<Acc, UnboundFromPrev<PrevO, TargetInput<T>>>;
 
+export type ChainedInput<PrevO, T> = T extends {
+  readonly input?: undefined;
+  readonly kind: "step";
+}
+  ? Empty
+  : UnboundFromPrev<PrevO, TargetInput<T>>;
+
+export type ChainedConflict<Acc, PrevO, T extends PipelineTarget> = T extends {
+  readonly __rawInput?: readonly [infer P];
+  readonly input?: undefined;
+  readonly kind: "step";
+}
+  ? unknown extends PrevO
+    ? never
+    : IsEmptyInput<P> extends true
+      ? never
+      : [PrevO] extends [P]
+        ? never
+        : "previous result"
+  : NextConflict<Acc, PrevO, T>;
+
 export type PipelineStage =
   | {
       readonly kind: "do";
@@ -217,15 +238,7 @@ export type PipelineStage =
     };
 
 export function isPipelineTarget(value: unknown): value is PipelineTarget {
-  if (isBoundDefinition(value)) {
-    return true;
-  }
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "kind" in value &&
-    (value.kind === "step" || value.kind === "workflow")
-  );
+  return isBoundDefinition(value) || isDefinition(value);
 }
 
 export function unwrapTarget(target: PipelineTarget): AnyDefinition {

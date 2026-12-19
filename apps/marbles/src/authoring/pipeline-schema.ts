@@ -646,7 +646,7 @@ async function validateCompositeInput(
     new Set(explicitKeys ?? [])
   );
   PARSED_SLOT_VALUES.set(merged, parsedSlotValues);
-  RAW_PIPELINE_INPUT.set(merged, base);
+  RAW_PIPELINE_INPUT.set(merged, { ...value, ...base });
   return { value: merged };
 }
 

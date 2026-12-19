@@ -1,5 +1,5 @@
 import type { AnyDefinition, BoundDefinition } from "~/lib/definitions";
-import { isBoundDefinition } from "~/lib/definitions";
+import { isBoundDefinition, isDefinition } from "~/lib/definitions";
 
 export interface Launch {
   readonly input: unknown;
@@ -15,42 +15,37 @@ function nameless(verb: string, definition: AnyDefinition): string {
 export function isLaunchTarget(
   value: unknown
 ): value is AnyDefinition | BoundDefinition {
-  if (isBoundDefinition(value)) {
-    return true;
+  return isBoundDefinition(value) || isDefinition(value);
+}
+
+export function launchValues(
+  target: AnyDefinition | BoundDefinition,
+  verb: string
+): { readonly definition: AnyDefinition; readonly input: unknown } {
+  if (!isBoundDefinition(target)) {
+    return { definition: target, input: null };
   }
-  if (typeof value !== "object" || value === null || !("kind" in value)) {
-    return false;
+  if (target.binding.kind === "mapper") {
+    throw new TypeError(
+      `${verb}: give the input as values, as in .with({ key: value }); a function has nothing to read here`
+    );
   }
-  if (value.kind === "step") {
-    return "fn" in value && typeof value.fn === "function";
-  }
-  return (
-    value.kind === "workflow" &&
-    "setup" in value &&
-    typeof value.setup === "function"
-  );
+  const { values } = target.binding;
+  return {
+    definition: target.definition,
+    input: Object.keys(values).length === 0 ? null : values,
+  };
 }
 
 export function launchTarget(
   target: AnyDefinition | BoundDefinition,
   verb: string
 ): Launch {
-  const bound = isBoundDefinition(target) ? target : undefined;
-  if (bound && bound.binding.kind === "mapper") {
-    throw new Error(
-      `${verb}: give the input as values, as in .with({ key: value }); a function has nothing to read here`
-    );
-  }
-  const definition = bound ? bound.definition : (target as AnyDefinition);
+  const { definition, input } = launchValues(target, verb);
   if (definition.name === undefined) {
     throw new Error(nameless(verb, definition));
   }
-  const literal =
-    bound && bound.binding.kind === "literal" ? bound.binding.values : {};
-  return {
-    input: Object.keys(literal).length === 0 ? null : literal,
-    workflow: definition.name,
-  };
+  return { input, workflow: definition.name };
 }
 
 export function isLaunch(value: unknown): value is Launch {

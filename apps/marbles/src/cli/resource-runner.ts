@@ -344,32 +344,23 @@ export async function readArtifactFile(
   });
   try {
     const { workspace } = await resolveScope(client, scopeInput, context);
-    const found = await client
-      .command("artifacts.get", {
+    const { content, encoding } = await client
+      .command("artifacts.read", {
         id,
+        path,
         ...(workspace === undefined ? {} : { workspace }),
       })
       .catch((error: unknown) => {
         if (error instanceof RemoteError && error.code === "not_found") {
-          throw new ResourceNotFoundError(`no artifact "${id}"`, {
-            cause: error,
-          });
+          throw new ResourceNotFoundError(
+            error.hint === undefined
+              ? `no artifact "${id}"`
+              : `${error.message}; ${error.hint}`,
+            { cause: error }
+          );
         }
         throw error;
       });
-    const paths = found.files.map((file) => file.path);
-    if (!paths.includes(path)) {
-      throw new ResourceNotFoundError(
-        paths.length === 0
-          ? `artifact "${id}" has no file "${path}"; it has no files`
-          : `artifact "${id}" has no file "${path}"; files: ${paths.join(", ")}`
-      );
-    }
-    const { content, encoding } = await client.command("artifacts.read", {
-      id,
-      path,
-      workspace: found.item.workspaceId,
-    });
     if (context.json) {
       context.print(
         JSON.stringify(

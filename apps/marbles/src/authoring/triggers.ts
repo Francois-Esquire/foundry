@@ -1,9 +1,9 @@
 import { canonicalizeJson } from "@foundry/lib/json";
 import { trackCreatedDeclaration } from "~/authoring/runtime";
 import type { AnyDefinition, BoundDefinition, StepFn } from "~/lib/definitions";
-import { isBoundDefinition } from "~/lib/definitions";
 import { MONITOR_META, SCHEDULE_META } from "~/lib/definitions/handles";
 import type { MonitorRecord } from "~/lib/definitions/registry";
+import { isLaunchTarget, launchValues } from "~/lib/runs/launch";
 import { DEFAULT_EVERY, parseAt } from "~/lib/schedule/cadence";
 import type {
   MonitorHandler,
@@ -98,23 +98,10 @@ export function schedule(
       every: (interval) => scheduled(definition, null, parseAt(interval), true),
     };
   }
-  const bound = isBoundDefinition(target) ? target : undefined;
-  if (bound && bound.binding.kind === "mapper") {
-    throw new TypeError(
-      "schedule(): give the input as values, as in .with({ key: value }); a function has nothing to read here"
-    );
-  }
-  const candidate: unknown = bound ? bound.definition : target;
-  if (candidate === null || typeof candidate !== "object") {
+  if (!isLaunchTarget(target)) {
     throw new TypeError("schedule(): expected a step or a workflow");
   }
-  const definition = candidate as AnyDefinition;
-  if (definition.kind !== "step" && definition.kind !== "workflow") {
-    throw new TypeError("schedule(): expected a step or a workflow");
-  }
-  const literal =
-    bound && bound.binding.kind === "literal" ? bound.binding.values : {};
-  const input = Object.keys(literal).length === 0 ? null : literal;
+  const { definition, input } = launchValues(target, "schedule()");
   const create = (trigger: Trigger) => scheduled(definition, input, trigger);
   return {
     at: (slot) => create(parseAt(slot)),

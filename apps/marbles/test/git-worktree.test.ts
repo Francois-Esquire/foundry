@@ -23,6 +23,7 @@ import { Catalog } from "@foundry.sh/marbles/lib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { configOf } from "~/authoring/config";
+import { dispose, setDefaultRuntime } from "~/authoring/runtime";
 import { createEngine } from "~/create";
 import { localWorkspaces } from "~/host/workspaces";
 import { activeRunSandbox } from "~/lib/definitions/context";
@@ -215,6 +216,31 @@ describe("top-level git and worktree resources", () => {
       escapedWorktree?.exec(["pwd"]),
       "wt.exec outside a run names worktree.exec()"
     ).rejects.toThrow("worktree.exec() requires an active run");
+
+    const script = await startEngine({
+      git: {},
+      print: () => undefined,
+      root,
+      workspaces: catalogue,
+    });
+    setDefaultRuntime(() => Promise.resolve(script));
+    try {
+      const scriptRoot = await worktree.create({ base: "main" }, (wt) => {
+        expect(existsSync(wt.root), "script worktree exists in body").toBe(
+          true
+        );
+        return Promise.resolve(wt.root);
+      });
+      expect(scriptRoot, "script worktree is cut beside the repo").not.toBe(
+        root
+      );
+      expect(
+        existsSync(scriptRoot),
+        "worktree.create(options, body) with no host removes its worktree"
+      ).toBe(false);
+    } finally {
+      await dispose();
+    }
   });
 
   it("cleans up an await using worktree when the scope throws", async () => {

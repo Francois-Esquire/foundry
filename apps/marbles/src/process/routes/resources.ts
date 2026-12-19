@@ -443,7 +443,7 @@ export function resourceCommands(
       assertAcceptedWorkspace(workspace);
       const match = await locate("artifact", id, workspace);
       const files = await viewFor(match.workspaceId).artifactFiles(
-        id,
+        match.value.contentId,
         match.workspaceId
       );
       return {
@@ -473,22 +473,33 @@ export function resourceCommands(
         workspace
       );
       const { contentId } = artifact;
+      const store = new SqliteArtifactStore({ database, scope: workspaceId });
       const file =
         contentId === null
           ? null
           : await asBusy(() =>
               new Artifacts({
                 files: blobFiles(artifactBlobs(artifactsDir, workspaceId)),
-                store: new SqliteArtifactStore({
-                  database,
-                  scope: workspaceId,
-                }),
+                store,
               }).readFile(contentId, path)
             );
       if (file === null) {
+        const content =
+          contentId === null
+            ? null
+            : await asBusy(() => store.getContent(contentId));
+        const paths = Object.entries(content?.tree ?? {})
+          .filter(([, node]) => node.type === "file")
+          .map(([filePath]) => filePath);
         throw new DaemonCommandError(
           "not_found",
-          `Artifact "${id}" has no file "${path}"`
+          `artifact "${id}" has no file "${path}"`,
+          {
+            hint:
+              paths.length === 0
+                ? "it has no files"
+                : `files: ${paths.join(", ")}`,
+          }
         );
       }
       return { ...encodedContent(file.blob), id, path, workspaceId };

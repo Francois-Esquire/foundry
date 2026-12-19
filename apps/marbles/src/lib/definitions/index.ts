@@ -96,6 +96,20 @@ export function isBoundDefinition(value: unknown): value is BoundDefinition {
   );
 }
 
+export function isDefinition(value: unknown): value is AnyDefinition {
+  if (typeof value !== "object" || value === null || !("kind" in value)) {
+    return false;
+  }
+  if (value.kind === "step") {
+    return "fn" in value && typeof value.fn === "function";
+  }
+  return (
+    value.kind === "workflow" &&
+    "setup" in value &&
+    typeof value.setup === "function"
+  );
+}
+
 export function isLockedNode(value: unknown): value is LockedNode {
   return (
     typeof value === "object" &&

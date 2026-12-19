@@ -655,7 +655,19 @@ function lazyFacet(
   );
 }
 
-function lazySandboxOperations(started: () => Promise<SandboxHandle>) {
+function lazySandboxOperations(
+  spec: SandboxDefinition | SandboxSpec,
+  started: () => Promise<SandboxHandle>
+) {
+  const diff = (options?: Parameters<NonNullable<SandboxHandle["diff"]>>[0]) =>
+    started().then((handle) => {
+      if (handle.diff === undefined) {
+        throw new Error(
+          "copy-on-write diff is not available for this sandbox handle"
+        );
+      }
+      return handle.diff(options);
+    });
   return {
     ...Object.fromEntries(
       Object.entries(SANDBOX_FACETS).map(([name, facet]) => [
@@ -663,15 +675,7 @@ function lazySandboxOperations(started: () => Promise<SandboxHandle>) {
         lazyFacet(started, facet),
       ])
     ),
-    diff: (options?: Parameters<NonNullable<SandboxHandle["diff"]>>[0]) =>
-      started().then((handle) => {
-        if (handle.diff === undefined) {
-          throw new Error(
-            "copy-on-write diff is not available for this sandbox handle"
-          );
-        }
-        return handle.diff(options);
-      }),
+    ...(!("files" in spec) && spec.access === "copy-on-write" ? { diff } : {}),
     exec: (...args: Parameters<SandboxHandle["exec"]>) =>
       started().then((handle) => handle.exec(...args)),
   };
@@ -689,7 +693,7 @@ export function lazySandboxHandle(
   );
   return Object.freeze(
     Object.defineProperties(
-      { ...fields, ...lazySandboxOperations(started) },
+      { ...fields, ...lazySandboxOperations(spec, started) },
       {
         id: { enumerable: true, get: () => state()?.id ?? null },
         status: {
@@ -766,13 +770,9 @@ export function sandboxInstance(
     const key = options?.key?.trim() || definition.id;
     return sandboxInstance(definition, { key }) as PersistentSandbox;
   };
-  const { diff, ...operations } = lazySandboxOperations(started);
   const methods: Record<PropertyKey, unknown> = {
-    ...operations,
+    ...lazySandboxOperations(definition, started),
     close,
-    ...(!("files" in definition) && definition.access === "copy-on-write"
-      ? { diff }
-      : {}),
     persistent,
     [SANDBOX_HANDLE]: started,
     ...(persistentMeta === undefined

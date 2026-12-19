@@ -46,6 +46,8 @@ import {
 } from "./pipeline";
 import { synthesizePipelineSchema } from "./pipeline-schema";
 import type {
+  ChainedConflict,
+  ChainedInput,
   Empty,
   InputConflictError,
   MergeInputs,
@@ -57,7 +59,6 @@ import type {
   RecordOutputs,
   TargetInput,
   TargetOutput,
-  UnboundFromPrev,
 } from "./pipeline-types";
 import { isPipelineTarget, unwrapTarget } from "./pipeline-types";
 
@@ -273,7 +274,9 @@ function templateCommand(
 export function step<I = Empty, X = unknown>(
   name: string,
   fn: StepFn<I, X>
-): StepDefinition<I, Exclude<X, Bail<unknown>>, I>;
+): StepDefinition<I, Exclude<X, Bail<unknown>>, I> & {
+  readonly input?: undefined;
+};
 export function step(name: string): StepBuilder;
 export function step(name: string, fn?: StepFn<never, unknown>): unknown {
   if (typeof name !== "string" || name.trim() === "") {
@@ -298,13 +301,13 @@ export interface WorkflowPipeline<I = Empty, O = unknown, R = I>
   extends WorkflowDefinition<I, O, R> {
   next<X>(target: StepDefinition<O, X, O>): WorkflowPipeline<I, X, R>;
   next<T extends PipelineTarget>(
-    target: [NextConflict<R, O, T>] extends [never]
+    target: [ChainedConflict<R, O, T>] extends [never]
       ? T
-      : InputConflictError<NextConflict<R, O, T>>
+      : InputConflictError<ChainedConflict<R, O, T>>
   ): WorkflowPipeline<
-    MergeInputs<I, UnboundFromPrev<O, TargetInput<T>>>,
+    MergeInputs<I, ChainedInput<O, T>>,
     TargetOutput<T>,
-    MergeInputs<R, UnboundFromPrev<O, TargetInput<T>>>
+    MergeInputs<R, ChainedInput<O, T>>
   >;
   parallel<const B extends InlineBranches<O>>(
     branches: B
@@ -632,6 +635,11 @@ function createWorkflow(
   name?: string,
   body?: () => unknown
 ): WorkflowDefinition | WorkflowBuilder {
+  if (name !== undefined && (typeof name !== "string" || name.trim() === "")) {
+    throw new TypeError(
+      'workflow(): give it a name, as in workflow("checks"), or leave the name out'
+    );
+  }
   const builder = new WorkflowBuilder(name === undefined ? {} : { name });
   if (body === undefined) {
     return builder;

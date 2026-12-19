@@ -21,6 +21,7 @@ const NEXT_NOT_A_STEP = "workflow.next(): give it a step or a workflow";
 const BRANCH_NOT_A_STEP =
   'workflow.parallel(): branch "diff" is not a step or a workflow';
 const STEP_NEEDS_NAME = "step(): give it a name";
+const WORKFLOW_NEEDS_NAME = "workflow(): give it a name, as in";
 const EXPECTED_NUMBER = /Expected number|expected number/i;
 const EXPECTED_STRING = /Expected string/i;
 const EXPECTED_STRING_OR_NULL = /Expected string or null/i;
@@ -412,6 +413,39 @@ describe("workflow pipeline composition", () => {
       .next(step("A", () => 1))
       // @ts-expect-error a number has no `length`
       .next(step("B", (prev) => prev.length));
+    const takeNumber = step("Take number", (n: number) => n + 1);
+    expectTypeOf(
+      workflow("literal-result")
+        .next(step("Literal", () => 42 as const))
+        .next(takeNumber)
+    ).toEqualTypeOf<
+      WorkflowPipeline<Record<string, never>, number, Record<string, never>>
+    >();
+    workflow("wrong-result")
+      .next(step("Number", () => 3))
+      // @ts-expect-error a number is not the string the next step takes
+      .next(step("Upper", (text: string) => text.toUpperCase()));
+    const takePair = step(
+      "Take pair",
+      (pair: { a: number; b: string }) => pair
+    );
+    workflow("short-result")
+      .next(step("Half", () => ({ a: 1 })))
+      // @ts-expect-error the previous result has no `b`, and no schema asks the workflow for it
+      .next(takePair);
+    const given: unknown[] = [];
+    const givenInput = workflow("given-input")
+      .next(
+        step("First", (input: { seed: number }) => {
+          given.push(input);
+          return { out: input.seed };
+        })
+      )
+      .next(
+        step("Second")
+          .input(z.object({ extra: z.string(), out: z.number() }))
+          .do((second) => second)
+      );
     workflow("wrong-branch")
       .parallel({ a: step("A", () => 1) })
       // @ts-expect-error branch `a` is a number
@@ -440,6 +474,15 @@ describe("workflow pipeline composition", () => {
     ).toThrow(BRANCH_NOT_A_STEP);
     expect(() => step(""), "empty step name").toThrow(STEP_NEEDS_NAME);
     expect(() => step("  "), "blank step name").toThrow(STEP_NEEDS_NAME);
+    for (const blank of ["", "   ", 7 as unknown as string]) {
+      expect(() => workflow(blank), "blank workflow name").toThrow(
+        WORKFLOW_NEEDS_NAME
+      );
+      expect(
+        () => workflow(blank, () => 1),
+        "blank workflow name with a body"
+      ).toThrow(WORKFLOW_NEEDS_NAME);
+    }
     expect(
       Reflect.get(
         step("Outside", () => 1),
@@ -449,7 +492,7 @@ describe("workflow pipeline composition", () => {
     ).toBeUndefined();
 
     const engine = await startEngine({
-      collect: [chain, fan, body, mixed, byReference],
+      collect: [chain, fan, body, mixed, byReference, givenInput],
       print: () => undefined,
       root,
     });
@@ -479,6 +522,17 @@ describe("workflow pipeline composition", () => {
       await engine.run("by-reference", {}),
       "a step without a schema passed by reference takes the previous result"
     ).toBe("3 lines");
+    expect(
+      await engine.run("given-input", { extra: "e", seed: 42 }),
+      "a first step without a schema takes the workflow input as given"
+    ).toEqual({ extra: "e", out: 42 });
+    expect(given, "what the first step was given").toEqual([
+      { extra: "e", seed: 42 },
+    ]);
+    await expect(
+      engine.run("given-input", { extra: 5, seed: 42 }),
+      "a key a later schema names is still validated"
+    ).rejects.toThrow(EXPECTED_STRING);
   });
 
   it("rejects conflicting input key types and incompatible stage outputs at compile time", () => {

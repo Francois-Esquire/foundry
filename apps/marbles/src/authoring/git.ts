@@ -6,9 +6,10 @@ import type {
   WorktreeOptions,
 } from "@foundry/workspaces";
 import { workspace } from "~/authoring/resources";
-import { activeHost } from "~/authoring/runtime";
+import { activeHost, instanceRuntime } from "~/authoring/runtime";
 import type { CommandResult, Exec, ExecOptions } from "~/lib/commands";
 import {
+  activeRunEnvironment,
   activeRunId,
   activeRunSandboxConfigured,
   activeRunWorktree,
@@ -33,7 +34,6 @@ import {
   type WorktreeEvent,
   worktreeEvent,
 } from "~/lib/events/source";
-import { runInWorktree } from "~/lib/managers/scoped-worktrees";
 import {
   bindWorkspaceMethods,
   DISPOSE_EPHEMERAL_WORKSPACE,
@@ -309,7 +309,10 @@ export const worktree: WorktreeResource = Object.freeze(
         const body = typeof first === "function" ? first : second;
         const options = typeof first === "function" ? undefined : first;
         if (body !== undefined) {
-          return await runInWorktree(
+          const workspaces =
+            activeRunEnvironment()?.workspaces ??
+            (await instanceRuntime()).workspaces;
+          return await workspaces.inWorktree(
             workspace.current.git,
             options ?? {},
             async (cut) => await body(cut)

@@ -325,6 +325,25 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
 
     const cmdStep = step("cmd-step").exec("echo from-step-exec");
 
+    let heldBox: typeof sandbox.current = null;
+    const held: Record<string, unknown> = {};
+    const readHeldBox = async () => ({
+      hasDiff: heldBox?.diff !== undefined,
+      id: heldBox?.id,
+      image: heldBox?.image,
+      ran: (await heldBox?.exec(["echo", "held"]))?.stdout,
+      status: heldBox?.status,
+    });
+    const otherBoxChild = step("other-box-child")
+      .config({ sandbox: { image: "img:child" } })
+      .do(async () => {
+        await sandbox.current?.exec(["echo", "child"]);
+        return { ...(await readHeldBox()), ownId: sandbox.current?.id };
+      });
+    const noBoxChild = step("no-box-child")
+      .config({ sandbox: false })
+      .do(readHeldBox);
+
     const ownBoxStep = step("own-box-step")
       .config({ sandbox: { image: "img:own" } })
       .do(async () => {
@@ -336,6 +355,9 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
         const firstUse = box.exec(["echo", "own"]);
         const booting = { id: box.id, status: box.status };
         await firstUse;
+        heldBox = box;
+        held.other = await run.invoke(otherBoxChild);
+        held.none = await run.invoke(noBoxChild);
         return {
           after: { id: box.id, status: box.status },
           before,
@@ -506,6 +528,32 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
       driver.handles.find((h) => h.spec.image === "img:own")?.commands,
       "the step's own container ran the first operation"
     ).toEqual(expect.arrayContaining([["echo", "own"]]));
+    const heldByChild = {
+      hasDiff: false,
+      id: wfOutput.own.boxId,
+      image: "img:own",
+      ran: "sandbox:echo held",
+      status: "running",
+    };
+    expect(
+      held.other,
+      "a sandbox.current held across a child with another sandbox stays the parent's"
+    ).toEqual({
+      ...heldByChild,
+      ownId: expect.not.stringMatching(heldByChild.id ?? ""),
+    });
+    expect(
+      held.none,
+      "a sandbox.current held across a child with sandbox: false stays the parent's"
+    ).toEqual(heldByChild);
+    expect(
+      driver.handles.find((h) => h.spec.image === "img:own")?.commands,
+      "operations on the held sandbox run in the parent's container"
+    ).toEqual([
+      ["echo", "own"],
+      ["echo", "held"],
+      ["echo", "held"],
+    ]);
     expect(
       wfOutput.currentIsWorkflowBox,
       "a later step reads the inherited workflow sandbox as running"
@@ -536,8 +584,8 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
 
     expect(
       driver.handles.length,
-      "one workflow box, extraBox, and the step's own box"
-    ).toBe(3);
+      "one workflow box, extraBox, the step's own box, and its child's box"
+    ).toBe(4);
     const extraContainer = driver.handles.find(
       (h) => h.spec.image === "img:extra"
     );

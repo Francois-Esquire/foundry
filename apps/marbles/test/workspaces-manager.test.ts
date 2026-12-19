@@ -16,7 +16,6 @@ import {
   localWorkspaces,
   nodeGitAt,
 } from "~/host/workspaces";
-import { runInWorktree } from "~/lib/managers/scoped-worktrees";
 import { WorkspacesManager } from "~/lib/managers/workspaces";
 import type { ExecutionContext } from "~/lib/runs/context";
 import { activeContext } from "~/lib/runs/context";
@@ -48,7 +47,7 @@ it("runs a worktree callback as its own engine's work inside another engine's ru
   const foreign = { bindings: { context: theirs }, cwd: "/elsewhere" };
   try {
     const seen = await current.run(foreign as unknown as Current, () =>
-      runInWorktree(manager.current.git, { base: "main" }, () =>
+      manager.inWorktree(manager.current.git, { base: "main" }, () =>
         Promise.resolve({
           context: activeContext(),
           store: current.getStore(),
@@ -79,7 +78,7 @@ it("keeps its own run and moves it into the worktree", async () => {
   const own = { bindings: { context: mine }, cwd: root };
   try {
     const seen = await current.run(own as unknown as Current, () =>
-      runInWorktree(manager.current.git, { base: "main" }, (worktree) =>
+      manager.inWorktree(manager.current.git, { base: "main" }, (worktree) =>
         Promise.resolve({ root: worktree.root, store: current.getStore() })
       )
     );

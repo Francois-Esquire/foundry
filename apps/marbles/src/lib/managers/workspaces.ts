@@ -7,11 +7,11 @@ import type {
   WorkspaceDefinition,
   WorkspaceGit,
   WorkspaceHandle,
+  WorkspaceWorktree,
   WorktreeOptions,
 } from "~/lib/definitions/types";
 import { withinDurableContext } from "~/lib/durable";
 import { type WorktreeEvent, worktreeEvent } from "~/lib/events/source";
-import { scopedWorktrees } from "~/lib/managers/scoped-worktrees";
 import {
   bindWorkspaceMethods,
   DISPOSE_EPHEMERAL_WORKSPACE,
@@ -19,6 +19,7 @@ import {
 import type { ExecutionContext } from "~/lib/runs/context";
 import { withinContext } from "~/lib/runs/context";
 import { current } from "~/lib/runs/scope";
+import { resolvePath } from "~/lib/shared/paths";
 
 export type PortableWorkspace = Pick<
   PackageWorkspace,
@@ -58,49 +59,10 @@ export interface WorkspacesDeps {
   readonly worktreeHome?: string;
 }
 
-const WINDOWS_ABSOLUTE = /^[a-zA-Z]:[\\/]/;
-
-function isAbsolutePath(path: string): boolean {
-  return (
-    path.startsWith("/") || path.startsWith("\\") || WINDOWS_ABSOLUTE.test(path)
-  );
-}
-
-function normalizePosix(path: string): string {
-  const absolute = path.startsWith("/");
-  const segments: string[] = [];
-  for (const segment of path.split("/")) {
-    if (segment === "" || segment === ".") {
-      continue;
-    }
-    if (segment === "..") {
-      if (segments.length > 0 && segments.at(-1) !== "..") {
-        segments.pop();
-      } else if (!absolute) {
-        segments.push("..");
-      }
-    } else {
-      segments.push(segment);
-    }
-  }
-  const joined = segments.join("/");
-  if (absolute) {
-    return `/${joined}`;
-  }
-  return joined || ".";
-}
-
-function resolveWorkspacePath(root: string, target: string): string {
-  const raw = isAbsolutePath(target) ? target : `${root}/${target}`;
-  return normalizePosix(raw.replaceAll("\\", "/"));
-}
-
 function wrapGit<G extends WorkspaceGit>(
   target: G,
   worktreeHome: string | undefined,
-  context: ExecutionContext | undefined,
-  ensureDir: ((path: string) => void) | undefined,
-  onWorktreeEvent: ((event: WorktreeEvent) => Promise<void>) | undefined
+  ensureDir: ((path: string) => void) | undefined
 ): G {
   const withHome = (options: WorktreeOptions = {}): WorktreeOptions => {
     const home = options.home ?? worktreeHome;
@@ -111,7 +73,7 @@ function wrapGit<G extends WorkspaceGit>(
     return { ...options, home };
   };
   const wrap = <W extends WorkspaceGit>(worktree: W) =>
-    wrapGit(worktree, worktreeHome, context, ensureDir, onWorktreeEvent);
+    wrapGit(worktree, worktreeHome, ensureDir);
   const overrides: Partial<WorkspaceGit> = {
     openWorktree: async (path, options) =>
       wrap(await target.openWorktree(path, options)),
@@ -119,7 +81,7 @@ function wrapGit<G extends WorkspaceGit>(
       wrap(await target.worktree(withHome(options))),
     worktrees: async () => (await target.worktrees()).map(wrap),
   };
-  const wrapped = new Proxy(target, {
+  return new Proxy(target, {
     get(object, property) {
       if (Object.hasOwn(overrides, property)) {
         return Reflect.get(overrides, property);
@@ -128,9 +90,127 @@ function wrapGit<G extends WorkspaceGit>(
       return typeof value === "function" ? value.bind(object) : value;
     },
   });
-  scopedWorktrees.set(wrapped, async (options, body) => {
-    const worktree = await target.worktree(withHome(options));
-    const cut = wrap(worktree);
+}
+
+function handle(
+  root: string,
+  loaded: () => Promise<PortableWorkspace>,
+  gitOf: () => WorkspaceGit | undefined,
+  worktreeHome: string | undefined,
+  ensureDir: ((path: string) => void) | undefined
+): WorkspaceHandle {
+  const target: Record<string | symbol, unknown> = { root };
+  bindWorkspaceMethods(target, loaded);
+  Object.defineProperty(target, "git", {
+    enumerable: true,
+    get() {
+      const found = gitOf();
+      if (!found) {
+        throw new Error(
+          `${root} is not a git repository; workspaces.*.git needs one`
+        );
+      }
+      return wrapGit(found, worktreeHome, ensureDir);
+    },
+  });
+  return target as unknown as WorkspaceHandle;
+}
+
+export class WorkspacesManager implements ScopedWorkspaces {
+  readonly #deps: WorkspacesDeps;
+  readonly current: WorkspaceHandle;
+
+  constructor(deps: WorkspacesDeps) {
+    this.#deps = deps;
+    let currentLoaded: Promise<PortableWorkspace> | undefined;
+    this.current = handle(
+      deps.root,
+      () => {
+        currentLoaded ??= this.#load(".");
+        return currentLoaded;
+      },
+      () => deps.gitAt?.(deps.root),
+      deps.worktreeHome,
+      deps.ensureDir
+    );
+  }
+
+  get system(): WorkspaceCatalogue {
+    if (this.#deps.catalogue === undefined) {
+      throw new Error(
+        "workspaces catalogue is not configured; provide options.workspaces"
+      );
+    }
+    return this.#deps.catalogue;
+  }
+
+  get root(): string {
+    return this.#deps.root;
+  }
+
+  gitAt(root: string): WorkspaceGit | undefined {
+    const resolved = resolvePath(this.#deps.root, root);
+    const git = this.#deps.gitAt?.(resolved);
+    return git === undefined
+      ? undefined
+      : wrapGit(git, this.#deps.worktreeHome, this.#deps.ensureDir);
+  }
+
+  handleFor(root: string, gitOverride?: WorkspaceGit): WorkspaceHandle {
+    const resolved = resolvePath(this.#deps.root, root);
+    let cached: Promise<PortableWorkspace> | undefined;
+    return handle(
+      resolved,
+      () => {
+        cached ??= this.#load(resolved);
+        return cached;
+      },
+      () => gitOverride ?? this.#deps.gitAt?.(resolved),
+      this.#deps.worktreeHome,
+      this.#deps.ensureDir
+    );
+  }
+
+  #load(path: string): Promise<PortableWorkspace> {
+    return this.system.load({
+      path: resolvePath(this.#deps.root, path),
+    });
+  }
+
+  async load(
+    ref: WorkspaceDefinition | { readonly path: string }
+  ): Promise<LoadedWorkspace> {
+    const workspace = await this.#load(ref.path);
+    const loaded = Object.assign(
+      handle(
+        workspace.root,
+        () => Promise.resolve(workspace),
+        () => workspace.git,
+        this.#deps.worktreeHome,
+        this.#deps.ensureDir
+      ),
+      { id: workspace.id, source: workspace.source }
+    );
+    Object.defineProperty(loaded, DISPOSE_EPHEMERAL_WORKSPACE, {
+      enumerable: false,
+      value: async () => {
+        if (typeof workspace.remove === "function") {
+          await workspace.remove().catch(() => workspace.close?.());
+        } else if (typeof workspace.close === "function") {
+          await workspace.close();
+        }
+      },
+    });
+    return loaded;
+  }
+
+  async inWorktree<T>(
+    git: WorkspaceGit,
+    options: WorktreeOptions,
+    body: (worktree: WorkspaceWorktree) => Promise<T>
+  ): Promise<T> {
+    const { context, onWorktreeEvent } = this.#deps;
+    const worktree = await git.worktree(options);
     const store = current.getStore();
     const ownRun =
       store !== undefined &&
@@ -153,11 +233,11 @@ function wrapGit<G extends WorkspaceGit>(
         withinDurableContext(
           [
             "workspace",
-            target.root,
+            git.root,
             "worktree",
             options.branch ?? options.base ?? "HEAD",
           ],
-          () => body(cut)
+          () => body(worktree)
         );
       return ownRun
         ? await current.run({ ...store, cwd: worktree.root }, run)
@@ -182,134 +262,6 @@ function wrapGit<G extends WorkspaceGit>(
         );
       }
     }
-  });
-  return wrapped;
-}
-
-function handle(
-  root: string,
-  loaded: () => Promise<PortableWorkspace>,
-  gitOf: () => WorkspaceGit | undefined,
-  worktreeHome: string | undefined,
-  context: ExecutionContext | undefined,
-  ensureDir: ((path: string) => void) | undefined,
-  onWorktreeEvent: ((event: WorktreeEvent) => Promise<void>) | undefined
-): WorkspaceHandle {
-  const target: Record<string | symbol, unknown> = { root };
-  bindWorkspaceMethods(target, loaded);
-  Object.defineProperty(target, "git", {
-    enumerable: true,
-    get() {
-      const found = gitOf();
-      if (!found) {
-        throw new Error(
-          `${root} is not a git repository; workspaces.*.git needs one`
-        );
-      }
-      return wrapGit(found, worktreeHome, context, ensureDir, onWorktreeEvent);
-    },
-  });
-  return target as unknown as WorkspaceHandle;
-}
-
-export class WorkspacesManager implements ScopedWorkspaces {
-  readonly #deps: WorkspacesDeps;
-  readonly current: WorkspaceHandle;
-
-  constructor(deps: WorkspacesDeps) {
-    this.#deps = deps;
-    let currentLoaded: Promise<PortableWorkspace> | undefined;
-    this.current = handle(
-      deps.root,
-      () => {
-        currentLoaded ??= this.#load(".");
-        return currentLoaded;
-      },
-      () => deps.gitAt?.(deps.root),
-      deps.worktreeHome,
-      deps.context,
-      deps.ensureDir,
-      deps.onWorktreeEvent
-    );
-  }
-
-  get system(): WorkspaceCatalogue {
-    if (this.#deps.catalogue === undefined) {
-      throw new Error(
-        "workspaces catalogue is not configured; provide options.workspaces"
-      );
-    }
-    return this.#deps.catalogue;
-  }
-
-  get root(): string {
-    return this.#deps.root;
-  }
-
-  gitAt(root: string): WorkspaceGit | undefined {
-    const resolved = resolveWorkspacePath(this.#deps.root, root);
-    const git = this.#deps.gitAt?.(resolved);
-    return git === undefined
-      ? undefined
-      : wrapGit(
-          git,
-          this.#deps.worktreeHome,
-          this.#deps.context,
-          this.#deps.ensureDir,
-          this.#deps.onWorktreeEvent
-        );
-  }
-
-  handleFor(root: string, gitOverride?: WorkspaceGit): WorkspaceHandle {
-    const resolved = resolveWorkspacePath(this.#deps.root, root);
-    let cached: Promise<PortableWorkspace> | undefined;
-    return handle(
-      resolved,
-      () => {
-        cached ??= this.#load(resolved);
-        return cached;
-      },
-      () => gitOverride ?? this.#deps.gitAt?.(resolved),
-      this.#deps.worktreeHome,
-      this.#deps.context,
-      this.#deps.ensureDir,
-      this.#deps.onWorktreeEvent
-    );
-  }
-
-  #load(path: string): Promise<PortableWorkspace> {
-    return this.system.load({
-      path: resolveWorkspacePath(this.#deps.root, path),
-    });
-  }
-
-  async load(
-    ref: WorkspaceDefinition | { readonly path: string }
-  ): Promise<LoadedWorkspace> {
-    const workspace = await this.#load(ref.path);
-    const loaded = Object.assign(
-      handle(
-        workspace.root,
-        () => Promise.resolve(workspace),
-        () => workspace.git,
-        this.#deps.worktreeHome,
-        this.#deps.context,
-        this.#deps.ensureDir,
-        this.#deps.onWorktreeEvent
-      ),
-      { id: workspace.id, source: workspace.source }
-    );
-    Object.defineProperty(loaded, DISPOSE_EPHEMERAL_WORKSPACE, {
-      enumerable: false,
-      value: async () => {
-        if (typeof workspace.remove === "function") {
-          await workspace.remove().catch(() => workspace.close?.());
-        } else if (typeof workspace.close === "function") {
-          await workspace.close();
-        }
-      },
-    });
-    return loaded;
   }
 
   scoped(_args?: ManagerArgs): ScopedWorkspaces {

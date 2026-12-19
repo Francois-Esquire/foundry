@@ -299,25 +299,18 @@ export class ResourceView {
   }
 
   async artifactFiles(
-    id: string,
-    workspaceId?: string
+    contentId: Artifact["contentId"],
+    workspaceId: string
   ): Promise<readonly ArtifactFile[]> {
-    const owner =
-      workspaceId ??
-      (await recordAttributions(this.#database, "artifact", [id])).get(id);
-    if (owner === undefined) {
+    if (contentId === null) {
       return [];
     }
     const store = new SqliteArtifactStore({
       database: this.#database,
-      scope: owner,
+      scope: workspaceId,
     });
     return asBusy(async () => {
-      const [artifact] = await artifactRecords(this.#database, owner, id);
-      if (artifact === undefined || artifact.contentId === null) {
-        return [];
-      }
-      const content = await store.getContent(artifact.contentId);
+      const content = await store.getContent(contentId);
       const files: ArtifactFile[] = [];
       for (const [path, node] of Object.entries(content?.tree ?? {})) {
         if (node.type === "file") {

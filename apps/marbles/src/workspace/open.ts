@@ -5,7 +5,6 @@ import { Catalog, type ModuleSource } from "~/authoring/catalog";
 import { configOf } from "~/authoring/config";
 import {
   isAgent,
-  isDefinition,
   isMonitorRecord,
   isObserver,
   isSchedule,
@@ -20,6 +19,7 @@ import { readDatabase } from "~/database/open";
 import { WorkspaceRegistry } from "~/database/workspaces";
 import { environmentSnapshot } from "~/host/environment";
 import { stateDatabase } from "~/layout";
+import { isDefinition } from "~/lib/definitions";
 import type { Engine } from "~/lib/engine";
 import type { LogLevel, LogOrigin } from "~/lib/shared/log";
 import type { WorkspaceSourceKind } from "~/model/settings";

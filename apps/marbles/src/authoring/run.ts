@@ -8,7 +8,7 @@ import type { Enqueued, EnqueueOptions, Runnable } from "~/authoring/lock";
 import { declaredScopeOf } from "~/authoring/lock";
 import { ownRun, readingRuntime } from "~/authoring/runtime";
 import type { CommandResult, ExecOptions } from "~/lib/commands";
-import type { AnyDefinition } from "~/lib/definitions";
+import { isDefinition } from "~/lib/definitions";
 import {
   abortActiveRun,
   activeRunCwd,
@@ -96,14 +96,6 @@ function checkedId(runId: unknown): string {
     throw new TypeError("run.get(): give it a run id");
   }
   return runId;
-}
-
-function isDefinition(value: unknown): value is AnyDefinition {
-  if (typeof value !== "object" || value === null) {
-    return false;
-  }
-  const kind: unknown = Reflect.get(value, "kind");
-  return kind === "step" || kind === "workflow";
 }
 
 const ask: Ask = Object.freeze({

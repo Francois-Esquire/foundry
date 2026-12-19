@@ -22,9 +22,7 @@ import { ambient } from "~/lib/async-context";
 import type { ManagerArgs } from "~/lib/definitions/bindings";
 import {
   activeRunArtifact,
-  activeRunSandbox,
-  activeRunSandboxSpec,
-  activeRunSandboxState,
+  activeRunEnvironment,
   requireRunArtifact,
 } from "~/lib/definitions/context";
 import { normalizeSettings } from "~/lib/definitions/output";
@@ -74,6 +72,7 @@ import {
   AMBIENT_ARTIFACT_RESOURCE,
   isArtifactDefinition,
 } from "~/lib/runs/artifact";
+import type { RunEnvironment } from "~/lib/runs/environment";
 import { sha256HexSync } from "~/lib/shared/hash";
 import { jsonData } from "~/lib/shared/json-data";
 
@@ -423,25 +422,28 @@ export const sandbox: SandboxResource = Object.assign(
   }
 );
 
-async function startedRunSandbox(): Promise<SandboxHandle> {
-  const handle = await activeRunSandbox();
-  if (handle === null) {
-    throw new Error("sandbox.current: no sandbox is active for this run");
-  }
-  return handle;
-}
-
-const currentSandboxes = new WeakMap<object, CurrentSandbox>();
+const currentSandboxes = new WeakMap<RunEnvironment, CurrentSandbox>();
 
 function currentSandbox(): CurrentSandbox | null {
-  const spec = activeRunSandboxSpec();
-  if (spec === null) {
+  const environment = activeRunEnvironment();
+  const spec = environment?.sandboxSpec ?? null;
+  if (environment === undefined || spec === null) {
     return null;
   }
-  let handle = currentSandboxes.get(spec);
+  let handle = currentSandboxes.get(environment);
   if (handle === undefined) {
-    handle = lazySandboxHandle(spec, startedRunSandbox, activeRunSandboxState);
-    currentSandboxes.set(spec, handle);
+    handle = lazySandboxHandle(
+      spec,
+      async () => {
+        const started = await environment.sandbox();
+        if (started === null) {
+          throw new Error("sandbox.current: no sandbox is active for this run");
+        }
+        return started;
+      },
+      () => environment.sandboxState
+    );
+    currentSandboxes.set(environment, handle);
   }
   return handle;
 }

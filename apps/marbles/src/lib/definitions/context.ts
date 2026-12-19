@@ -8,16 +8,13 @@ import type {
   ApprovalRequest,
   ArtifactRef,
   ArtifactVersion,
-  CurrentSandboxState,
   FeedArtifactInput,
   FeedPostInput,
   OpenWorktreeOptions,
   Question,
   RunArtifact,
   RunArtifactLink,
-  SandboxDefinition,
   SandboxHandle,
-  SandboxSpec,
   SessionRef,
   WorkspaceWorktree,
   WorktreeConnectTarget,
@@ -182,7 +179,7 @@ export function activeRunStats(): RunStats {
   return activeRunSessionTracker()?.stats() ?? emptyRunStats();
 }
 
-function activeRunEnvironment(): RunEnvironment | undefined {
+export function activeRunEnvironment(): RunEnvironment | undefined {
   const store = ambient.currentRun.get();
   return (
     store?.environment ??
@@ -359,14 +356,6 @@ export async function withConnectedWorktree<T>(
 
 export function activeRunSandboxConfigured(): boolean {
   return activeRunEnvironment()?.sandboxConfigured ?? false;
-}
-
-export function activeRunSandboxSpec(): SandboxDefinition | SandboxSpec | null {
-  return activeRunEnvironment()?.sandboxSpec ?? null;
-}
-
-export function activeRunSandboxState(): CurrentSandboxState | null {
-  return activeRunEnvironment()?.sandboxState ?? null;
 }
 
 export function activeRunCwd(): string | null {

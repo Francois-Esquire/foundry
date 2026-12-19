@@ -24,6 +24,7 @@ import { persistentMetaOf } from "~/lib/managers/sandbox-policy";
 import type { SandboxesManager } from "~/lib/managers/sandboxes";
 import type { WorkspacesManager } from "~/lib/managers/workspaces";
 import type { Ledger } from "~/lib/runs/ledger";
+import { resolvePath } from "~/lib/shared/paths";
 
 export type EnvironmentOutcome =
   | "complete"
@@ -57,43 +58,6 @@ function isConnectedPolicy(
   policy: WorktreePolicy
 ): policy is ConnectedWorktreePolicy {
   return "connect" in policy && policy.connect !== undefined;
-}
-
-const WINDOWS_ABSOLUTE = /^[a-zA-Z]:[\\/]/;
-
-function isAbsolutePath(path: string): boolean {
-  return (
-    path.startsWith("/") || path.startsWith("\\") || WINDOWS_ABSOLUTE.test(path)
-  );
-}
-
-function normalizePosix(path: string): string {
-  const absolute = path.startsWith("/");
-  const segments: string[] = [];
-  for (const segment of path.split("/")) {
-    if (segment === "" || segment === ".") {
-      continue;
-    }
-    if (segment === "..") {
-      if (segments.length > 0 && segments.at(-1) !== "..") {
-        segments.pop();
-      } else if (!absolute) {
-        segments.push("..");
-      }
-    } else {
-      segments.push(segment);
-    }
-  }
-  const joined = segments.join("/");
-  if (absolute) {
-    return `/${joined}`;
-  }
-  return joined || ".";
-}
-
-function resolvePath(root: string, target: string): string {
-  const raw = isAbsolutePath(target) ? target : `${root}/${target}`;
-  return normalizePosix(raw.replaceAll("\\", "/"));
 }
 
 function normalizeWorktree(
@@ -173,6 +137,7 @@ export interface RunEnvironment {
   sharedInstance(definition: SandboxDefinition): Promise<SandboxHandle>;
   readonly workspace: WorkspaceHandle;
   readonly workspaceRoot: string;
+  readonly workspaces: WorkspacesManager;
   readonly worktree: WorkspaceWorktree | null;
   readonly worktreeOwned: boolean;
 }
@@ -1009,6 +974,7 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
       return workspaces.handleFor(currentCwd(), currentWorktree() ?? undefined);
     },
     workspaceRoot,
+    workspaces,
     get worktree() {
       return currentWorktree();
     },

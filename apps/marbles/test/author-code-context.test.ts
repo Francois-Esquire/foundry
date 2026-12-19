@@ -14,7 +14,6 @@ import { dispose, setHost } from "~/authoring/runtime";
 import { tasks } from "~/authoring/tasks";
 import type { StepRecord } from "~/lib/definitions";
 import type { Engine } from "~/lib/engine";
-import { runInWorktree } from "~/lib/managers/scoped-worktrees";
 import { activeContext } from "~/lib/runs/context";
 import { BackgroundRuns } from "~/workspace/background-runs";
 import { hostTasks } from "~/workspace/open";
@@ -196,7 +195,7 @@ it("runs every author function as its engine's work, through every public entry"
     entry = "outside a run";
     await generate(ANSWER);
     await run.invoke(direct);
-    await runInWorktree(
+    await engine.workspaces.inWorktree(
       engine.workspaces.current.git,
       { base: "main" },
       async () => {
