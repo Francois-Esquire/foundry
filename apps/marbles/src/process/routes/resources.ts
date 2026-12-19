@@ -474,24 +474,22 @@ export function resourceCommands(
         workspace
       );
       const { contentId } = artifact;
-      const store = new SqliteArtifactStore({ database, scope: workspaceId });
       const file =
         contentId === null
           ? null
           : await asBusy(() =>
               new Artifacts({
                 files: blobFiles(artifactBlobs(artifactsDir, workspaceId)),
-                store,
+                store: new SqliteArtifactStore({
+                  database,
+                  scope: workspaceId,
+                }),
               }).readFile(contentId, path)
             );
       if (file === null) {
-        const content =
-          contentId === null
-            ? null
-            : await asBusy(() => store.getContent(contentId));
-        const paths = Object.entries(content?.tree ?? {})
-          .filter(([, node]) => node.type === "file")
-          .map(([filePath]) => filePath);
+        const paths = (
+          await viewFor(workspaceId).artifactFiles(contentId, workspaceId)
+        ).map((entry) => entry.path);
         throw new DaemonCommandError(
           "not_found",
           `artifact "${id}" has no file "${path}"`,

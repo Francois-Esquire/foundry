@@ -268,10 +268,12 @@ function isSuspendError(error: unknown): boolean {
 
 interface WorktreeEnvironmentRequest {
   readonly adopt?: WorkspaceWorktree;
-  readonly connect: WorktreeConnectTarget;
-  readonly sameRepository?: boolean;
   readonly segment: string;
   readonly word: string;
+  readonly worktree?: {
+    readonly connect: WorktreeConnectTarget;
+    readonly sameRepository?: boolean;
+  };
 }
 
 async function withinWorktreeEnvironment<T>(
@@ -280,7 +282,7 @@ async function withinWorktreeEnvironment<T>(
   request: WorktreeEnvironmentRequest,
   body: (worktree: WorkspaceWorktree) => Promise<T> | T
 ): Promise<T> {
-  const { adopt, connect, sameRepository, segment, word } = request;
+  const { adopt, segment, word, worktree } = request;
   const parentEnv =
     store.environment ??
     ambient.currentWorkflow.get()?.environment ??
@@ -290,10 +292,7 @@ async function withinWorktreeEnvironment<T>(
     ...(adopt === undefined ? {} : { adopt }),
     config: {
       ...(parentEnv === undefined ? {} : { sandbox: parentSandbox ?? false }),
-      worktree: {
-        connect,
-        ...(sameRepository === undefined ? {} : { sameRepository }),
-      },
+      ...(worktree === undefined ? {} : { worktree }),
     },
     kind: "connect",
     name: word,
@@ -305,7 +304,8 @@ async function withinWorktreeEnvironment<T>(
   const bound = childEnv.worktree;
   if (bound === null) {
     await childEnv.dispose("failed").catch(() => undefined);
-    const label = typeof connect === "string" ? connect : connect.root;
+    const target = worktree?.connect;
+    const label = typeof target === "object" ? target.root : target;
     throw new Error(`${word}() failed to connect to "${label}"`);
   }
   store.scope.registerEnvironment(childEnv);
@@ -364,12 +364,14 @@ export async function withConnectedWorktree<T>(
     store,
     createEnvironment,
     {
-      connect: target,
-      ...(options?.sameRepository === undefined
-        ? {}
-        : { sameRepository: options.sameRepository }),
       segment: `$connect-${occurrence}`,
       word: "worktree.connect",
+      worktree: {
+        connect: target,
+        ...(options?.sameRepository === undefined
+          ? {}
+          : { sameRepository: options.sameRepository }),
+      },
     },
     (connected) =>
       withinDurableContext(
@@ -398,7 +400,6 @@ export async function withCreatedWorktree<T>(
     createEnvironment,
     {
       adopt: created,
-      connect: created.root,
       segment: `$create-${occurrence}`,
       word: "worktree.create",
     },

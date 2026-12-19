@@ -46,6 +46,7 @@ export interface Current {
   readonly cwd: string;
   readonly environment?: RunEnvironment;
   readonly frame: Frame;
+  readonly onAwaitStep?: () => void;
   readonly run: (definition: AnyDefinition, input: unknown) => Promise<unknown>;
   readonly scope: RunScope;
   readonly stepContext?: StepContext;

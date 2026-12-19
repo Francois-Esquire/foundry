@@ -40,6 +40,26 @@ export const summarize = step("summarize")
   }));
 ```
 
+A step with no schema can state its input and output types as type arguments,
+in either form:
+
+```ts
+import { step } from "@foundry.sh/marbles";
+
+export const total = step<{ items: number[] }, number>(
+  "total",
+  ({ items }) => items.length
+);
+
+export const longest = step<{ items: number[] }, number>("longest").do(
+  ({ items }) => Math.max(...items)
+);
+```
+
+The type arguments are checked at compile time only: nothing validates the
+input when the step runs, and they add nothing to a workflow's input schema.
+Use `.input(schema)` to validate; a schema's types replace the type arguments.
+
 - **Name every step.** `step` requires a name as its first argument.
 - **Export to register.** Export every launchable step (`export const ...`).
   Internal helper steps used inside an exported workflow do not need to be

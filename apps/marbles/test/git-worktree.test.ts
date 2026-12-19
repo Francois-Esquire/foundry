@@ -625,6 +625,26 @@ describe("top-level git and worktree resources", () => {
       );
 
       const created = await worktree.create(async (wt) => {
+        await expect(
+          worktree.connect(canonicalSecond),
+          "a create body refuses a bare connect to another worktree"
+        ).rejects.toThrow("already owns a workflow worktree");
+        await expect(
+          worktree.connect(wt.root),
+          "a create body refuses a bare connect to its own worktree"
+        ).rejects.toThrow("already owns a workflow worktree");
+        expect(
+          worktree.current?.root,
+          "a refused connect leaves the created worktree current"
+        ).toBe(wt.root);
+        expect(
+          await worktree.connect(canonicalSecond, () => worktree.current?.root),
+          "a scoped connect inside a create body binds its own worktree"
+        ).toBe(canonicalSecond);
+        expect(
+          worktree.current?.root,
+          "the created worktree is current again after a scoped connect"
+        ).toBe(wt.root);
         expect(
           await activeRunSandbox(),
           "created worktree body keeps the workflow sandbox"

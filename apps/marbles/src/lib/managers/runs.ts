@@ -6,7 +6,6 @@ import type { ExecutionRun } from "~/lib/executions/record";
 import type { ExecutionStatus } from "~/lib/executions/statuses";
 import type { DefinitionLaunch, Launched } from "~/lib/runs";
 import type { RunRecord } from "~/lib/runs/records";
-import type { Frame } from "~/lib/runs/scope";
 import { current } from "~/lib/runs/scope";
 
 export interface RunView {
@@ -56,10 +55,6 @@ export interface RunsSource {
 }
 
 const LAUNCH_KIND = "launch";
-
-export function reclaimLaunches(frame: Frame): void {
-  frame.counters.delete(LAUNCH_KIND);
-}
 
 interface RecordedLaunch {
   readonly definition: string;

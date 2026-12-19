@@ -6,12 +6,10 @@ import type { AnyDefinition, BoundDefinition, StepFn } from "~/lib/definitions";
 import type { HostBindings } from "~/lib/definitions/bindings";
 import { activeRunSignal, writeRunLog } from "~/lib/definitions/context";
 import { withinDurableContext } from "~/lib/durable";
-import { reclaimLaunches } from "~/lib/managers/runs";
 import type { WorkspaceCatalogue } from "~/lib/managers/workspaces";
 import type { Launch } from "~/lib/runs/launch";
 import { isLaunchTarget, launchTarget } from "~/lib/runs/launch";
 import { current } from "~/lib/runs/scope";
-import { HandlerLaunchError, handling } from "~/lib/schedule/handling";
 import type {
   MonitorFailure,
   MonitorFailureStage,
@@ -169,21 +167,36 @@ function hostOf(key: string, options: DetectorOptions): MonitorHost {
   return { ...store.scope.host, root: store.scope.cwd };
 }
 
-async function handle(
+class HandlerLaunchError extends TypeError {
+  constructor(key: string) {
+    super(
+      `monitor "${key}": a handler cannot return or await a step or workflow; pass it to .do(...) directly, or launch it from the handler with run.enqueue(...) (run.invoke(...) runs it inline)`
+    );
+  }
+}
+
+function handle(
   key: string,
   handler: MonitorHandler,
   context: MonitorContext
 ): Promise<unknown> {
-  const frame = current.getStore()?.frame;
-  if (frame === undefined) {
-    return await handler(context);
+  const store = current.getStore();
+  const guarded = async () => await handler(context);
+  if (store === undefined) {
+    return guarded();
   }
-  handling.set(frame, key);
-  try {
-    return await handler(context);
-  } finally {
-    handling.delete(frame);
-  }
+  return current.run(
+    {
+      ...store,
+      get cwd() {
+        return store.cwd;
+      },
+      onAwaitStep: () => {
+        throw new HandlerLaunchError(key);
+      },
+    },
+    guarded
+  );
 }
 
 export function handlerResponse(
@@ -191,10 +204,10 @@ export function handlerResponse(
   handler: MonitorHandler | MonitorTarget | Launch
 ): MonitorResponse {
   if (typeof handler !== "function") {
-    return () =>
-      isLaunchTarget(handler)
-        ? launchTarget(handler, `monitor "${key}"`)
-        : handler;
+    const launch = isLaunchTarget(handler)
+      ? launchTarget(handler, `monitor "${key}"`)
+      : handler;
+    return () => launch;
   }
   return async (context) => {
     const handled = await withinDurableContext(["monitor", key], () =>
@@ -293,10 +306,12 @@ async function runHandler(
   if (change === undefined) {
     return undefined;
   }
-  const frame = current.getStore()?.frame;
+  const counters = current.getStore()?.frame.counters ?? new Map();
+  const claimed = [...counters];
   for (let attempt = 0; ; attempt += 1) {
-    if (frame !== undefined) {
-      reclaimLaunches(frame);
+    counters.clear();
+    for (const [kind, count] of claimed) {
+      counters.set(kind, count);
     }
     try {
       return await respond({

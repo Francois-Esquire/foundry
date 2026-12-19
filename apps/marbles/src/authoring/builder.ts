@@ -50,15 +50,15 @@ import type {
   ChainedConflict,
   ChainedInput,
   Empty,
+  FirstConflict,
+  FirstInput,
   InputConflictError,
   MergeInputs,
-  NextConflict,
   PipelineStage,
   PipelineTarget,
   RecordBranchConflict,
   RecordInputs,
   RecordOutputs,
-  TargetInput,
   TargetOutput,
 } from "./pipeline-types";
 import { isPipelineTarget, unwrapTarget } from "./pipeline-types";
@@ -133,18 +133,31 @@ interface StepFields {
   readonly output?: StandardSchemaV1;
 }
 
-class StepBuilder<I = Empty, R = Empty, Ret = unknown, O = unknown> {
+type StepInputSource = "previous" | "schema" | "typed";
+
+type StepMark<N extends string, S extends StepInputSource> = S extends "schema"
+  ? { readonly name: N }
+  : { readonly input?: undefined; readonly name: N };
+
+class StepBuilder<
+  I = Empty,
+  R = Empty,
+  Ret = unknown,
+  O = unknown,
+  N extends string = string,
+  S extends StepInputSource = "previous",
+> {
   readonly #fields: StepFields;
 
   constructor(fields: StepFields) {
     this.#fields = fields;
   }
 
-  describe(text: string): StepBuilder<I, R, Ret, O> {
+  describe(text: string): StepBuilder<I, R, Ret, O, N, S> {
     return new StepBuilder({ ...this.#fields, description: text });
   }
 
-  config(config: StepConfig): StepBuilder<I, R, Ret, O> {
+  config(config: StepConfig): StepBuilder<I, R, Ret, O, N, S> {
     if (
       config.pool !== undefined &&
       (config.pool.length === 0 || config.pool.trim() !== config.pool)
@@ -166,22 +179,22 @@ class StepBuilder<I = Empty, R = Empty, Ret = unknown, O = unknown> {
     return new StepBuilder({ ...this.#fields, config });
   }
 
-  input<S extends StandardSchemaV1>(
-    schema: S
-  ): StepBuilder<Output<S>, Input<S>, Ret, O> {
+  input<Schema extends StandardSchemaV1>(
+    schema: Schema
+  ): StepBuilder<Output<Schema>, Input<Schema>, Ret, O, N, "schema"> {
     return new StepBuilder({ ...this.#fields, input: schema });
   }
 
-  output<S extends StandardSchemaV1>(
-    schema: S
-  ): StepBuilder<I, R, Input<S>, Output<S>> {
+  output<Schema extends StandardSchemaV1>(
+    schema: Schema
+  ): StepBuilder<I, R, Input<Schema>, Output<Schema>, N, S> {
     return new StepBuilder({ ...this.#fields, output: schema });
   }
 
   exec(
     command: string | ((input: I) => CommandLine | Promise<CommandLine>),
     options?: ExecOptions | ((input: I) => ExecOptions | Promise<ExecOptions>)
-  ): StepDefinition<I, CommandResult, R> {
+  ): StepDefinition<I, CommandResult, R> & StepMark<N, S> {
     const run =
       typeof command === "string"
         ? templateCommand(command, this.#fields)
@@ -208,16 +221,26 @@ class StepBuilder<I = Empty, R = Empty, Ret = unknown, O = unknown> {
       ...(fields.input === undefined ? {} : { input: fields.input }),
       kind: "step",
     });
-    return tagged(definition, undefined, sourceText);
+    return tagged(definition, undefined, sourceText) as StepDefinition<
+      I,
+      CommandResult,
+      R
+    > &
+      StepMark<N, S>;
   }
 
+  do<X extends Ret | Bail<unknown>, P = Empty>(
+    this: StepBuilder<Empty, Empty, Ret, O, N, "previous">,
+    fn: StepFn<P, X>
+  ): StepDefinition<P, Produces<O, Exclude<X, Bail<unknown>>>, P> &
+    StepMark<N, "previous">;
   do<X extends Ret | Bail<unknown>>(
     fn: StepFn<I, X>
-  ): StepDefinition<I, Produces<O, Exclude<X, Bail<unknown>>>, R> {
+  ): StepDefinition<I, Produces<O, Exclude<X, Bail<unknown>>>, R> &
+    StepMark<N, S>;
+  do(fn: StepFn<never, unknown>): unknown {
     const { config, description, input, name, output } = this.#fields;
-    const definition = lockable<
-      StepDefinition<I, Produces<O, Exclude<X, Bail<unknown>>>, R>
-    >({
+    const definition = lockable<StepDefinition<never>>({
       ...(config === undefined ? {} : { config }),
       ...(description === undefined ? {} : { description }),
       fn,
@@ -269,17 +292,19 @@ function templateCommand(
 export function step<I = Empty, X = unknown, const N extends string = string>(
   name: N,
   fn: StepFn<I, X>
-): StepDefinition<I, Exclude<X, Bail<unknown>>, I> & {
-  readonly input?: undefined;
-  readonly name: N;
-};
-export function step(name: string): StepBuilder;
+): StepDefinition<I, Exclude<X, Bail<unknown>>, I> & StepMark<N, "previous">;
+export function step<const N extends string>(
+  name: N
+): StepBuilder<Empty, Empty, unknown, unknown, N>;
+export function step<I, X = unknown, const N extends string = string>(
+  name: N
+): StepBuilder<I, I, X, X, N, "typed">;
 export function step(name: string, fn?: StepFn<never, unknown>): unknown {
   if (typeof name !== "string" || name.trim() === "") {
     throw new TypeError('step(): give it a name, as in step("Read diff")');
   }
   const builder = new StepBuilder({ name });
-  return fn === undefined ? builder : builder.do(fn as StepFn<Empty, unknown>);
+  return fn === undefined ? builder : builder.do(fn);
 }
 
 type InlineBranches<P> = Readonly<
@@ -382,31 +407,31 @@ class WorkflowBuilder<I = Empty, R = Empty> {
       Record<string, StepDefinition<I, unknown, I> | PipelineTarget>
     >,
   >(
-    branches: [RecordBranchConflict<R, B, Empty, I>] extends [never]
+    branches: [RecordBranchConflict<R, B, Empty, I, true>] extends [never]
       ? B
-      : InputConflictError<RecordBranchConflict<R, B, Empty, I>>
+      : InputConflictError<RecordBranchConflict<R, B, Empty, I, true>>
   ): WorkflowPipeline<
-    RecordInputs<I, B, Empty, I>,
+    RecordInputs<I, B, Empty, I, true>,
     RecordOutputs<B>,
-    RecordInputs<R, B, Empty, I>
+    RecordInputs<R, B, Empty, I, true>
   >;
   parallel<const B extends InlineArguments<I>>(
     ...branches: B | InlineArguments<I>
   ): WorkflowPipeline<I, ArgumentOutputs<B>, R>;
   parallel<const B extends BranchArguments<I>>(
     ...branches: [
-      RecordBranchConflict<R, ArgumentRecord<B>, Empty, I>,
+      RecordBranchConflict<R, ArgumentRecord<B>, Empty, I, true>,
     ] extends [never]
       ? B | BranchArguments<I>
       : [
           InputConflictError<
-            RecordBranchConflict<R, ArgumentRecord<B>, Empty, I>
+            RecordBranchConflict<R, ArgumentRecord<B>, Empty, I, true>
           >,
         ]
   ): WorkflowPipeline<
-    RecordInputs<I, ArgumentRecord<B>, Empty, I>,
+    RecordInputs<I, ArgumentRecord<B>, Empty, I, true>,
     ArgumentOutputs<B>,
-    RecordInputs<R, ArgumentRecord<B>, Empty, I>
+    RecordInputs<R, ArgumentRecord<B>, Empty, I, true>
   >;
   parallel(...branches: readonly unknown[]): unknown {
     return finishPipeline(this.#fields, [toParallelStage(branches)]);
@@ -414,13 +439,13 @@ class WorkflowBuilder<I = Empty, R = Empty> {
 
   next<X>(target: StepDefinition<I, X, I>): WorkflowPipeline<I, X, R>;
   next<T extends PipelineTarget>(
-    target: [NextConflict<R, Empty, T>] extends [never]
+    target: [FirstConflict<R, I, T>] extends [never]
       ? T
-      : InputConflictError<NextConflict<R, Empty, T>>
+      : InputConflictError<FirstConflict<R, I, T>>
   ): WorkflowPipeline<
-    MergeInputs<I, TargetInput<T>>,
+    MergeInputs<I, FirstInput<I, T>>,
     TargetOutput<T>,
-    MergeInputs<R, TargetInput<T>>
+    MergeInputs<R, FirstInput<I, T>>
   >;
   next(target: unknown): unknown {
     return finishPipeline(this.#fields, [toNextStage(target)]);

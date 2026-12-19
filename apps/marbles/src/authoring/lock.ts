@@ -11,7 +11,6 @@ import type {
   WorkflowRecord,
 } from "~/lib/definitions";
 import { BOUND_DEFINITION } from "~/lib/definitions";
-import { refuseStepInMonitorHandler } from "~/lib/schedule/handling";
 
 export interface EnqueueOptions {
   readonly key?: string;
@@ -35,6 +34,10 @@ export function declaredScopeOf(definition: AnyDefinition): Scope | undefined {
 }
 
 export interface Bindable<R, O> {
+  with<const B extends Partial<R>>(
+    this: { readonly input?: undefined; readonly kind: "step" },
+    input: B & { readonly [K in keyof B]: K extends keyof R ? R[K] : never }
+  ): BoundDefinition<RemainingInput<R, B>, O> & { readonly input?: undefined };
   with<const B extends Partial<R>>(
     input: B & { readonly [K in keyof B]: K extends keyof R ? R[K] : never }
   ): BoundDefinition<RemainingInput<R, B>, O>;
@@ -97,9 +100,7 @@ export function lockable<D extends AnyDefinition>(
       configurable: true,
       get: () => {
         const running = ownRun();
-        if (running !== undefined) {
-          refuseStepInMonitorHandler(running.frame);
-        }
+        running?.onAwaitStep?.();
         return running === undefined
           ? undefined
           : (

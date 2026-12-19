@@ -96,7 +96,7 @@ export type RemainingInput<R, B> =
         : Simplify<Rem>
       : Empty;
 
-export type TargetInput<T> =
+type TargetInput<T> =
   T extends BoundDefinition<infer R, unknown>
     ? R
     : T extends { readonly __rawInput?: readonly [infer R] }
@@ -163,34 +163,45 @@ type UnboundFromPrev<PrevO, NextR> =
           : Simplify<Rem>
         : Empty;
 
-type TakesOwnInput<Given> = string extends keyof Given
-  ? IsEmptyInput<Given>
+type TakesOwnInput<Given, First> = First extends true
+  ? string extends keyof Given
+    ? IsEmptyInput<Given>
+    : false
   : false;
 
-type BranchInput<PrevO, Given, T> =
-  TakesOwnInput<Given> extends true
+type BranchInput<PrevO, Given, First, T> =
+  TakesOwnInput<Given, First> extends true
     ? UnboundFromPrev<PrevO, TargetInput<T>>
     : ChainedInput<PrevO, T>;
 
-type BranchConflict<Acc, PrevO, Given, T extends PipelineTarget> =
-  TakesOwnInput<Given> extends true
+type BranchConflict<Acc, PrevO, Given, First, T extends PipelineTarget> =
+  TakesOwnInput<Given, First> extends true
     ? NextConflict<Acc, PrevO, T>
     : ChainedConflict<Acc, PrevO, T, Given>;
+
+export type FirstInput<Given, T> = BranchInput<Empty, Given, true, T>;
+
+export type FirstConflict<
+  Acc,
+  Given,
+  T extends PipelineTarget,
+> = BranchConflict<Acc, Empty, Given, true, T>;
 
 export type RecordBranchConflict<
   Acc,
   B extends Readonly<Record<string, PipelineTarget>>,
   PrevO = Empty,
   Given = PrevO,
+  First = false,
 > =
   | {
-      [K in keyof B]: BranchConflict<Acc, PrevO, Given, B[K]>;
+      [K in keyof B]: BranchConflict<Acc, PrevO, Given, First, B[K]>;
     }[keyof B]
   | {
       [K1 in keyof B]: {
         [K2 in keyof B]: HasConflict<
-          BranchInput<PrevO, Given, B[K1]>,
-          BranchInput<PrevO, Given, B[K2]>
+          BranchInput<PrevO, Given, First, B[K1]>,
+          BranchInput<PrevO, Given, First, B[K2]>
         >;
       }[keyof B];
     }[keyof B];
@@ -199,10 +210,13 @@ type NonEmptyRecordUnbound<
   B extends Readonly<Record<string, PipelineTarget>>,
   PrevO,
   Given,
+  First,
 > = {
-  [K in keyof B]: IsEmptyInput<BranchInput<PrevO, Given, B[K]>> extends true
+  [K in keyof B]: IsEmptyInput<
+    BranchInput<PrevO, Given, First, B[K]>
+  > extends true
     ? never
-    : BranchInput<PrevO, Given, B[K]>;
+    : BranchInput<PrevO, Given, First, B[K]>;
 }[keyof B];
 
 export type RecordInputs<
@@ -210,46 +224,52 @@ export type RecordInputs<
   B extends Readonly<Record<string, PipelineTarget>>,
   PrevO = Empty,
   Given = PrevO,
-> = [NonEmptyRecordUnbound<B, PrevO, Given>] extends [never]
+  First = false,
+> = [NonEmptyRecordUnbound<B, PrevO, Given, First>] extends [never]
   ? Acc
   : MergeInputs<
       Acc,
-      Simplify<UnionToIntersection<NonEmptyRecordUnbound<B, PrevO, Given>>>
+      Simplify<
+        UnionToIntersection<NonEmptyRecordUnbound<B, PrevO, Given, First>>
+      >
     >;
 
 export interface InputConflictError<K extends PropertyKey> {
   readonly __error: readonly ["Conflicting or incompatible input key", K];
 }
 
-export type NextConflict<Acc, PrevO, T extends PipelineTarget> =
+type NextConflict<Acc, PrevO, T extends PipelineTarget> =
   | OutputMismatch<PrevO, TargetInput<T>>
   | HasConflict<Acc, UnboundFromPrev<PrevO, TargetInput<T>>>;
 
-export type ChainedInput<PrevO, T> = T extends {
+type NeededFromPrevious<T> = T extends {
+  readonly __rawInput?: readonly [infer P];
   readonly input?: undefined;
   readonly kind: "step";
 }
-  ? Empty
-  : UnboundFromPrev<PrevO, TargetInput<T>>;
+  ? readonly [IsEmptyInput<P> extends true ? unknown : P]
+  : T extends BoundDefinition<infer R, unknown>
+    ? "input" extends keyof T
+      ? readonly [IsEmptyInput<R> extends true ? object : R]
+      : never
+    : never;
+
+export type ChainedInput<PrevO, T> = [NeededFromPrevious<T>] extends [never]
+  ? UnboundFromPrev<PrevO, TargetInput<T>>
+  : Empty;
 
 export type ChainedConflict<
   Acc,
   PrevO,
   T extends PipelineTarget,
   Given = PrevO,
-> = T extends {
-  readonly __rawInput?: readonly [infer P];
-  readonly input?: undefined;
-  readonly kind: "step";
-}
-  ? unknown extends Given
+> = [NeededFromPrevious<T>] extends [never]
+  ? NextConflict<Acc, PrevO, T>
+  : unknown extends Given
     ? never
-    : IsEmptyInput<P> extends true
+    : readonly [Given] extends NeededFromPrevious<T>
       ? never
-      : [Given] extends [P]
-        ? never
-        : "previous result"
-  : NextConflict<Acc, PrevO, T>;
+      : "previous result";
 
 export type PipelineStage =
   | {

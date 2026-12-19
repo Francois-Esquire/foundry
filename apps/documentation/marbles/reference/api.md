@@ -96,12 +96,19 @@ step(name)
 step(name)
   .input(schema)
   .exec(commandTemplateOrFn, optionsOrFn?);
+
+step<Input, Output>(name, (input) => result);
+step<Input, Output>(name).do((input) => result);
 ```
 
 - **`name` is required.** `step(name, fn)` is the same as `step(name).do(fn)`.
 - **Export to register.** `export const myStep = step("my-step").do(...)`.
 - **Input.** A step with `.input(schema)` receives validated input. A step with
   no schema that sits in a workflow chain receives the previous stage's result.
+- **Type arguments.** `step<Input, Output>(name, fn)` and
+  `step<Input, Output>(name).do(fn)` type a step that has no schema. They are
+  compile-time only: nothing is validated at run time and nothing is added to
+  a workflow's input schema. Use `.input(schema)` to validate.
 - **Awaiting a step.** Inside a running step or workflow body,
   `await step("Read diff", () => ...)` runs it as a child step with no input.
 - **`.config(config)`:**

@@ -111,7 +111,7 @@ describe("step(name).exec(command, options)", () => {
         { dir: string; greeting: string },
         CommandResult,
         { dir: string; greeting: string }
-      >
+      > & { readonly name: "where-in" }
     >();
     const engine = await startEngine({
       collect: [where],

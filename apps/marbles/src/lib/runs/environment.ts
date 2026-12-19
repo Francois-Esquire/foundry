@@ -181,10 +181,8 @@ interface ResolvedPolicy {
   readonly workspaceRoot: string;
 }
 
-function resolveEnvironmentPolicy(
-  deps: Pick<RunEnvironmentDeps, "config" | "defaults" | "parent" | "root">
-): ResolvedPolicy {
-  const { config, defaults, parent, root } = deps;
+function resolveEnvironmentPolicy(deps: RunEnvironmentDeps): ResolvedPolicy {
+  const { adopt, config, defaults, parent, root } = deps;
   const sandboxGloballyDisabled = defaults?.sandbox === false;
   const hasOwnWorkspace = config?.workspace !== undefined;
   const workspaceRoot =
@@ -192,17 +190,19 @@ function resolveEnvironmentPolicy(
       ? (parent?.workspaceRoot ?? root)
       : resolvePath(root, config.workspace.path);
   const inheritsWorktree =
-    parent !== undefined && !hasOwnWorkspace && config?.worktree === undefined;
-  const ownWorktreePolicy = inheritsWorktree
-    ? null
-    : normalizeWorktree(
-        config?.worktree === undefined ? defaults?.worktree : config.worktree
-      );
-  const inheritsSandbox =
-    !sandboxGloballyDisabled &&
     parent !== undefined &&
     !hasOwnWorkspace &&
-    config?.worktree === undefined &&
+    adopt === undefined &&
+    config?.worktree === undefined;
+  const ownWorktreePolicy =
+    inheritsWorktree || adopt !== undefined
+      ? null
+      : normalizeWorktree(
+          config?.worktree === undefined ? defaults?.worktree : config.worktree
+        );
+  const inheritsSandbox =
+    !sandboxGloballyDisabled &&
+    inheritsWorktree &&
     config?.sandbox === undefined;
   const ownSandboxSpec =
     sandboxGloballyDisabled || inheritsSandbox
@@ -420,9 +420,6 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
       inheritsWorktree &&
       (parent?.worktreeOwned ?? false));
 
-  const isRemovedWithRun = (): boolean =>
-    isOwnedWorktree() || (deps.adopt !== undefined && activeWorktree !== null);
-
   const dynamicSite = () => ({
     signal: () => ambient.currentRun.get()?.frame.signal ?? signal(),
     write: () => ambient.currentRun.get()?.write,
@@ -454,7 +451,7 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
       throw new Error(`environment "${name}" has been disposed`);
     }
     await prepare();
-    assertNotPersistentWorktree(spec, isRemovedWithRun());
+    assertNotPersistentWorktree(spec, isOwnedWorktree());
     const overrideMountSource = sameWorkspaceMount(spec, root, workspaceRoot)
       ? currentCwd()
       : undefined;
@@ -641,6 +638,7 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
     if (deps.adopt !== undefined) {
       activeWorktree = deps.adopt;
       effectiveCwd = deps.adopt.root;
+      ownsWorktree = true;
       await trustMountRoot?.(deps.adopt.root);
       return;
     }
@@ -914,7 +912,7 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
       await preparePromise.catch(() => undefined);
     }
 
-    if (!ownsWorktree) {
+    if (!ownsWorktree || deps.adopt !== undefined) {
       if (activeWorktree !== null && outcome !== "suspended") {
         activeWorktree = null;
         ledger.set(worktreeLedgerKey, undefined);
@@ -989,7 +987,7 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
       return currentWorktree();
     },
     get worktreeOwned() {
-      return isRemovedWithRun();
+      return isOwnedWorktree();
     },
   };
   worktreeInheritors.set(env, inheritors);

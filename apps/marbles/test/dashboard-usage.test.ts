@@ -411,10 +411,7 @@ it("after a restart, a malformed leaf in a run's document makes that run's, its 
     });
 
     const second = await startEngine(
-      durable([
-        step("priced").do(() => undefined),
-        step("other").do(() => undefined),
-      ])
+      durable([step("priced").do(() => undefined), step("other").do(() => "")])
     );
     engines.push(second);
     const records = await second.readUsage();

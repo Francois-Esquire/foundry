@@ -277,6 +277,11 @@ describe("files detector", () => {
     const announce = step("announce").do(() => {
       announced.push("announced");
     });
+    let audited = 0;
+    const audit = step("audit").do(() => {
+      audited += 1;
+      return "audited";
+    });
     const enqueued: string[] = [];
     const keyed: string[] = [];
     let attempts = 0;
@@ -290,12 +295,13 @@ describe("files detector", () => {
         const { id } = await run.enqueue(ship, { task });
         enqueued.push(id);
         keyed.push((await run.enqueue(announce, {}, { key: "once" })).id);
+        await run.invoke(audit);
         if (attempts === 1) {
           throw new Error("flaky after enqueueing");
         }
         return { ignored: true };
       });
-    const collected = Catalog.collect([ship, announce, watched]);
+    const collected = Catalog.collect([ship, announce, audit, watched]);
     harness.hostIn(root, state);
     const schedule = declared(collected).schedules.get("watch-enqueue");
     if (!schedule) {
@@ -313,6 +319,7 @@ describe("files detector", () => {
       ).resolves.toEqual({ value: { changed: true } });
       expect(attempts).toBe(2);
       expect(enqueued[1], "the retry got the same run back").toBe(enqueued[0]);
+      expect(audited, "the retry reused the step it invoked").toBe(1);
       await vi.waitFor(() => expect(shipped).toEqual(["guide.md"]));
 
       writeFileSync(join(root, "guide.md"), "two\n");
@@ -381,35 +388,6 @@ describe("files detector", () => {
     } finally {
       await engine.stop();
     }
-  });
-
-  it("hands a launch out again every tick until the tick that started it acknowledges", async () => {
-    const root = temporaryDirectory("marbles-mon-");
-    const state = temporaryDirectory("marbles-mon-state-");
-    writeFileSync(join(root, "guide.md"), "one\n");
-    const ship = step("ship")
-      .input(z.object({ task: z.string() }))
-      .do((input) => input.task);
-    harness.hostIn(root, state);
-    const detect = harness.detectorIn(
-      "m",
-      spec,
-      ship.with({ task: "guide.md" })
-    );
-    const expected = {
-      changed: true,
-      launch: { input: { task: "guide.md" }, workflow: "ship" },
-    };
-    await expect(detect({})).resolves.toEqual(expected);
-    expect(await harness.hosted.triggers.monitorState("m")).toMatchObject({
-      pending: expected.launch,
-    });
-    await expect(detect({})).resolves.toEqual(expected);
-    await harness.hosted.triggers.clearPendingLaunch("m");
-    expect(
-      (await harness.hosted.triggers.monitorState("m"))?.pending
-    ).toBeUndefined();
-    await expect(detect({})).resolves.toEqual({ changed: false });
   });
 
   it("a tick starts the launch once, and a target that fails is not started again", async () => {
@@ -538,8 +516,14 @@ describe("files detector", () => {
         launch: { input: { task: "guide.md" }, workflow: "ship" },
       };
       await expect(detect({})).resolves.toEqual(expected);
+      expect(await harness.hosted.triggers.monitorState("m")).toMatchObject({
+        pending: expected.launch,
+      });
       await expect(detect({})).resolves.toEqual(expected);
       await harness.hosted.triggers.clearPendingLaunch("m");
+      expect(
+        (await harness.hosted.triggers.monitorState("m"))?.pending
+      ).toBeUndefined();
       await expect(detect({})).resolves.toEqual({ changed: false });
     }
   );
@@ -552,6 +536,15 @@ describe("files detector", () => {
       INPUT_AS_VALUES_PATTERN
     );
     expect(() => monitor("**/*.md").do({} as never)).toThrow(TARGET_PATTERN);
+    expect(
+      () =>
+        harness.detectorIn(
+          "m",
+          spec,
+          b.with(() => ({ a: 1 }))
+        ),
+      "a target handed to the engine directly"
+    ).toThrow('monitor "m": give the input as values');
   });
 });
 

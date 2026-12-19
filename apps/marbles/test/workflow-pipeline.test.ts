@@ -1,7 +1,11 @@
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { WorkflowDefinition, WorkflowPipeline } from "@foundry.sh/marbles";
+import type {
+  StepDefinition,
+  WorkflowDefinition,
+  WorkflowPipeline,
+} from "@foundry.sh/marbles";
 import { bail, durable, step, workflow } from "@foundry.sh/marbles";
 import { Catalog, type Engine } from "@foundry.sh/marbles/lib";
 import {
@@ -542,6 +546,13 @@ describe("workflow pipeline composition", () => {
           .input(z.object({ extra: z.string(), out: z.number() }))
           .do((second) => second)
       );
+    expectTypeOf(givenInput).toEqualTypeOf<
+      WorkflowPipeline<
+        { extra: string; seed: number },
+        { extra: string; out: number },
+        { extra: string; seed: number }
+      >
+    >();
     const boundAfter = workflow("bound-after")
       .input(z.object({ seed: z.number() }))
       .next(step("Half a pair", () => ({ a: 1 })))
@@ -549,9 +560,133 @@ describe("workflow pipeline composition", () => {
     const boundFirst = workflow("bound-first")
       .input(z.object({ a: z.number() }))
       .next(takePair.with({ b: "first" }));
+    expectTypeOf(boundAfter).toEqualTypeOf<
+      WorkflowPipeline<
+        { seed: number },
+        { a: number; b: string },
+        { seed: number }
+      >
+    >();
+    expectTypeOf(boundFirst).toEqualTypeOf<
+      WorkflowPipeline<{ a: number }, { a: number; b: string }, { a: number }>
+    >();
     const boundAfterText = workflow("bound-after-text")
       .next(step("Plain text", () => "plain"))
+      // @ts-expect-error values cannot be laid over a previous result that is not an object
       .next(takePair.with({ b: "hi" }));
+    workflow("bound-missing")
+      .next(step("Other", () => ({ x: 1 })))
+      // @ts-expect-error neither the previous result nor the values supply `a`
+      .next(takePair.with({ b: "hi" }));
+    workflow("bound-first-missing")
+      .input(z.object({ seed: z.number() }))
+      // @ts-expect-error neither the workflow input nor the values supply `a`
+      .next(takePair.with({ b: "hi" }));
+    expectTypeOf(
+      workflow("bound-fan")
+        .next(step("Half", () => ({ a: 1 })))
+        .parallel({ pair: takePair.with({ b: "hi" }) })
+    ).toEqualTypeOf<
+      WorkflowPipeline<
+        Record<string, never>,
+        { pair: { a: number; b: string } },
+        Record<string, never>
+      >
+    >();
+    workflow("bound-fan-missing")
+      .next(step("Other", () => ({ x: 1 })))
+      // @ts-expect-error neither the previous result nor the values supply `a`
+      .parallel({ pair: takePair.with({ b: "hi" }) });
+    workflow("bound-named-fan-missing")
+      .next(step("Other", () => ({ x: 1 })))
+      // @ts-expect-error neither the previous result nor the values supply `a`
+      .parallel(takePair.with({ b: "hi" }), tag);
+    workflow("bound-first-fan-missing")
+      .input(z.object({ seed: z.number() }))
+      // @ts-expect-error neither the workflow input nor the values supply `a`
+      .parallel({ pair: takePair.with({ b: "hi" }) });
+
+    workflow("empty-result-fan")
+      .next(step("Nothing", () => ({}) as Record<string, never>))
+      // @ts-expect-error an empty previous result is not the string the branch takes
+      .parallel({ upper: takeText });
+    expectTypeOf(
+      workflow("never-result-fan")
+        .next(
+          step("Never", (): never => {
+            throw new Error("never returns");
+          })
+        )
+        .parallel({ upper: takeText })
+    ).toEqualTypeOf<
+      WorkflowPipeline<
+        Record<string, never>,
+        { upper: string },
+        Record<string, never>
+      >
+    >();
+    workflow("wrong-first-input")
+      .input(z.object({ seed: z.number() }))
+      // @ts-expect-error the workflow input is not the string the first step takes
+      .next(step("Seed length", (text: string) => text.length));
+
+    const total = step<{ items: number[] }, number>(
+      "Total",
+      ({ items }) => items.length
+    );
+    const builtTotal = step<{ items: number[] }, number>("Built total").do(
+      ({ items }) => items.length
+    );
+    expectTypeOf(builtTotal).toEqualTypeOf(total);
+    expectTypeOf(total.__rawInput).toEqualTypeOf<
+      readonly [{ items: number[] }] | undefined
+    >();
+    expectTypeOf(total.__output).toEqualTypeOf<number | undefined>();
+    // @ts-expect-error a string is not the number the step says it returns
+    step<{ items: number[] }, number>("Wrong return", () => "text");
+    // @ts-expect-error a string is not the number the step says it returns
+    step<{ items: number[] }, number>("Wrong built return").do(() => "text");
+    // @ts-expect-error the input the step says it takes has no `missing` key
+    step<{ items: number[] }, number>("Wrong key", ({ missing }) => missing);
+    // @ts-expect-error the input the step says it takes has no `missing` key
+    step<{ items: number[] }, number>("No key").do((typed) => typed.missing);
+    expectTypeOf(
+      step<{ items: number[] }, number>("Schema wins")
+        .input(z.object({ text: z.string() }))
+        .output(z.string())
+        .do(({ text }) => text)
+    ).toMatchTypeOf<
+      StepDefinition<{ text: string }, string, { text: string }>
+    >();
+    expectTypeOf(
+      step<{ dir: string }>("List").exec(({ dir }) => ["ls", dir]).__rawInput
+    ).toEqualTypeOf<readonly [{ dir: string }] | undefined>();
+    const typedFan = workflow("typed-fan")
+      .next(step("Items", () => ({ items: [1, 2] })))
+      .parallel(
+        step("Length").do((listed) => listed.items.length),
+        step<{ items: number[] }, string, "Joined">("Joined").do(({ items }) =>
+          items.join("+")
+        )
+      )
+      .next(
+        step("Report").do((sizes) => {
+          expectTypeOf(sizes.Length).toEqualTypeOf<number>();
+          expectTypeOf(sizes.Joined).toEqualTypeOf<string>();
+          return `${sizes.Length}: ${sizes.Joined}`;
+        })
+      );
+    expectTypeOf(typedFan).toEqualTypeOf<
+      WorkflowPipeline<Record<string, never>, string, Record<string, never>>
+    >();
+    workflow("typed-wrong-result")
+      .next(step("Number", () => 3))
+      // @ts-expect-error a number is not the input the step says it takes
+      .next(builtTotal);
+    workflow("built-wrong-key")
+      .next(step("A", () => ({ a: 1 })))
+      // @ts-expect-error the previous result has no `missing` key
+      .next(step("B").do((prev) => prev.missing));
     workflow("wrong-branch")
       .parallel({ a: step("A", () => 1) })
       // @ts-expect-error branch `a` is a number
@@ -645,6 +780,7 @@ describe("workflow pipeline composition", () => {
         boundAfter,
         boundFirst,
         boundAfterText,
+        typedFan,
       ],
       print: () => undefined,
       root,
@@ -704,6 +840,10 @@ describe("workflow pipeline composition", () => {
     ).rejects.toThrow(
       'step "Take pair": .with({ ... }) needs an object result from the previous stage'
     );
+    expect(
+      await engine.run("typed-fan", {}),
+      "steps written with .do() or with type arguments and no schema take the previous result"
+    ).toBe("2: 1+2");
     await expect(
       engine.run("given-input", { extra: 5, seed: 42 }),
       "a key a later schema names is still validated"

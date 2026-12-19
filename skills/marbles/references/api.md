@@ -282,10 +282,16 @@ export const install = step("install")
   .exec("bun add $pkg", { throwOnError: true });
 
 export const lint = step("lint", () => run.exec(["bun", "run", "lint"]));
+
+export const total = step<{ items: number[] }, number>(
+  "total",
+  ({ items }) => items.length
+);
 ```
 
 - `step(name)` requires a name. `step(name, fn)` is the same as `step(name).do(fn)`; settings stay as builder methods.
 - A step with `.input(schema)` receives validated input. Without one, in a workflow chain, it follows the previous-result rule below.
+- `step<Input, Output>(name, fn)` and `step<Input, Output>(name).do(fn)` type a step that has no schema. The type arguments are compile-time only: no run-time validation, nothing in a workflow's input schema. Use `.input(schema)` to validate.
 - Inside a running step or workflow body, `await step("Read diff", () => ...)` runs it as a child step with no input.
 
 - `bail(error)` — return from `.do()` to fail the step immediately without retrying (skips output schema validation).
