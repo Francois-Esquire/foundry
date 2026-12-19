@@ -758,12 +758,13 @@ describe("leases", () => {
             expect(
               (yield* runsOf(workerA, job.id)).map((each) => each.state),
               "interrupted and retried"
-            ).toMatchObject([
-              { kind: "interrupted", reason: "lease expired" },
-              { kind: "queued" },
-            ]);
+            ).toMatchObject([{ kind: "queued" }]);
             expect(
-              (yield* runsOf(workerA, job.id))[1]?.checkpoint,
+              (yield* runsOf(workerA, job.id)).map((each) => each.attempt),
+              "the retry is the same run on its next attempt"
+            ).toEqual([2]);
+            expect(
+              (yield* runsOf(workerA, job.id))[0]?.checkpoint,
               "retry keeps the checkpoint"
             ).toEqual({ step: 1 });
           })

@@ -349,14 +349,13 @@ describe.each(queueStores)("a release hosted on the %s queue", (_, open) => {
 
         const firstRuns = yield* until(
           queue.listRuns({ jobId: job.id }),
-          (all) => all.length === 2,
-          "first run failed and second queued"
+          (all) => all.some((run) => run.attempt === 2),
+          "first attempt failed and second queued"
         );
-        expect(firstRuns[0]?.state, "after the flaky check").toMatchObject({
-          error: { message: "types flaked", name: "TypeError" },
-          kind: "failed",
-          retryable: true,
-        });
+        expect(
+          firstRuns.map((run) => [run.attempt, run.state.kind]),
+          "after the flaky check"
+        ).toEqual([[2, "queued"]]);
         expect(
           WorkflowCheckpointSchema.parse(firstRuns[0]?.checkpoint).steps,
           "checkpoint after the flaky check"
@@ -434,7 +433,7 @@ describe.each(queueStores)("a release hosted on the %s queue", (_, open) => {
     expect(
       result.runs.map((run) => run.state.kind),
       "runs"
-    ).toEqual(["failed", "complete"]);
+    ).toEqual(["complete"]);
 
     const checkpoint = WorkflowCheckpointSchema.parse(
       result.runs.at(-1)?.checkpoint

@@ -562,6 +562,9 @@ Node-default `Engine` from `entries/engine.ts`, `DatabaseProviderStore`,
 `FileRunOutputSink`, `blobFiles`, `JsonArtifactStore`, `directory`, `git`,
 `nodeObserver`, and CLI provider factories; the CLI imports `entries/engine.ts`
 alone so it does not load those provider factories),
+`@foundry.sh/marbles/sdk` (`entries/sdk.ts`, the Node entry for backends:
+the `Marbles` class in `sdk/marbles.ts`, built over `createEngine`, and
+`sqliteStore` in `sdk/store.ts`; new Node-facing API goes here),
 `@foundry.sh/marbles/statuses` (`lib/executions/statuses.ts`, portable),
 `@foundry.sh/marbles/providers` (`authoring/providers.ts`: `defineProvider`
 and the provider types, portable), one entry per provider,

@@ -207,6 +207,12 @@ export class QueuedWorkflows {
     );
   }
 
+  async stored(): Promise<readonly RunRecord[]> {
+    return (await readRuns(this.store)).map((record) =>
+      this.#withLiveState(record)
+    );
+  }
+
   async record(runId: string): Promise<RunRecord | undefined> {
     const record = await readRun(this.store, runId);
     return record ? this.#withLiveState(record) : undefined;

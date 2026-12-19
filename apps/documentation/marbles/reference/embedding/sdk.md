@@ -1,0 +1,85 @@
+---
+title: SDK
+description: Run Marbles from a Node backend with one class, a SQLite store, and a mode for hosts that drive execution themselves, through @foundry.sh/marbles/sdk.
+sidebar:
+  label: SDK
+---
+
+`@foundry.sh/marbles/sdk` is the entry for a Node backend. Its `Marbles` class
+wires the Node defaults the CLI uses (commands, git, worktrees, skills, the
+built-in providers) and takes the three things a host decides: where state
+lives, what can run, and who drives execution.
+
+```ts
+import { Marbles, sqliteStore } from "@foundry.sh/marbles/sdk";
+import { release } from "./release";
+
+const marbles = new Marbles({
+  root: process.cwd(),
+  store: sqliteStore("./state/marbles.db"),
+  definitions: [release],
+});
+
+await marbles.start();
+const { id, result } = await marbles.launch("release", { tag: "v1" });
+console.log(await result);
+console.log(await marbles.runs.get(id));
+await marbles.dispose();
+```
+
+The portable `Engine` on [`@foundry.sh/marbles/lib`](/marbles/reference/embedding/engine)
+stays the entry for hosts that are not Node, or that pass every store and
+host adapter themselves.
+
+## Options
+
+| Option | Responsibility |
+| --- | --- |
+| `root` | The workspace directory commands and agents run in. Required. |
+| `definitions` | The steps and workflows that can be launched by name. |
+| `store` | Where state is kept. Omitted, everything is in memory. |
+| `execution` | `"own"` (default) or `"external"`; see [below](#execution). |
+| `workspaceId` | Separates workspaces that share one store. Defaults to `"default"`. |
+| `pools` | Pool limits, as on the engine. The default pool allows four runs at once. |
+| `askable` | Set `true` when the host can present and answer questions. |
+| `print` | Receives engine status and body log lines. |
+
+## Store
+
+`sqliteStore(target)` keeps runs, sessions, tasks, triggers, usage and
+artifact records in one SQLite database.
+
+- **A file path** opens that file, creating and migrating it when needed.
+  `dispose()` closes it.
+- **A Drizzle SQLite database** you opened yourself is migrated on `start()`
+  and left open on `dispose()`.
+
+Instances that share one store and one `workspaceId` share work: a key
+launched in one returns the same run in the other, and a run left by a dead
+process is picked up by the next.
+
+## Launch and read runs
+
+- `launch(name, input, { key })` starts at most one run per name and key, the
+  same rule as an authored `enqueue(input, { key })`.
+- `launch(name, input, { retry })` sets
+  [run retry](/marbles/concepts/durability#retry-a-whole-run) for that launch.
+- `runs.get(id)` reads one run with its `status` and `output`.
+- `runs.list(query?)` reads every run in the store, whichever instance
+  launched it. `query` filters by `name` and `status`.
+- `engine` is the underlying [`Engine`](/marbles/reference/embedding/engine)
+  for everything else, such as `answer`, `cancel` and `feed`.
+
+## Execution
+
+`execution: "external"` is for hosts where another system, such as a Temporal
+worker, decides when work runs and when it is retried:
+
+- **No limit on the default pool.** The outside system decides concurrency.
+- **Run retry is off** unless a launch passes `retry`, so one system owns
+  retries.
+- **Dead owners are checked every two seconds**, so a run left by a killed
+  worker moves on without waiting for a new process to start.
+
+Return `launched.id` from the outside system's task when results may be
+large, and read the output later with `runs.get(id)`.

@@ -169,8 +169,10 @@ describe("data written outside the queue", () => {
         })
       )
     );
-    expect(runs.map((each) => each.state.kind)).toEqual(["failed", "complete"]);
-    expect(runs[1]?.state.kind === "complete" && runs[1].startedAt).toBe(0);
+    expect(runs.map((each) => [each.attempt, each.state.kind])).toEqual([
+      [2, "complete"],
+    ]);
+    expect(runs[0]?.startedAt).toBe(0);
   });
 
   it.each(stores)(
@@ -420,10 +422,9 @@ describe("recovery and retirement", () => {
     );
     expect(result.summary.interrupted).toHaveLength(2);
     expect(result.summary.adopted).toHaveLength(1);
-    expect(result.retriedRuns.map((each) => each.state.kind)).toEqual([
-      "interrupted",
-      "complete",
-    ]);
+    expect(
+      result.retriedRuns.map((each) => [each.attempt, each.state.kind])
+    ).toEqual([[2, "complete"]]);
     expect(result.retried.state).toMatchObject({ output: "redone" });
     expect(result.failed.state).toMatchObject({
       error: { name: "interrupted" },
@@ -528,7 +529,11 @@ describe("recovery and retirement", () => {
           const asked = yield* queue.submit({ handler: work });
           yield* jobIn(queue, asked.id, "suspended");
           yield* until(
-            Effect.map(runsOf(queue, flaky.id), (all) => all.length === 2),
+            Effect.map(runsOf(queue, flaky.id), (all) =>
+              all.some(
+                (each) => each.attempt === 2 && each.state.kind === "queued"
+              )
+            ),
             "retry queued"
           );
           yield* queue.pause;

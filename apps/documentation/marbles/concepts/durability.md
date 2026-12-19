@@ -17,7 +17,8 @@ daemon, or lose power mid-run? Durability answers those four questions plainly:
   are reused when the run continues.
 - **A step killed mid-body.** Marked `interrupted` rather than silently
   re-executed, because Marbles cannot know which external side effects already
-  happened. Launch a fresh run (with a new enqueue key if keyed) to try again.
+  happened. Launch a fresh run (with a new enqueue key if keyed) to try again,
+  or opt the workflow into [run retry](#retry-a-whole-run).
 
 ## Replay is different from retry
 
@@ -68,6 +69,40 @@ export const reviewWithRetries = step("review-with-retries")
 blocks whose successful JSON values stay cached across retries. Finished child
 steps keep their results. Return [`bail(reason)`](/marbles/core/runtime/durability#bail)
 to fail immediately without retrying.
+
+## Retry a whole run
+
+A step's `retry` cannot help once the process running it is gone. Opt a
+workflow into run retry to have Marbles try the run again:
+
+```ts
+import { step, workflow } from "@foundry.sh/marbles";
+
+const build = step("build").exec("bun run build");
+const publish = step("publish").exec("bun run publish");
+
+export const release = workflow("release")
+  .config({ retry: { maxAttempts: 3 } })
+  .next(build)
+  .next(publish);
+```
+
+- **What triggers it.** Any failed attempt: a step that throws after its own
+  retries, a process that died, or a lease that expired. `bail(reason)` and a
+  cancelled run are never retried.
+- **What the next attempt keeps.** The run ID, every finished step, every
+  `durable()` value, and every answered `run.ask`. Only the step that was
+  interrupted or failed runs again, so its side effects outside `durable()`
+  can repeat.
+- **Options.** `maxAttempts` includes the first attempt. `backoff` and
+  `maxElapsed` take the same shapes as a step's `retry`; there is no
+  `shouldRetry`.
+- **Scope.** The setting applies when the workflow is launched as a run. A
+  workflow nested inside another runs under its parent's setting.
+- **Who picks up the run.** An engine recovers a dead owner's runs when it
+  starts. The daemon also checks every two seconds. An embedded engine checks
+  on a timer only when its host sets
+  [`recoveryIntervalMs`](/marbles/reference/embedding/engine#host-settings).
 
 ## Keep identities separate and repeatable
 

@@ -1,0 +1,118 @@
+import { DEFAULT_POOL } from "@foundry/queue";
+import { Catalog, type CollectInput } from "~/authoring/catalog";
+import { createEngine } from "~/create";
+import type { RunRetryPolicy } from "~/lib/definitions";
+import type { Engine } from "~/lib/engine";
+import type { PoolConfig } from "~/lib/executions";
+import type { RunQuery, RunView } from "~/lib/managers/runs";
+import { idempotencyKeyOf, type Launched } from "~/lib/runs";
+import type { MarblesStore, OpenedStore } from "~/sdk/store";
+
+export type Execution = "own" | "external";
+
+export interface MarblesOptions {
+  readonly askable?: boolean;
+  readonly definitions?: CollectInput;
+  readonly execution?: Execution;
+  readonly pools?: Readonly<Record<string, PoolConfig>>;
+  readonly print?: (line: string) => void;
+  readonly root: string;
+  readonly store?: MarblesStore;
+  readonly workspaceId?: string;
+}
+
+export interface MarblesLaunchOptions {
+  readonly key?: string;
+  readonly retry?: RunRetryPolicy;
+}
+
+export interface MarblesRuns {
+  get(id: string): Promise<RunView | null>;
+  list(query?: RunQuery): Promise<readonly RunView[]>;
+}
+
+const DEFAULT_WORKSPACE = "default";
+const EXTERNAL_RECOVERY_MS = 2000;
+const ONE_ATTEMPT: RunRetryPolicy = { maxAttempts: 1 };
+
+export class Marbles {
+  readonly runs: MarblesRuns = {
+    get: (id) => this.engine.readRun(id),
+    list: (query) => this.engine.readAllRuns(query),
+  };
+
+  readonly #options: MarblesOptions;
+  #engine: Engine | undefined;
+  #opened: OpenedStore | undefined;
+  #starting: Promise<this> | undefined;
+
+  constructor(options: MarblesOptions) {
+    this.#options = options;
+  }
+
+  get engine(): Engine {
+    if (this.#engine === undefined) {
+      throw new Error("Marbles has not started; call start() first");
+    }
+    return this.#engine;
+  }
+
+  start(): Promise<this> {
+    this.#starting ??= this.#start();
+    return this.#starting;
+  }
+
+  async launch<O>(
+    name: string,
+    input: unknown,
+    options: MarblesLaunchOptions = {}
+  ): Promise<Launched<O>> {
+    const retry =
+      options.retry ??
+      (this.#options.execution === "external" ? ONE_ATTEMPT : undefined);
+    return await this.engine.launch<O>(name, input, {
+      ...(options.key === undefined
+        ? {}
+        : { idempotencyKey: idempotencyKeyOf(name, options.key) }),
+      ...(retry === undefined ? {} : { retry }),
+    });
+  }
+
+  async dispose(): Promise<void> {
+    await this.#starting?.catch(() => undefined);
+    try {
+      await this.#engine?.dispose();
+    } finally {
+      this.#opened?.close();
+      this.#opened = undefined;
+    }
+  }
+
+  async #start(): Promise<this> {
+    const { execution, root, store } = this.#options;
+    const external = execution === "external";
+    this.#opened = await store?.open();
+    this.#engine = createEngine({
+      ...(this.#options.askable === undefined
+        ? {}
+        : { askable: this.#options.askable }),
+      catalog: Catalog.collect(this.#options.definitions ?? []),
+      ...(this.#opened === undefined
+        ? {}
+        : { database: this.#opened.database }),
+      ...(this.#opened?.file === undefined
+        ? {}
+        : { databaseFile: this.#opened.file }),
+      pools: {
+        ...(external ? { [DEFAULT_POOL]: Number.POSITIVE_INFINITY } : {}),
+        ...this.#options.pools,
+      },
+      print: this.#options.print ?? (() => undefined),
+      ...(external ? { recoveryIntervalMs: EXTERNAL_RECOVERY_MS } : {}),
+      root,
+      workspaceId: this.#options.workspaceId ?? DEFAULT_WORKSPACE,
+    });
+    await this.#engine.start();
+    return this;
+  }
+}

@@ -155,6 +155,7 @@ export default defineConfig(() => {
         index: "./src/authoring/index.ts",
         lib: "./src/entries/lib.ts",
         providers: "./src/authoring/providers.ts",
+        sdk: "./src/entries/sdk.ts",
         "workers/cursor": "./src/host/local/cursor-worker.ts",
         ...providerEntries,
       },
@@ -223,6 +224,7 @@ export default defineConfig(() => {
         index: "./src/authoring/index.ts",
         lib: "./src/entries/lib.ts",
         providers: "./src/authoring/providers.ts",
+        sdk: "./src/entries/sdk.ts",
         ...providerEntries,
       },
       outputOptions: {

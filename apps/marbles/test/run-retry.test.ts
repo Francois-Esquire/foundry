@@ -1,0 +1,277 @@
+import { type ChildProcess, spawn } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { afterEach, expect, it } from "vitest";
+import { durable, step, workflow } from "~/authoring";
+import type { Engine } from "~/lib/engine";
+import { testEngine } from "./helpers/engine";
+import { type TestHome, testHome } from "./helpers/home";
+
+const SRC = resolve("src");
+const HELPERS = resolve("test/helpers");
+const PROCESS_TIMEOUT = 60_000;
+const TEST_TIMEOUT = 180_000;
+const POLL_MS = 25;
+
+const engines: Engine[] = [];
+
+afterEach(async () => {
+  for (const engine of engines.splice(0)) {
+    await engine.dispose();
+  }
+});
+
+it("retries a failed run under its own id, from its last finished step, as its workflow or its launch asks", async () => {
+  const calls: string[] = [];
+  let failures = 0;
+  const prepare = step("prepare").do(() => {
+    calls.push("prepare");
+    return "prepared";
+  });
+  const publish = step("publish").do(async () => {
+    const kept = await durable("draft", () => {
+      calls.push("draft");
+      return "draft";
+    });
+    calls.push("publish");
+    if (failures > 0) {
+      failures -= 1;
+      throw new Error("the registry is down");
+    }
+    return `published ${kept}`;
+  });
+  const engine = testEngine({ print: () => undefined });
+  engines.push(engine);
+  engine.define(
+    workflow("release")
+      .config({ retry: { maxAttempts: 3 } })
+      .next(prepare)
+      .next(publish)
+  );
+  engine.define(workflow("plain").next(prepare).next(publish));
+  await engine.start();
+
+  failures = 2;
+  const retried = await engine.launch<string>("release", {});
+  expect(await retried.result, "its workflow asks for three attempts").toBe(
+    "published draft"
+  );
+  expect(calls, "finished work is kept between attempts").toEqual([
+    "prepare",
+    "draft",
+    "publish",
+    "publish",
+    "publish",
+  ]);
+  expect(
+    (await engine.runs()).map((run) => [run.id, run.status]),
+    "one run, whatever its attempts"
+  ).toEqual([[retried.id, "complete"]]);
+
+  failures = 1;
+  const once = await engine.launch<string>(
+    "release",
+    {},
+    { retry: { maxAttempts: 1 } }
+  );
+  await expect(once.result, "its launch asks for one attempt").rejects.toThrow(
+    "the registry is down"
+  );
+
+  failures = 1;
+  const asked = await engine.launch<string>(
+    "plain",
+    {},
+    { retry: { backoff: { delay: 1, kind: "fixed" }, maxAttempts: 2 } }
+  );
+  expect(await asked.result, "its launch asks for two attempts").toBe(
+    "published draft"
+  );
+
+  failures = 1;
+  const unasked = await engine.launch<string>("plain", {});
+  await expect(unasked.result, "nobody asks").rejects.toThrow(
+    "the registry is down"
+  );
+});
+
+function host(home: TestHome, marks: string, body: string): string {
+  const script = join(home.path, `${String(Date.now())}-host.ts`);
+  writeFileSync(
+    script,
+    `import { appendFileSync } from "node:fs";
+import { Catalog } from ${JSON.stringify(join(SRC, "authoring/catalog.ts"))};
+import { durable, run, step, workflow } from ${JSON.stringify(join(SRC, "authoring/index.ts"))};
+import { testEngine } from ${JSON.stringify(join(HELPERS, "engine.ts"))};
+const mark = (what) => appendFileSync(${JSON.stringify(marks)}, what + "\\n");
+const prepare = step("prepare").do(() => {
+  mark("prepare");
+  return "prepared";
+});
+const publish = step("publish").do(async () => {
+  const draft = await durable("draft", () => {
+    mark("draft");
+    return "draft";
+  });
+  const answer = await run.ask.question({ title: "Publish?" });
+  mark("publish");
+  if (process.env.MARBLES_TEST_HANG) await new Promise(() => undefined);
+  return "published " + draft + " " + String(answer);
+});
+const engine = testEngine({
+  askable: true,
+  catalog: Catalog.collect([
+    workflow("release").config({ retry: { maxAttempts: 3 } }).next(prepare).next(publish),
+  ]),
+  print: () => undefined,
+  ...(process.env.MARBLES_TEST_SWEEP ? { recoveryIntervalMs: Number(process.env.MARBLES_TEST_SWEEP) } : {}),
+  spawned: ${JSON.stringify(home.layout.spawned)},
+  state: ${JSON.stringify(join(home.path, "state"))},
+});
+await engine.start();
+const launched = await engine.launch("release", {}, { idempotencyKey: "release-1" });
+launched.result.catch(() => undefined);
+${body}
+`
+  );
+  return script;
+}
+
+async function waitFor<T>(find: () => T | undefined): Promise<T> {
+  const deadline = Date.now() + PROCESS_TIMEOUT;
+  for (;;) {
+    const found = find();
+    if (found !== undefined) {
+      return found;
+    }
+    if (Date.now() > deadline) {
+      throw new Error("timed out");
+    }
+    await new Promise((done) => setTimeout(done, POLL_MS));
+  }
+}
+
+function exited(child: ChildProcess): Promise<unknown> {
+  return child.exitCode === null && child.signalCode === null
+    ? new Promise((done) => child.once("exit", done))
+    : Promise.resolve();
+}
+
+const marked = (marks: string): string[] =>
+  existsSync(marks)
+    ? readFileSync(marks, "utf8").split("\n").filter(Boolean)
+    : [];
+
+const ANSWER_AND_HANG = `for (;;) {
+  const open = (await engine.feed()).find((entry) => entry.input?.status === "open");
+  if (open) {
+    await engine.answer(open.id, "yes");
+    break;
+  }
+  await new Promise((done) => setTimeout(done, 20));
+}
+process.stdout.write(JSON.stringify({ id: launched.id }) + "\\n");
+await new Promise(() => undefined);`;
+
+const FINISH = `process.stdout.write(JSON.stringify({ standing: true }) + "\\n");
+const result = await launched.result;
+const runs = (await engine.runs()).map((run) => [run.id, run.status]);
+await engine.dispose();
+process.stdout.write(JSON.stringify({ id: launched.id, result, reused: launched.reused, runs }) + "\\n");
+process.exit(0);`;
+
+interface Hosted {
+  readonly child: ChildProcess;
+  line<T>(index: number): Promise<T>;
+}
+
+function hosted(
+  home: TestHome,
+  script: string,
+  env: Record<string, string> = {}
+): Hosted {
+  const child = spawn("bun", [script], {
+    cwd: resolve("."),
+    env: { ...home.env, ...env },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  home.track(child.pid, false);
+  let output = "";
+  child.stdout?.on("data", (chunk: Buffer) => {
+    output += chunk.toString();
+  });
+  return {
+    child,
+    line: <T>(index: number) =>
+      waitFor(() => {
+        const lines = output.split("\n");
+        return lines.length > index + 1
+          ? (JSON.parse(lines[index] ?? "{}") as T)
+          : undefined;
+      }),
+  };
+}
+
+async function killedWhilePublishing(
+  home: TestHome,
+  marks: string,
+  before: () => Promise<void> = () => Promise.resolve()
+): Promise<string> {
+  const first = hosted(home, host(home, marks, ANSWER_AND_HANG), {
+    MARBLES_TEST_HANG: "1",
+  });
+  const { id } = await first.line<{ id: string }>(0);
+  await waitFor(() => (marked(marks).includes("publish") ? true : undefined));
+  await before();
+  first.child.kill("SIGKILL");
+  await exited(first.child);
+  return id;
+}
+
+const FINISHED = ["prepare", "draft", "publish", "publish"];
+
+it(
+  "carries a run on in the next process when the one running it is killed, keeping its id, its finished steps, its durable work and its answers",
+  async () => {
+    const home = testHome();
+    const marks = join(home.path, "marks");
+    const id = await killedWhilePublishing(home, marks);
+    const next = hosted(home, host(home, marks, FINISH));
+    expect(
+      await next.line(1),
+      "the next process finishes the same run"
+    ).toEqual({
+      id,
+      result: "published draft yes",
+      reused: true,
+      runs: [[id, "complete"]],
+    });
+    expect(marked(marks), "only the interrupted step runs again").toEqual(
+      FINISHED
+    );
+  },
+  TEST_TIMEOUT
+);
+
+it(
+  "carries a run on in an engine that was already standing by, once its sweep finds the owner gone",
+  async () => {
+    const home = testHome();
+    const marks = join(home.path, "marks");
+    let standby: Hosted | undefined;
+    const id = await killedWhilePublishing(home, marks, async () => {
+      standby = hosted(home, host(home, marks, FINISH), {
+        MARBLES_TEST_SWEEP: "50",
+      });
+      await standby.line(0);
+    });
+    expect(
+      await standby?.line(1),
+      "the standing engine finishes the same run"
+    ).toMatchObject({ id, result: "published draft yes" });
+    expect(marked(marks), "only the interrupted step runs again").toEqual(
+      FINISHED
+    );
+  },
+  TEST_TIMEOUT
+);

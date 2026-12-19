@@ -81,12 +81,19 @@ const count = await launched.result;
 `run(name, input)` and `execute(definition, input)` wait for the result
 instead. Register a definition with `define` to launch it by name.
 `launch(name, input, { idempotencyKey })` (or `{ source }`) starts at most one run per key.
+`launch(name, input, { retry })` sets [run retry](/marbles/concepts/durability#retry-a-whole-run)
+for that launch and replaces the workflow's own setting; `{ retry: { maxAttempts: 1 } }`
+turns it off when another system owns retries.
 An authored `enqueue(input, { key })`, `step.enqueue(name, input, { key })`,
 and `marbles trigger <name> --async --key <k>` derive a shared `idempotencyKey` from the definition
 name and key (without setting `source`). This entry's `LaunchOptions` is not
 `@foundry.sh/marbles`' `EnqueueOptions`, which holds only `key`. The
 [MCP tools](/marbles/reference/mcp#tools) use `launch` for workflows and one
 registered agent-dispatch step, exposing the handle's `id` as `id` for both.
+
+A run's output is stored with the run. A host that passes results through a
+system with a payload limit can return `launched.id` and read the output later
+with `engine.readRun(id)`.
 
 The host must keep the engine alive while work executes, handle a rejected
 result promise, and stop/dispose the engine on shutdown. A persisted engine
@@ -155,6 +162,7 @@ and defines them.
 | `worktrees` | Sets the default checkout directory, otherwise `Engine.worktreesFor(state)`. |
 | `dry` | Runs sandbox agent requests in the host process. |
 | `pools` | Pool limits as `{ [DEFAULT_POOL]: 4, review: { limit: 2 } }`. `DEFAULT_POOL` is `"default"`. Limits are positive integers or `Infinity`. Raw engines default to limit 1; hosted engines default to 4. |
+| `recoveryIntervalMs` | How often a started engine looks for runs whose owner is gone, in milliseconds. Unset, it looks only when it starts. Set it when several processes share one store. |
 | `runs` | Keeps workflow Runs and what each run's scope recorded. |
 | `executionStore` | Keeps every run's Execution Run, its observations, and what pruning removed. |
 | `triggers` | Keeps each schedule's cursor and occurrences and each monitor's state. |

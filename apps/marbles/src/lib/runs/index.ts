@@ -4,6 +4,7 @@ import { DEFAULT_POOL } from "@foundry/queue";
 import type { QueueHandlerContext } from "@foundry/queue/client";
 import type { Container } from "@foundry/sandbox";
 import { ambient, type ContextSnapshot } from "~/lib/async-context";
+import type { RunRetryPolicy } from "~/lib/definitions";
 import type { Agents, SandboxHandle } from "~/lib/definitions/types";
 import { withinDurableContext } from "~/lib/durable";
 import type { Executions } from "~/lib/executions";
@@ -15,6 +16,7 @@ import { asRun, callingRun } from "~/lib/runs/calling";
 import type { ExecutionContext } from "~/lib/runs/context";
 import { withinContext } from "~/lib/runs/context";
 import type { RunQueue, SubmitOptions } from "~/lib/runs/queue";
+import { queueRetryOf } from "~/lib/runs/retry";
 import type { TaskContext, TaskDefinition } from "~/lib/runs/tasks";
 import { storableJson } from "~/lib/shared/json-data";
 
@@ -27,6 +29,7 @@ export interface LaunchOptions {
   readonly idempotencyKey?: string;
   readonly pool?: string;
   readonly recordErrorMessage?: boolean;
+  readonly retry?: RunRetryPolicy;
   readonly source?: string;
   readonly triggerId?: string;
 }
@@ -50,6 +53,7 @@ interface WorkflowDispatch {
   ): Promise<{ readonly dispatched?: DispatchedRun; readonly job: Job }>;
   has(name: string): boolean;
   poolOf(name: string): string | undefined;
+  retryOf(name: string): RunRetryPolicy | undefined;
 }
 
 interface TaskRunSite {
@@ -110,11 +114,14 @@ function submitOptionsOf(
   task: TaskDefinition | undefined,
   options: LaunchOptions,
   parent: string | undefined,
-  definitionPool: string | undefined
+  definitionPool: string | undefined,
+  definitionRetry: RunRetryPolicy | undefined
 ): SubmitOptions {
   const { correlation, pool, source, triggerId } = options;
+  const retry = options.retry ?? definitionRetry;
   return {
     ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+    ...(retry === undefined ? {} : { retry: queueRetryOf(retry) }),
     links: linksOf({
       ...(correlation === undefined ? {} : { correlation }),
       kind: task ? "task" : "workflow",
@@ -246,7 +253,8 @@ export class Launcher {
       task,
       options,
       parent,
-      this.#options.workflows.poolOf(name)
+      this.#options.workflows.poolOf(name),
+      this.#options.workflows.retryOf(name)
     );
     const owed = this.#owe(runId, options.recordErrorMessage ?? true);
     let job: Job;

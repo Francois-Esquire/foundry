@@ -98,6 +98,10 @@ export const deploy = workflow("deploy")
 every step and nested workflow in the run; see
 [Environments](/marbles/core/environments).
 
+`.config({ retry })` on a workflow retries the whole run after a failed
+attempt or a dead process; see
+[Retry a whole run](/marbles/concepts/durability#retry-a-whole-run).
+
 **Keep `.build()` setup pure.** Workflow tree setup runs again whenever Marbles
 rebuilds a suspended run after a restart or hot reload. Do no side effects
 inside `workflow().build()`; put all work inside steps or `.do(...)` bodies.

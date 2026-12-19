@@ -135,6 +135,7 @@ export interface CreateEngineOptions {
   readonly pools?: Readonly<Record<string, PoolConfig>>;
   readonly print: (line: string) => void;
   readonly providers?: readonly Provider[];
+  readonly recoveryIntervalMs?: number;
   readonly root: string;
   readonly sandboxDriver?: Driver | (() => Promise<Driver>);
   readonly spawned?: string;
@@ -533,7 +534,11 @@ function hostRuntimeOptions(
   options: CreateEngineOptions
 ): Pick<
   EngineOptions,
-  "createQueueClient" | "leaseTtlMs" | "liveness" | "outputSink"
+  | "createQueueClient"
+  | "leaseTtlMs"
+  | "liveness"
+  | "outputSink"
+  | "recoveryIntervalMs"
 > {
   return {
     ...(options.createQueueClient === undefined
@@ -546,6 +551,9 @@ function hostRuntimeOptions(
     ...(options.outputSink === undefined
       ? {}
       : { outputSink: options.outputSink }),
+    ...(options.recoveryIntervalMs === undefined
+      ? {}
+      : { recoveryIntervalMs: options.recoveryIntervalMs }),
   };
 }
 

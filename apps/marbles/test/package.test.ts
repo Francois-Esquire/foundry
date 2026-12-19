@@ -694,6 +694,7 @@ import {
 } from "@foundry.sh/marbles/lib";
 import type { SessionStore, SessionStoreWrite } from "@foundry.sh/marbles/lib";
 import { piProvider } from "@foundry.sh/marbles/providers/pi";
+import { Marbles, sqliteStore } from "@foundry.sh/marbles/sdk";
 const root = ".";
 const inner = new MemorySessionStore();
 const sessions: SessionStore = {
@@ -730,6 +731,19 @@ engine.task<{ n: number }, number>({
 await engine.start();
 const greeted = await engine.run<{ greeting: string }>("packed-workflow", { name: "host" });
 const value = await engine.run<number>("host-save", { n: 1 });
+const marbles = await new Marbles({
+  definitions: [packedWorkflow],
+  root,
+  store: sqliteStore("./sdk-state/marbles.db"),
+  workspaceId: "sdk",
+}).start();
+const viaSdk = await marbles.launch<{ greeting: string }>("packed-workflow", { name: "sdk" }, { key: "once" });
+const sdkGreeted = await viaSdk.result;
+const sdkRuns = await marbles.runs.list();
+await marbles.dispose();
+if (sdkGreeted.greeting !== greeted.greeting.replace("host", "sdk") || sdkRuns.length !== 1 || sdkRuns[0]?.id !== viaSdk.id) {
+  throw new Error("The SDK entry must run and list a stored workflow");
+}
 const recorded = engine.executions.list().find((entry) => entry.name === "host-save");
 const created = await new Tasks({ store: engine.taskStore }).create({ title: "Packed task" });
 if (

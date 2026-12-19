@@ -9,6 +9,7 @@ import type {
   Suspension as QueuedSuspension,
   QueueEvent,
   RecoverySummary,
+  RetryPolicy,
   Run,
   RunId,
   RunOutcome,
@@ -84,6 +85,7 @@ export interface SubmitOptions {
   readonly idempotencyKey?: string;
   readonly links: Links;
   readonly pool: string;
+  readonly retry?: RetryPolicy;
   readonly runId: string;
 }
 
@@ -328,9 +330,12 @@ export class RunQueue {
         handler: { name },
         input,
         links: options.links,
-        ...(options.idempotencyKey === undefined
-          ? {}
-          : { policy: { idempotencyKey: options.idempotencyKey } }),
+        policy: {
+          ...(options.idempotencyKey === undefined
+            ? {}
+            : { idempotencyKey: options.idempotencyKey }),
+          ...(options.retry === undefined ? {} : { retry: options.retry }),
+        },
         pool: options.pool,
         runId: requireRunId(options.runId),
       })

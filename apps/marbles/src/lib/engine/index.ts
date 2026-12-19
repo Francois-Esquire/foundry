@@ -167,6 +167,7 @@ export interface EngineOptions {
   readonly providerUsage?: Usage;
   readonly readFeedMedia?: (path: string) => Promise<Uint8Array>;
   readonly records?: WorkspaceRecords;
+  readonly recoveryIntervalMs?: number;
   readonly recoveryLog?: RecoveryLog;
   readonly resolveFeedMedia?: (path: string, root: string) => string;
   readonly root: string;
@@ -219,6 +220,8 @@ export class Engine {
   readonly #createQueueClient: RunQueueOptions["createClient"] | undefined;
   readonly #evidence: UsageEvidence;
   readonly #leaseTtlMs: number | undefined;
+  readonly #recoveryIntervalMs: number | undefined;
+  #recoverySweep: ReturnType<typeof setTimeout> | undefined;
   readonly #liveness: OwnerLiveness | undefined;
   readonly #outputSink: RunOutputSink | undefined;
   readonly #publisher: FeedPublisher;
@@ -375,6 +378,7 @@ export class Engine {
       (state === undefined ? "" : Engine.worktreesFor(state));
     this.#createQueueClient = options.createQueueClient;
     this.#leaseTtlMs = options.leaseTtlMs;
+    this.#recoveryIntervalMs = options.recoveryIntervalMs;
     this.#liveness = options.liveness;
     this.#outputSink = options.outputSink;
     this.#executions = new Executions({
@@ -399,6 +403,7 @@ export class Engine {
           this.#live().dispatch(name, input, submit),
         has: (name) => this.#definitions.registered(name),
         poolOf: (name) => this.#definitions.poolOf(name),
+        retryOf: (name) => this.#definitions.retryOf(name),
       },
     });
     this.#records =
@@ -752,6 +757,7 @@ export class Engine {
           print(`[recovery] its report was not kept: ${String(error)}`)
         );
       this.#delivery.wake();
+      this.#sweepLater();
     } catch (error) {
       this.#phase = "failed";
       try {
@@ -892,6 +898,13 @@ export class Engine {
     return engineRuns(this.#runsSource).list(query);
   }
 
+  readAllRuns(query?: RunQuery): Promise<readonly RunView[]> {
+    return engineRuns({
+      ...this.#runsSource,
+      storedAll: async () => (await this.#running?.stored()) ?? [],
+    }).list(query);
+  }
+
   #resultOf(runId: string): Promise<unknown> {
     return this.#launcher.resultOf(runId);
   }
@@ -968,6 +981,18 @@ export class Engine {
         );
       });
     return { ended: this.#launcher.idle() };
+  }
+
+  #sweepLater(): void {
+    const every = this.#recoveryIntervalMs;
+    if (every === undefined || this.#phase !== "started") {
+      return;
+    }
+    this.#recoverySweep = setTimeout(() => {
+      this.recoverRuns()
+        .catch((error: unknown) => this.#print(`[recovery] ${String(error)}`))
+        .finally(() => this.#sweepLater());
+    }, every);
   }
 
   async recoverRuns(): Promise<RecoverySummary> {
@@ -1073,6 +1098,7 @@ export class Engine {
     cancel: boolean,
     graceMs?: number
   ): Promise<void> {
+    clearTimeout(this.#recoverySweep);
     const deadline = new StopDeadline();
     deadline.tighten(graceMs);
     let cancelling: Promise<void> | undefined;
