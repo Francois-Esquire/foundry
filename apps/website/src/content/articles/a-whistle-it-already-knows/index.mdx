@@ -49,8 +49,8 @@ Notice `skills.none().add(releaseTriage)`. Starting from `skills.none()` keeps u
 
 Test two things in a fresh session. First, run it on `notes.md` and check that it quotes the supporting lines. Second, ask the same helper to write a one-paragraph README summary. If it answers with a Ready/Questions release checklist, tighten the `description` in the manifest.
 
-<InMargins title="One whistle, three dialects">
-  Claude Code, Codex, and Pi each expect different syntax when a prompt references a skill or a file. When you write a **[prompt](https://francois-esquire.github.io/foundry/marbles/core/agents/prompts-and-skills)** tagged template in TypeScript and interpolate `${releaseTriage}`, Marbles pulls the manifest name (`release-triage`) and renders the right dialect for whichever harness opens the session.
+<InMargins title="One whistle, many dialects">
+  Each harness expects its own syntax when a prompt references a skill or a file. When you write a **[prompt](https://francois-esquire.github.io/foundry/marbles/core/agents/prompts-and-skills)** tagged template in TypeScript and interpolate `${releaseTriage}`, Marbles pulls the manifest name (`release-triage`) and renders the right dialect for whichever harness opens the session.
 
   <Saddle />
 

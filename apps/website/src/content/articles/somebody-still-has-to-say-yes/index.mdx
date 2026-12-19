@@ -61,7 +61,7 @@ Save this file as `.foundry/marbles/proof.ts`.
 Try the full pause-and-resume cycle on your machine:
 
 1. Run **`marbles trigger release-approval --async`**, then **`marbles runs list`**. Confirm the run shows `suspended` and note its ID.
-2. Run **`marbles stop`**, then **`marbles start`**. Check `marbles runs list` again. The same run ID is still waiting. (`marbles stop` restarts the shared local daemon; set a dedicated `FOUNDRY_ROOT` in your shell if other workspaces share that daemon.)
+2. Run **`marbles stop`**, then **`marbles start`**. Check `marbles runs list` again. The same run ID is still waiting. (`marbles stop` stops the shared local daemon; set a dedicated `FOUNDRY_ROOT` in your shell if other workspaces share that daemon.)
 3. Open the dashboard with **`marbles`** and approve or decline the request in the Feed.
 
 When your answer arrives, Marbles [replays the step](https://francois-esquire.github.io/foundry/marbles/core/runtime/approvals) from the top and returns your recorded decision at `run.ask.approval`. That replay behavior is why you put the approval in its own step and keep side effects like `git push` or `npm publish` in a downstream step that checks both `approved` and the pinned commit SHA.

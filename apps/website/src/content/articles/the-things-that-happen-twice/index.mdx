@@ -46,7 +46,7 @@ A *retry* re-runs a failed step according to its retry policy. A [replay](https:
 
 Neither can tell you whether an external API already processed your request before your laptop crashed. For that boundary, you need two guards:
 
-- Pass a deterministic key to **[run.enqueue](https://francois-esquire.github.io/foundry/marbles/concepts/continuous-loops#keyed-enqueue-and-idempotent-dispatch)** (`{ key: \`publish:\${commit}\` }`) so duplicate triggers never launch a second workflow run for the same commit.
+- Pass a deterministic key to **[run.enqueue](https://francois-esquire.github.io/foundry/marbles/concepts/continuous-loops#keyed-enqueue-and-idempotent-dispatch)** (``{ key: `publish:${commit}` }``) so duplicate triggers never launch a second workflow run for the same commit.
 - Pass an idempotency key to the external service, or query its current state before writing again.
 
 And when a failure is permanent, like a missing permission or an invalid target that retrying will never fix, return **[bail](https://francois-esquire.github.io/foundry/marbles/core/runtime/durability#bail)** from the step body. `bail(reason)` stops retries immediately instead of burning attempts and tokens on a dead end.

@@ -1,5 +1,4 @@
 import { agent, step, workflow } from "@foundry.sh/marbles";
-import { Output } from "ai";
 import { z } from "zod";
 import { readNotes } from "./tomorrow";
 
@@ -17,7 +16,7 @@ const reviewer = agent({
 const classify = step("classify").do(async () => {
   const page = await readNotes();
   const { output } = await reviewer.generate(page, {
-    output: Output.object({ schema: triageSchema }),
+    output: triageSchema,
   });
   return triageSchema.parse(output);
 });

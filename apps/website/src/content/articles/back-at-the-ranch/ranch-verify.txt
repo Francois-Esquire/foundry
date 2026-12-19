@@ -7,7 +7,6 @@ import {
   workflow,
   workspace,
 } from "@foundry.sh/marbles";
-import { Output } from "ai";
 import { z } from "zod";
 
 const changeInput = z.object({
@@ -56,7 +55,7 @@ const review = step("ranch-review")
   .do(({ commit }) =>
     workspace.current.git.withWorktree({ base: commit }, async () => {
       const reply = await reviewer.generate(`Review commit ${commit}.`, {
-        output: Output.object({ schema: findings }),
+        output: findings,
       });
       return findings.parse(reply.output);
     })
@@ -77,14 +76,15 @@ const verdict = step("ranch-verdict")
       type: "text/markdown",
     });
 
-    const version = await feed.artifact(
-      evidence,
-      { "tests.txt": testResult.output, "verdict.md": body },
-      {
-        title: `${task} ${passed ? "verified" : "needs changes"} at ${commit.slice(0, 8)}`,
-        body,
-      }
-    );
+    const version = await evidence.write({
+      "tests.txt": testResult.output,
+      "verdict.md": body,
+    });
+    await feed.post({
+      artifact: version,
+      caption: body,
+      title: `${task} ${passed ? "verified" : "needs changes"} at ${commit.slice(0, 8)}`,
+    });
 
     return { evidence: version.id, passed };
   });

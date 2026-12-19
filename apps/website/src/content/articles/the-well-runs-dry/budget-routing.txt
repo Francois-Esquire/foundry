@@ -1,6 +1,5 @@
 import { agent, models, step, usage } from "@foundry.sh/marbles";
 
-// 1. Define a default provider and model, then switch inside a step.
 const reviewer = agent({
   name: "reviewer",
   provider: "claude-code",
@@ -25,7 +24,6 @@ export const reviewInStep = step("review-in-step").do(async () => {
   return { status: "reviewed", text: reply.text };
 });
 
-// 2. Put the routing rule on a deferred agent so every caller gets it.
 export const smartReviewer = agent("smart-reviewer", async ({ provider }) => {
   const prompt = "Review the diff for regressions without editing files.";
   if (provider) {

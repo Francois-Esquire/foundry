@@ -55,7 +55,7 @@ Save this file as `.foundry/marbles/latch.ts`. It needs no sandbox or model cred
 
 <Snippet source={latch} download="latch.ts" />
 
-Run **`marbles trigger approve-tag --async`**. The run parks itself in a `suspended` state until a person answers. Open the dashboard with **`marbles`**, find the pending request in the Feed, and click approve or decline. In a real pipeline, you pass that returned decision to a downstream step that only runs `git tag` when `approved` is `true`.
+Run **`marbles trigger approve-tag --async`**. The run parks itself in a `suspended` state until a person answers. Open the dashboard with **`marbles`**, find the pending request in the Feed, and approve or decline it. In a real pipeline, you pass that returned decision to a downstream step that only runs `git tag` when `approved` is `true`.
 
 "Which branch should I target?" is a question. "May I publish v0.4?" is a decision. When you only need an input and want parallel sibling steps to keep working while you answer, use `run.ask.question` instead.
 
