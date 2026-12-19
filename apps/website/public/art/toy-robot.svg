@@ -75,38 +75,38 @@
     />
   </g>
   <g transform="translate(292 180) scale(1.1) skewY(7)">
-    <path d="M84 -36l42 -30" stroke-width="5.4" />
-    <path d="M84 -36l42 -30" stroke="#f4f1ea" stroke-width="2.2" />
-    <g transform="matrix(.8 -.58 0 1 128 -67)">
-      <circle
+    <path d="M62 -20.3l64 -45.7" stroke-width="5.4" />
+    <path d="M62 -20.3l64 -45.7" stroke="#f4f1ea" stroke-width="2.2" />
+    <g transform="translate(128 -67)">
+      <ellipse
         cy="-17"
         fill="#f4f1ea"
-        r="15"
-        vector-effect="non-scaling-stroke"
+        rx="18.8"
+        ry="9.6"
+        transform="rotate(-63.4 0 -17)"
       />
-      <circle
+      <ellipse
         cy="-17"
-        r="7"
+        rx="8.8"
+        ry="4.5"
         stroke-width="1.5"
-        vector-effect="non-scaling-stroke"
+        transform="rotate(-63.4 0 -17)"
       />
-      <circle
+      <ellipse
         cy="17"
         fill="#f4f1ea"
-        r="15"
-        vector-effect="non-scaling-stroke"
+        rx="18.8"
+        ry="9.6"
+        transform="rotate(-63.4 0 17)"
       />
-      <circle
+      <ellipse
         cy="17"
-        r="7"
+        rx="8.8"
+        ry="4.5"
         stroke-width="1.5"
-        vector-effect="non-scaling-stroke"
+        transform="rotate(-63.4 0 17)"
       />
-      <path
-        d="M-5 -4h10v8h-10Z"
-        fill="#f4f1ea"
-        vector-effect="non-scaling-stroke"
-      />
+      <path d="M-4 -1.1l8 -5.8v8l-8 5.8Z" fill="#f4f1ea" />
     </g>
     <g transform="translate(-9.6 7)">
       <path d="M-66 164L-8 164L36.8 131.5L-21.2 131.5Z" fill="#f4f1ea" />
