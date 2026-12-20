@@ -39,14 +39,15 @@ Marbles recursively scans `.foundry/marbles/` for `.ts`, `.tsx`, `.mts`, `.js`,
   and emit a load warning in `marbles list`.
 - **Naming.** Explicit string names (`step("review")`, `workflow("pre-push")`,
   `monitor(...).name("source")`, `observe(..., { name })`) take precedence;
-  otherwise Marbles infers the name from the export identifier. Duplicate
+  otherwise Marbles infers the name from the export identifier. `step` always
+  takes a name. Duplicate
   names or colliding schedule and monitor keys fail at load time.
 
 Verify everything loads cleanly with `marbles list`.
 
 ## The workspace
 
-With the default `.foundry/marbles/` folder, `workspace.current` resolves to
+With the default `.foundry/marbles/` folder, `workspace` resolves to
 the project root above `.foundry`. With `--source <path>`, the workspace root
 is the directory containing the source file or folder (or the project root
 above `.foundry` when pointing inside `.foundry/marbles`).

@@ -1,9 +1,0 @@
----
-import { prompt } from "@foundry/prompts";
-import Dialects from "../../../components/dialects.astro";
-import InkCode from "../../../components/ink-code.astro";
-
-const request = prompt`$release-triage @notes.md`;
----
-<InkCode code={`const request = prompt\`${request.text}\`;`} />
-<Dialects request={request} />

@@ -62,8 +62,25 @@ kind has its own ID namespace. These commands read SQLite and support `--json`.
 | `marbles tasks <action>` | Manage workspace tasks: `list` (`--ready`, `--status`, `--parent`, `--root`, `--tag`, `--limit`), `get <id>` (`--depth`), `create <title>` (`--description`, `--parent`, `--tag`), and `update <id>` (`--status`, `--title`, `--description`, `--parent`, `--root`, `--tag`, `--clear-tags`). |
 | `marbles runs [list \| get <id>]` | List workflow runs and their steps, or inspect one run by ID. |
 | `marbles sessions [list \| get <id>]` | List saved agent conversations and message counts, or inspect one session. |
-| `marbles artifacts [list \| get <id>]` | List declared artifacts and latest versions, or inspect one artifact. |
+| `marbles artifacts [list \| get <id> [--file <path> \| --include blobs]]` | List declared artifacts and latest versions, inspect one artifact, or print one of its files. |
 | `marbles sandboxes [list \| get <id>]` | List active and recorded sandbox containers, or inspect one container. |
+
+`marbles artifacts get <id>` prints the artifact's metadata, and with `--json`
+its file paths too. Add `--include blobs` to also get each file's on-disk blob
+path, as `blob` in JSON and beside the file path in text. Add `--file <path>` to write that file's current content to stdout with nothing
+else, so you can pipe it:
+
+```sh
+marbles artifacts get <id> --file report.md > report.md
+```
+
+A path the artifact does not have exits non-zero and lists the files it does
+have. With `--json` the output is `{ id, path, content }`. `content` is text
+for UTF-8 files. Other files are base64 and carry `encoding: "base64"`.
+
+Feed posts are not listed as artifacts. `marbles artifacts list` shows the
+artifacts your code wrote. A post's `feed-...` ID still works with
+`marbles artifacts get`.
 
 ## System commands
 

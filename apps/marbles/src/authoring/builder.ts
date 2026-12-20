@@ -2,7 +2,6 @@ import { canonicalizeJson } from "@foundry/lib/json";
 import type { Bail } from "@foundry/workflows/types";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import {
-  activeSetupCounters,
   claimLoadDefinition,
   ownRun,
   trackCreatedDeclaration,
@@ -19,14 +18,10 @@ import type {
   StepFn,
   StepRecord,
   WorkflowConfig,
+  WorkflowRecord,
 } from "~/lib/definitions";
-import { isLockedNode } from "~/lib/definitions";
-import {
-  activeRunArtifact,
-  borrowedWorktree,
-  captureRunExec,
-  sessionCollectionOf,
-} from "~/lib/definitions/context";
+import { isBoundDefinition, rootLock } from "~/lib/definitions";
+import { captureRunExec, sessionCollectionOf } from "~/lib/definitions/context";
 import {
   DEFINITION_IDENTITY,
   DEFINITION_SOURCE,
@@ -35,30 +30,13 @@ import {
 } from "~/lib/definitions/handles";
 import type { Input, Output } from "~/lib/definitions/schema";
 import { inputKeysOf } from "~/lib/definitions/schema";
-import type {
-  RunArtifact,
-  RunStats,
-  SandboxHandle,
-  SessionCollection,
-  WorkspaceHandle,
-  WorkspaceWorktree,
-} from "~/lib/definitions/types";
+import type { RunStats, SessionCollection } from "~/lib/definitions/types";
 import { observable, RUNS } from "~/lib/events/source";
 import { emptyRunStats } from "~/lib/runs/session-tracker";
 import { definitionIdOf } from "~/lib/runs/workflow-scope";
 import { timeoutMs } from "~/lib/schedule/cadence";
 import { sha256HexSync } from "~/lib/shared/hash";
-import { enqueueNamed } from "./instances";
-import type {
-  Accepts,
-  Children,
-  Enqueued,
-  EnqueueOptions,
-  LiteralArgs,
-  NoInput,
-  StepDefinition,
-  WorkflowDefinition,
-} from "./lock";
+import type { StepDefinition, WorkflowDefinition } from "./lock";
 import { lockable } from "./lock";
 import {
   buildPipelineTree,
@@ -67,37 +45,29 @@ import {
 } from "./pipeline";
 import { synthesizePipelineSchema } from "./pipeline-schema";
 import type {
+  ArgumentOutputs,
+  ArgumentRecord,
+  ChainedConflict,
+  ChainedInput,
   Empty,
+  FirstConflict,
+  FirstInput,
   InputConflictError,
+  IsRecordType,
   MergeInputs,
-  NextConflict,
-  PipelineMapper,
   PipelineStage,
   PipelineTarget,
   RecordBranchConflict,
   RecordInputs,
   RecordOutputs,
-  SequenceConflict,
-  SequenceInputs,
-  SequenceOutput,
-  TargetInput,
   TargetOutput,
-  TupleConflict,
-  TupleInputs,
-  TupleOutputs,
-  UnboundFromPrev,
 } from "./pipeline-types";
-import {
-  isBoundDefinition,
-  isPipelineTarget,
-  unwrapTarget,
-} from "./pipeline-types";
+import { isPipelineTarget, unwrapTarget } from "./pipeline-types";
 
 type Produces<O, X> = unknown extends O ? X : O;
 
-function nameHintOf(kind: "step" | "workflow"): string {
-  return `give it one: ${kind}("name") or export it as a named constant`;
-}
+const WORKFLOW_NAME_HINT =
+  'give it one: workflow("name") or export it as a named constant';
 
 const CLOSURE_COUNTER_KEY = Symbol.for("marbles.definition.closureCounter.v1");
 
@@ -113,21 +83,11 @@ function nextClosureId(): number {
 }
 
 function anonymousIdentity(
-  definition: AnyDefinition,
+  definition: WorkflowRecord<never, unknown>,
   sourceText?: string
 ): string {
-  const source =
-    sourceText ??
-    (definition.kind === "step"
-      ? definition.fn.toString()
-      : definition.setup.toString());
+  const source = sourceText ?? definition.setup.toString();
   const hash = sha256HexSync(`${definition.kind}:${source}`).slice(0, 16);
-  const setup = activeSetupCounters();
-  if (setup !== undefined) {
-    const occurrence = setup.get("definition") ?? 0;
-    setup.set("definition", occurrence + 1);
-    return `setup:definition#${String(occurrence)}:${hash}`;
-  }
   const running = ownRun();
   if (running !== undefined) {
     const { occurrence } = running.scope.claim(running.frame, "definition");
@@ -143,7 +103,6 @@ function anonymousIdentity(
 
 function tagged<D extends AnyDefinition>(
   definition: D,
-  explicitName: boolean,
   staticTree?: LockedNode,
   sourceText?: string
 ): D {
@@ -152,7 +111,7 @@ function tagged<D extends AnyDefinition>(
       value: sourceText,
     });
   }
-  if (explicitName) {
+  if (definition.kind === "step" || definition.name !== undefined) {
     Object.defineProperty(definition, EXPLICIT_NAME, { value: true });
   } else {
     Object.defineProperty(definition, DEFINITION_IDENTITY, {
@@ -171,28 +130,42 @@ interface StepFields {
   readonly config?: StepConfig;
   readonly description?: string;
   readonly input?: StandardSchemaV1;
-  readonly name?: string;
+  readonly name: string;
   readonly output?: StandardSchemaV1;
 }
 
-export class StepBuilder<I = Empty, R = Empty, Ret = unknown, O = unknown> {
+type StepInputSource = "previous" | "schema" | "typed";
+
+type StepMark<N extends string, S extends StepInputSource> = S extends "schema"
+  ? { readonly name: N }
+  : { readonly input?: undefined; readonly name: N };
+
+class StepBuilder<
+  I = Empty,
+  R = Empty,
+  Ret = unknown,
+  O = unknown,
+  N extends string = string,
+  S extends StepInputSource = "previous",
+> {
+  declare readonly __source?: S;
   readonly #fields: StepFields;
 
-  constructor(fields: StepFields = {}) {
+  constructor(fields: StepFields) {
     this.#fields = fields;
   }
 
-  describe(text: string): StepBuilder<I, R, Ret, O> {
+  describe(text: string): StepBuilder<I, R, Ret, O, N, S> {
     return new StepBuilder({ ...this.#fields, description: text });
   }
 
-  config(config: StepConfig): StepBuilder<I, R, Ret, O> {
+  config(config: StepConfig): StepBuilder<I, R, Ret, O, N, S> {
     if (
       config.pool !== undefined &&
       (config.pool.length === 0 || config.pool.trim() !== config.pool)
     ) {
       throw new Error(
-        "step().config(): pool name must be non-blank with no leading or trailing whitespace"
+        `step(${JSON.stringify(this.#fields.name)}).config(): pool name must be non-blank with no leading or trailing whitespace`
       );
     }
     if (config.timeout !== undefined) {
@@ -200,7 +173,7 @@ export class StepBuilder<I = Empty, R = Empty, Ret = unknown, O = unknown> {
         timeoutMs(config.timeout);
       } catch (error) {
         throw new Error(
-          `step().config(): cannot read timeout ${JSON.stringify(config.timeout)} (want e.g. 30s, 10m, or milliseconds)`,
+          `step(${JSON.stringify(this.#fields.name)}).config(): cannot read timeout ${JSON.stringify(config.timeout)} (want e.g. 30s, 10m, or milliseconds)`,
           { cause: error }
         );
       }
@@ -208,22 +181,33 @@ export class StepBuilder<I = Empty, R = Empty, Ret = unknown, O = unknown> {
     return new StepBuilder({ ...this.#fields, config });
   }
 
-  input<S extends StandardSchemaV1>(
-    schema: S
-  ): StepBuilder<Output<S>, Input<S>, Ret, O> {
+  input<Schema extends StandardSchemaV1>(
+    schema: Schema
+  ): StepBuilder<Output<Schema>, Input<Schema>, Ret, O, N, "schema"> {
     return new StepBuilder({ ...this.#fields, input: schema });
   }
 
-  output<S extends StandardSchemaV1>(
-    schema: S
-  ): StepBuilder<I, R, Input<S>, Output<S>> {
+  output<Schema extends StandardSchemaV1>(
+    schema: Schema
+  ): StepBuilder<I, R, Input<Schema>, Output<Schema>, N, S> {
     return new StepBuilder({ ...this.#fields, output: schema });
   }
 
+  exec<P = Empty>(
+    this: StepBuilder<Empty, Empty, Ret, O, N, "previous">,
+    command: string | ((input: P) => CommandLine | Promise<CommandLine>),
+    options?: ExecOptions | ((input: P) => ExecOptions | Promise<ExecOptions>)
+  ): StepDefinition<P, CommandResult, P> & StepMark<N, "previous">;
   exec(
     command: string | ((input: I) => CommandLine | Promise<CommandLine>),
     options?: ExecOptions | ((input: I) => ExecOptions | Promise<ExecOptions>)
-  ): StepDefinition<I, CommandResult, R> {
+  ): StepDefinition<I, CommandResult, R> & StepMark<N, S>;
+  exec(
+    command: string | ((input: never) => CommandLine | Promise<CommandLine>),
+    options?:
+      | ExecOptions
+      | ((input: never) => ExecOptions | Promise<ExecOptions>)
+  ): unknown {
     const run =
       typeof command === "string"
         ? templateCommand(command, this.#fields)
@@ -233,7 +217,7 @@ export class StepBuilder<I = Empty, R = Empty, Ret = unknown, O = unknown> {
       typeof command === "string"
         ? `exec:${command}`
         : `exec:${command.toString()}`;
-    const definition = lockable<StepDefinition<I, CommandResult, R>>({
+    const definition = lockable<StepDefinition<never, CommandResult>>({
       ...(fields.config === undefined ? {} : { config: fields.config }),
       ...(fields.description === undefined
         ? {}
@@ -246,31 +230,34 @@ export class StepBuilder<I = Empty, R = Empty, Ret = unknown, O = unknown> {
           typeof options === "function" ? await options(input) : options
         );
       },
-      ...(fields.name === undefined
-        ? { nameHint: nameHintOf("step") }
-        : { name: fields.name }),
+      name: fields.name,
       ...(fields.input === undefined ? {} : { input: fields.input }),
       kind: "step",
     });
-    return tagged(definition, fields.name !== undefined, undefined, sourceText);
+    return tagged(definition, undefined, sourceText);
   }
 
+  do<X extends Ret | Bail<unknown>, P = Empty>(
+    this: StepBuilder<Empty, Empty, Ret, O, N, "previous">,
+    fn: StepFn<P, X>
+  ): StepDefinition<P, Produces<O, Exclude<X, Bail<unknown>>>, P> &
+    StepMark<N, "previous">;
   do<X extends Ret | Bail<unknown>>(
     fn: StepFn<I, X>
-  ): StepDefinition<I, Produces<O, Exclude<X, Bail<unknown>>>, R> {
+  ): StepDefinition<I, Produces<O, Exclude<X, Bail<unknown>>>, R> &
+    StepMark<N, S>;
+  do(fn: StepFn<never, unknown>): unknown {
     const { config, description, input, name, output } = this.#fields;
-    const definition = lockable<
-      StepDefinition<I, Produces<O, Exclude<X, Bail<unknown>>>, R>
-    >({
+    const definition = lockable<StepDefinition<never>>({
       ...(config === undefined ? {} : { config }),
       ...(description === undefined ? {} : { description }),
       fn,
-      ...(name === undefined ? { nameHint: nameHintOf("step") } : { name }),
       ...(input === undefined ? {} : { input }),
       kind: "step",
+      name,
       ...(output === undefined ? {} : { output }),
     });
-    return tagged(definition, name !== undefined);
+    return tagged(definition);
   }
 }
 
@@ -280,7 +267,7 @@ function templateCommand(
   template: string,
   { input, name }: StepFields
 ): (values: unknown) => CommandLine {
-  const where = `step(${name === undefined ? "" : JSON.stringify(name)}).exec(${JSON.stringify(template)})`;
+  const where = `step(${JSON.stringify(name)}).exec(${JSON.stringify(template)})`;
   let args: ReturnType<typeof parseArgv>;
   try {
     args = parseArgv(template);
@@ -310,16 +297,40 @@ function templateCommand(
     fillArgv(args, (values ?? {}) as Readonly<Record<string, unknown>>);
 }
 
-export function step(name?: string): StepBuilder {
-  return new StepBuilder(name === undefined ? {} : { name });
+interface Untyped {
+  readonly untyped: never;
 }
 
-step.enqueue = <O = unknown>(
-  name: string,
-  input?: Record<string, unknown>,
-  options?: EnqueueOptions
-): Promise<Enqueued<O>> =>
-  enqueueNamed("step", name, input ?? {}, options) as Promise<Enqueued<O>>;
+export function step<I = Empty, X = unknown, const N extends string = string>(
+  name: N,
+  fn: StepFn<I, X | Bail<unknown>>
+): StepDefinition<I, Exclude<X, Bail<unknown>>, I> & StepMark<N, "previous">;
+export function step<I = Untyped, X = unknown, const N extends string = string>(
+  name: N
+): [I] extends [Untyped]
+  ? StepBuilder<Empty, Empty, unknown, unknown, N>
+  : StepBuilder<I, I, X, X, N, "typed">;
+export function step(name: string, fn?: StepFn<never, unknown>): unknown {
+  if (typeof name !== "string" || name.trim() === "") {
+    throw new TypeError('step(): give it a name, as in step("Read diff")');
+  }
+  const builder = new StepBuilder({ name });
+  return fn === undefined ? builder : builder.do(fn);
+}
+
+type InlineBranches<P> = Readonly<
+  Record<string, StepDefinition<P, unknown, P>>
+>;
+
+type InlineArguments<P> = readonly [
+  StepDefinition<P, unknown, P>,
+  ...StepDefinition<P, unknown, P>[],
+];
+
+type BranchArguments<P> = readonly [
+  StepDefinition<P, unknown, P> | PipelineTarget,
+  ...(StepDefinition<P, unknown, P> | PipelineTarget)[],
+];
 
 interface WorkflowFields {
   readonly config?: WorkflowConfig;
@@ -330,41 +341,24 @@ interface WorkflowFields {
 
 export interface WorkflowPipeline<I = Empty, O = unknown, R = I>
   extends WorkflowDefinition<I, O, R> {
-  do<NextO>(
-    fn: (results: O, input: I) => NextO | Promise<NextO>
-  ): WorkflowPipeline<I, NextO, R>;
+  next<X>(target: StepDefinition<O, X, O>): WorkflowPipeline<I, X, R>;
   next<T extends PipelineTarget>(
-    target: [NextConflict<R, O, T>] extends [never]
+    target: [ChainedConflict<R, O, T>] extends [never]
       ? T
-      : InputConflictError<NextConflict<R, O, T>>
+      : InputConflictError<ChainedConflict<R, O, T>>
   ): WorkflowPipeline<
-    MergeInputs<I, UnboundFromPrev<O, TargetInput<T>>>,
+    MergeInputs<I, ChainedInput<O, T>>,
     TargetOutput<T>,
-    MergeInputs<R, UnboundFromPrev<O, TargetInput<T>>>
+    MergeInputs<R, ChainedInput<O, T>>
   >;
-  next<T extends PipelineTarget>(
-    target: T,
-    mapper: (results: O, input: I) => TargetInput<T> | Promise<TargetInput<T>>
-  ): WorkflowPipeline<I, TargetOutput<T>, R>;
-  next<const S extends readonly [PipelineTarget, ...PipelineTarget[]]>(
-    targets: [SequenceConflict<R, O, S>] extends [never]
-      ? S
-      : InputConflictError<SequenceConflict<R, O, S>>
-  ): WorkflowPipeline<
-    SequenceInputs<I, O, S>,
-    SequenceOutput<O, S>,
-    SequenceInputs<R, O, S>
-  >;
-  parallel<const B extends readonly PipelineTarget[]>(
-    branches: [TupleConflict<R, B, O>] extends [never]
-      ? B
-      : InputConflictError<TupleConflict<R, B, O>>
-  ): WorkflowPipeline<
-    TupleInputs<I, B, O>,
-    TupleOutputs<B>,
-    TupleInputs<R, B, O>
-  >;
-  parallel<const B extends Readonly<Record<string, PipelineTarget>>>(
+  parallel<const B extends InlineBranches<O>>(
+    branches: B
+  ): WorkflowPipeline<I, RecordOutputs<B>, R>;
+  parallel<
+    const B extends Readonly<
+      Record<string, StepDefinition<O, unknown, O> | PipelineTarget>
+    >,
+  >(
     branches: [RecordBranchConflict<R, B, O>] extends [never]
       ? B
       : InputConflictError<RecordBranchConflict<R, B, O>>
@@ -373,21 +367,31 @@ export interface WorkflowPipeline<I = Empty, O = unknown, R = I>
     RecordOutputs<B>,
     RecordInputs<R, B, O>
   >;
-  parallel<C extends Children>(
-    children: C & Accepts<R, C>,
-    ...input: LiteralArgs<R, C>
-  ): LockedNode<O>;
-  parallel(...none: NoInput<R>): LockedNode<O>;
+  parallel<const B extends InlineArguments<O>>(
+    ...branches: B | InlineArguments<O>
+  ): WorkflowPipeline<I, ArgumentOutputs<B>, R>;
+  parallel<const B extends BranchArguments<O>>(
+    ...branches: [RecordBranchConflict<R, ArgumentRecord<B>, O>] extends [never]
+      ? B | BranchArguments<O>
+      : [InputConflictError<RecordBranchConflict<R, ArgumentRecord<B>, O>>]
+  ): WorkflowPipeline<
+    RecordInputs<I, ArgumentRecord<B>, O>,
+    ArgumentOutputs<B>,
+    RecordInputs<R, ArgumentRecord<B>, O>
+  >;
 }
 
-class WorkflowBuilder<I = Empty, R = Empty> {
+type Undeclared<D> = D extends true ? false : true;
+
+class WorkflowBuilder<I = Empty, R = Empty, D extends boolean = false> {
+  declare readonly __declared?: D;
   readonly #fields: WorkflowFields;
 
   constructor(fields: WorkflowFields = {}) {
     this.#fields = fields;
   }
 
-  config(config: WorkflowConfig): WorkflowBuilder<I, R> {
+  config(config: WorkflowConfig): WorkflowBuilder<I, R, D> {
     if (
       config.pool !== undefined &&
       (config.pool.length === 0 || config.pool.trim() !== config.pool)
@@ -399,156 +403,159 @@ class WorkflowBuilder<I = Empty, R = Empty> {
     return new WorkflowBuilder({ ...this.#fields, config });
   }
 
-  describe(text: string): WorkflowBuilder<I, R> {
+  describe(text: string): WorkflowBuilder<I, R, D> {
     return new WorkflowBuilder({ ...this.#fields, description: text });
   }
 
   input<S extends StandardSchemaV1>(
-    schema: S
-  ): WorkflowBuilder<Output<S>, Input<S>> {
+    schema: S &
+      (IsRecordType<Output<S>> extends true
+        ? unknown
+        : InputConflictError<"workflow input must be an object">)
+  ): WorkflowBuilder<Output<S>, Input<S>, true> {
     return new WorkflowBuilder({ ...this.#fields, input: schema });
   }
 
-  parallel<const B extends readonly PipelineTarget[]>(
-    branches: [TupleConflict<R, B>] extends [never]
+  parallel<const B extends InlineBranches<I>>(
+    branches: B
+  ): WorkflowPipeline<I, RecordOutputs<B>, R>;
+  parallel<
+    const B extends Readonly<
+      Record<string, StepDefinition<I, unknown, I> | PipelineTarget>
+    >,
+  >(
+    branches: [RecordBranchConflict<R, B, Empty, I, Undeclared<D>>] extends [
+      never,
+    ]
       ? B
-      : InputConflictError<TupleConflict<R, B>>
-  ): WorkflowPipeline<TupleInputs<I, B>, TupleOutputs<B>, TupleInputs<R, B>>;
-  parallel<const B extends Readonly<Record<string, PipelineTarget>>>(
-    branches: [RecordBranchConflict<R, B>] extends [never]
-      ? B
-      : InputConflictError<RecordBranchConflict<R, B>>
-  ): WorkflowPipeline<RecordInputs<I, B>, RecordOutputs<B>, RecordInputs<R, B>>;
-  parallel(branches: unknown): unknown {
+      : InputConflictError<RecordBranchConflict<R, B, Empty, I, Undeclared<D>>>
+  ): WorkflowPipeline<
+    RecordInputs<I, B, Empty, Undeclared<D>>,
+    RecordOutputs<B>,
+    RecordInputs<R, B, Empty, Undeclared<D>>
+  >;
+  parallel<const B extends InlineArguments<I>>(
+    ...branches: B | InlineArguments<I>
+  ): WorkflowPipeline<I, ArgumentOutputs<B>, R>;
+  parallel<const B extends BranchArguments<I>>(
+    ...branches: [
+      RecordBranchConflict<R, ArgumentRecord<B>, Empty, I, Undeclared<D>>,
+    ] extends [never]
+      ? B | BranchArguments<I>
+      : [
+          InputConflictError<
+            RecordBranchConflict<R, ArgumentRecord<B>, Empty, I, Undeclared<D>>
+          >,
+        ]
+  ): WorkflowPipeline<
+    RecordInputs<I, ArgumentRecord<B>, Empty, Undeclared<D>>,
+    ArgumentOutputs<B>,
+    RecordInputs<R, ArgumentRecord<B>, Empty, Undeclared<D>>
+  >;
+  parallel(...branches: readonly unknown[]): unknown {
     return finishPipeline(this.#fields, [toParallelStage(branches)]);
   }
 
+  next<X>(target: StepDefinition<I, X, I>): WorkflowPipeline<I, X, R>;
   next<T extends PipelineTarget>(
-    target: [NextConflict<R, Empty, T>] extends [never]
+    target: [FirstConflict<R, I, Undeclared<D>, T>] extends [never]
       ? T
-      : InputConflictError<NextConflict<R, Empty, T>>
+      : InputConflictError<FirstConflict<R, I, Undeclared<D>, T>>
   ): WorkflowPipeline<
-    MergeInputs<I, TargetInput<T>>,
+    MergeInputs<I, FirstInput<Undeclared<D>, T>>,
     TargetOutput<T>,
-    MergeInputs<R, TargetInput<T>>
+    MergeInputs<R, FirstInput<Undeclared<D>, T>>
   >;
-  next<T extends PipelineTarget>(
-    target: T,
-    mapper: (
-      results: Empty,
-      input: I
-    ) => TargetInput<T> | Promise<TargetInput<T>>
-  ): WorkflowPipeline<I, TargetOutput<T>, R>;
-  next<const S extends readonly [PipelineTarget, ...PipelineTarget[]]>(
-    targets: [SequenceConflict<R, Empty, S>] extends [never]
-      ? S
-      : InputConflictError<SequenceConflict<R, Empty, S>>
-  ): WorkflowPipeline<
-    SequenceInputs<I, Empty, S>,
-    SequenceOutput<Empty, S>,
-    SequenceInputs<R, Empty, S>
-  >;
-  next(target: unknown, mapper?: unknown): unknown {
-    return finishPipeline(this.#fields, toNextStages(target, mapper));
+  next(target: unknown): unknown {
+    return finishPipeline(this.#fields, [toNextStage(target)]);
   }
 
-  build<O>(setup: SetupFn<I, O>): WorkflowDefinition<I, O, R> {
-    return finishWorkflow<I, O, R>(
-      this.#fields.name,
-      this.#fields.description,
-      this.#fields.input,
-      setup,
-      undefined,
-      this.#fields.config
+  do<O>(
+    fn: (input: I) => O | Promise<O>
+  ): WorkflowDefinition<I, Exclude<O, Bail<unknown>>, R> {
+    const body: StepRecord<Readonly<Record<string, unknown>>, unknown> = {
+      fn: (given) => (fn as (input: unknown) => unknown)(given),
+      kind: "step",
+      name: "$do",
+    };
+    const { config, description, input, name } = this.#fields;
+    return finishWorkflow(
+      name,
+      description,
+      input,
+      (launched) => rootLock(body, launched ?? {}) as LockedNode<never>,
+      rootLock(body, {}),
+      config,
+      `pipeline:do:first:${fn.toString()}`
     );
   }
+}
 
-  do<O>(fn: (input: I) => O | Promise<O>): WorkflowPipeline<I, O, R> {
-    return finishPipeline<I, O, R>(this.#fields, [toDoStage(fn, false)]);
+function toNextStage(target: unknown): PipelineStage {
+  if (!isPipelineTarget(target)) {
+    throw new TypeError(
+      'workflow.next(): give it a step or a workflow, as in .next(step("Read diff", () => ...))'
+    );
   }
+  return { kind: "next", target };
 }
 
-function toDoStage(
-  fn: (...args: never[]) => unknown,
-  takesResults: boolean
-): Extract<PipelineStage, { readonly kind: "do" }> {
-  const stepRecord: StepRecord<Readonly<Record<string, unknown>>, unknown> = {
-    fn: takesResults
-      ? (payload) =>
-          (fn as (results: unknown, input: unknown) => unknown)(
-            payload.__results,
-            payload.__input
-          )
-      : (input) => (fn as (input: unknown) => unknown)(input),
-    kind: "step",
-    name: "$do",
-  };
-  return {
-    kind: "do",
-    sourceText: fn.toString(),
-    step: stepRecord,
-    takesResults,
-  };
-}
+const RECORD_FORM_HINT =
+  "use the record form to choose keys, as in .parallel({ first: a, second: b })";
 
-function toNextStages(target: unknown, mapper?: unknown): PipelineStage[] {
-  if (Array.isArray(target)) {
-    if (target.length === 0) {
-      throw new Error("workflow.next(): expected at least one step");
+function branchesByName(
+  branches: readonly unknown[]
+): Readonly<Record<string, unknown>> {
+  const named = new Map<string, unknown>();
+  for (const branch of branches) {
+    if (!isPipelineTarget(branch)) {
+      throw new TypeError(
+        'workflow.parallel(): every argument is a step or a workflow, as in .parallel(step("Lint", () => ...), step("Run tests", () => ...))'
+      );
     }
-    return (target as readonly PipelineTarget[]).map((item) => ({
-      kind: "next",
-      target: item,
-    }));
+    const { name } = unwrapTarget(branch);
+    if (name === undefined) {
+      throw new TypeError(
+        `workflow.parallel(): a workflow without a name has no key; ${RECORD_FORM_HINT}`
+      );
+    }
+    if (named.has(name)) {
+      throw new TypeError(
+        `workflow.parallel(): two branches are named ${JSON.stringify(name)}; ${RECORD_FORM_HINT}`
+      );
+    }
+    named.set(name, branch);
   }
-  return [
-    mapper === undefined
-      ? { kind: "next", target: target as PipelineTarget }
-      : {
-          kind: "next",
-          mapper: mapper as PipelineMapper,
-          target: target as PipelineTarget,
-        },
-  ];
+  return Object.fromEntries(named);
 }
 
-function toParallelStage(branches: unknown): PipelineStage {
-  if (Array.isArray(branches)) {
-    if (branches.length === 0) {
-      throw new Error("workflow.parallel(): expected at least one branch");
-    }
-    return {
-      branches: [...(branches as readonly PipelineTarget[])],
-      kind: "parallel-array",
-    };
+function toParallelStage(branches: readonly unknown[]): PipelineStage {
+  const [first] = branches;
+  if (Array.isArray(first)) {
+    throw new TypeError(
+      "workflow.parallel(): branches are not passed as an array; write .parallel(a, b) or .parallel({ a, b })"
+    );
   }
-  const record = branches as Readonly<Record<string, PipelineTarget>>;
-  if (Object.keys(record).length === 0) {
+  const record = (
+    branches.length > 1 || isPipelineTarget(first)
+      ? branchesByName(branches)
+      : (first ?? {})
+  ) as Readonly<Record<string, unknown>>;
+  const entries = Object.entries(record);
+  if (entries.length === 0) {
     throw new Error("workflow.parallel(): expected at least one branch");
   }
+  for (const [key, branch] of entries) {
+    if (!isPipelineTarget(branch)) {
+      throw new TypeError(
+        `workflow.parallel(): branch ${JSON.stringify(key)} is not a step or a workflow; write it as ${key}: step("Name", () => ...)`
+      );
+    }
+  }
   return {
-    branches: { ...record },
+    branches: record as Readonly<Record<string, PipelineTarget>>,
     kind: "parallel-record",
   };
-}
-
-function isParallelPipelineArg(
-  value: unknown,
-  hasLiteral: boolean
-): value is
-  | readonly PipelineTarget[]
-  | Readonly<Record<string, PipelineTarget>> {
-  if (Array.isArray(value)) {
-    return true;
-  }
-  if (typeof value !== "object" || value === null || isLockedNode(value)) {
-    return false;
-  }
-  const values = Object.values(value);
-  if (values.length === 0) {
-    return !hasLiteral;
-  }
-  return values.every((item) => isPipelineTarget(item));
 }
 
 function stableBindingSource(target: PipelineTarget): string {
@@ -568,30 +575,20 @@ function stableBindingSource(target: PipelineTarget): string {
 function targetSourceText(target: PipelineTarget): string {
   const definition = unwrapTarget(target);
   const base =
-    definition.name === undefined
-      ? `${definition.kind}:src:${
+    definition.kind === "step" || definition.name !== undefined
+      ? `${definition.kind}:name:${definition.name}`
+      : `${definition.kind}:src:${
           typeof Reflect.get(definition, DEFINITION_SOURCE) === "string"
             ? (Reflect.get(definition, DEFINITION_SOURCE) as string)
-            : (definition.kind === "step"
-                ? definition.fn
-                : definition.setup
-              ).toString()
-        }`
-      : `${definition.kind}:name:${definition.name}`;
+            : definition.setup.toString()
+        }`;
   return `${base}${stableBindingSource(target)}`;
 }
 
 function pipelineSourceText(stages: readonly PipelineStage[]): string {
   const parts = stages.map((stage) => {
-    if (stage.kind === "do") {
-      return `do:${stage.takesResults ? "chained" : "first"}:${stage.sourceText}`;
-    }
     if (stage.kind === "next") {
-      const mapper = stage.mapper ? `:${stage.mapper.toString()}` : "";
-      return `next:${targetSourceText(stage.target)}${mapper}`;
-    }
-    if (stage.kind === "parallel-array") {
-      return `parallel-array:[${stage.branches.map(targetSourceText).join(",")}]`;
+      return `next:${targetSourceText(stage.target)}`;
     }
     return `parallel-record:{${Object.entries(stage.branches)
       .map(
@@ -624,45 +621,21 @@ function finishPipeline<I, O, R>(
     fields.config,
     sourceText
   );
-  const lockParallel = definition.parallel;
   Object.defineProperties(definition, {
-    do: {
-      configurable: true,
-      enumerable: true,
-      value: (fn: (results: unknown, input: unknown) => unknown) => {
-        trackLockedDeclaration(definition);
-        return finishPipeline(fields, [...stages, toDoStage(fn, true)]);
-      },
-    },
     next: {
       configurable: true,
       enumerable: true,
-      value: (target: unknown, mapper?: PipelineMapper) => {
+      value: (target: unknown) => {
         trackLockedDeclaration(definition);
-        return finishPipeline(fields, [
-          ...stages,
-          ...toNextStages(target, mapper),
-        ]);
+        return finishPipeline(fields, [...stages, toNextStage(target)]);
       },
     },
     parallel: {
       configurable: true,
       enumerable: true,
-      value: (...args: unknown[]) => {
-        const [arg, literal] = args;
-        if (isParallelPipelineArg(arg, args.length > 1)) {
-          trackLockedDeclaration(definition);
-          return finishPipeline(fields, [...stages, toParallelStage(arg)]);
-        }
-        return (
-          lockParallel as (
-            children?: Children,
-            lit?: Record<string, unknown>
-          ) => LockedNode
-        )(
-          arg as Children | undefined,
-          literal as Record<string, unknown> | undefined
-        );
+      value: (...branches: readonly unknown[]) => {
+        trackLockedDeclaration(definition);
+        return finishPipeline(fields, [...stages, toParallelStage(branches)]);
       },
     },
   });
@@ -681,15 +654,13 @@ function finishWorkflow<I, O, R = I>(
   const definition = lockable<WorkflowDefinition<I, O, R>>({
     ...(config === undefined ? {} : { config }),
     ...(description === undefined ? {} : { description }),
-    ...(name === undefined ? { nameHint: nameHintOf("workflow") } : { name }),
+    ...(name === undefined ? { nameHint: WORKFLOW_NAME_HINT } : { name }),
     ...(input === undefined ? {} : { input }),
     kind: "workflow",
     setup,
   });
-  return tagged(definition, name !== undefined, staticTree, sourceText);
+  return tagged(definition, staticTree, sourceText);
 }
-
-type TreeArg<O = unknown> = LockedNode<O> | (() => LockedNode<O>);
 
 export type ResultTarget<O = unknown> =
   | {
@@ -764,63 +735,41 @@ const workflowSessions: SessionCollection = sessionCollectionOf(
 );
 
 export interface WorkflowExport {
-  readonly artifact: RunArtifact | null;
-  enqueue<O = unknown>(
-    name: string,
-    input?: Record<string, unknown>,
-    options?: EnqueueOptions
-  ): Promise<Enqueued<O>>;
   readonly id: string | null;
   readonly input: Readonly<Record<string, unknown>> | null;
   readonly name: string | null;
   readonly results: WorkflowResults;
-  sandbox(): Promise<SandboxHandle | null>;
   readonly sessions: SessionCollection;
   readonly stats: RunStats;
-  readonly workspace: WorkspaceHandle | null;
-  readonly worktree: WorkspaceWorktree | null;
-  <O>(tree: TreeArg<O>): WorkflowDefinition<Empty, O>;
-  <O>(name: string, tree: TreeArg<O>): WorkflowDefinition<Empty, O>;
+  <O>(
+    name: string,
+    body: () => O | Promise<O>
+  ): WorkflowDefinition<Empty, Exclude<O, Bail<unknown>>, Empty>;
   (name?: string): WorkflowBuilder;
 }
 
 function createWorkflow(
-  first?: string | TreeArg,
-  second?: TreeArg
+  name?: string,
+  body?: () => unknown
 ): WorkflowDefinition | WorkflowBuilder {
-  const name = typeof first === "string" ? first : undefined;
-  const tree = typeof first === "string" ? second : first;
-  if (tree === undefined) {
-    return new WorkflowBuilder(name === undefined ? {} : { name });
-  }
-  if (typeof tree === "function") {
-    return finishWorkflow(name, undefined, undefined, () => tree());
-  }
-  if (!isLockedNode(tree)) {
-    throw new Error(
-      `workflow(${name ? `"${name}"` : ""}): expected a locked node or a function returning one`
+  if (name !== undefined && (typeof name !== "string" || name.trim() === "")) {
+    throw new TypeError(
+      'workflow(): give it a name, as in workflow("checks"), or leave the name out'
     );
   }
-  return finishWorkflow(name, undefined, undefined, () => tree, tree);
+  const builder = new WorkflowBuilder(name === undefined ? {} : { name });
+  if (body === undefined) {
+    return builder;
+  }
+  if (typeof name !== "string" || typeof body !== "function") {
+    throw new TypeError(
+      'workflow(): give it a name and a function, as in workflow("checks", async () => ...)'
+    );
+  }
+  return builder.do(body);
 }
 
 Object.defineProperties(createWorkflow, {
-  artifact: {
-    enumerable: true,
-    get: (): RunArtifact | null =>
-      ambient.currentWorkflow.get() === undefined ? null : activeRunArtifact(),
-  },
-  enqueue: {
-    enumerable: true,
-    value: <O = unknown>(
-      name: string,
-      input?: Record<string, unknown>,
-      options?: EnqueueOptions
-    ): Promise<Enqueued<O>> =>
-      enqueueNamed("workflow", name, input ?? {}, options) as Promise<
-        Enqueued<O>
-      >,
-  },
   id: {
     enumerable: true,
     get: (): string | null => ambient.currentWorkflow.get()?.id ?? null,
@@ -838,12 +787,6 @@ Object.defineProperties(createWorkflow, {
     enumerable: true,
     value: workflowResults,
   },
-  sandbox: {
-    enumerable: true,
-    value: (): Promise<SandboxHandle | null> =>
-      ambient.currentWorkflow.get()?.environment?.sandbox() ??
-      Promise.resolve(null),
-  },
   sessions: {
     enumerable: true,
     value: workflowSessions,
@@ -852,19 +795,6 @@ Object.defineProperties(createWorkflow, {
     enumerable: true,
     get: (): RunStats =>
       ambient.currentWorkflow.get()?.sessions.stats() ?? emptyRunStats(),
-  },
-  workspace: {
-    enumerable: true,
-    get: (): WorkspaceHandle | null =>
-      ambient.currentWorkflow.get()?.environment?.workspace ?? null,
-  },
-  worktree: {
-    enumerable: true,
-    get: (): WorkspaceWorktree | null => {
-      const worktree =
-        ambient.currentWorkflow.get()?.environment?.worktree ?? null;
-      return worktree === null ? null : borrowedWorktree(worktree);
-    },
   },
 });
 

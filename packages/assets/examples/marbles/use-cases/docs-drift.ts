@@ -1,4 +1,4 @@
-import { agent, artifact, feed, monitor, step } from "@foundry.sh/marbles";
+import { agent, artifact, feed, monitor, run, step } from "@foundry.sh/marbles";
 import { z } from "zod";
 
 const finding = z.object({
@@ -26,11 +26,14 @@ export const audit = step("docs-drift")
       const body = stale
         .map((item) => `- ${item.doc}: "${item.claim}". ${item.fix}`)
         .join("\n");
-      await feed.artifact(
-        notes,
-        { "drift.json": JSON.stringify(stale, null, 2) },
-        { body, title: `${stale.length} statements drifted from the code` }
-      );
+      await artifact.write(notes, {
+        "drift.json": JSON.stringify(stale, null, 2),
+      });
+      await feed.post({
+        artifact: notes,
+        caption: body,
+        title: `${stale.length} statements drifted from the code`,
+      });
     }
     return { stale: stale.length };
   });
@@ -38,10 +41,12 @@ export const audit = step("docs-drift")
 export const sourceWatch = monitor("src/**/*.ts")
   .name("source")
   .every("10m")
-  .do(({ files }) => {
+  .do(async ({ files }) => {
     const changed = files
       ? [...files.added, ...files.modified, ...files.removed]
       : [];
     const paths = changed.map((file) => file.path);
-    return paths.length > 0 ? audit({}, { paths }) : undefined;
+    if (paths.length > 0) {
+      await run.enqueue(audit, { paths });
+    }
   });

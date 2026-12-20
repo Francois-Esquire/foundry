@@ -1,5 +1,7 @@
 import type { Output } from "ai";
 import type { AnyDefinition } from "~/lib/definitions";
+import { isDefinition } from "~/lib/definitions";
+
 import {
   MODULE_SOURCE,
   MONITOR_META,
@@ -148,15 +150,6 @@ export function isModuleNamespace(value: object): boolean {
   return (
     Object.prototype.toString.call(value) === "[object Module]" ||
     Reflect.get(value, Symbol.toStringTag) === "Module"
-  );
-}
-
-export function isDefinition(value: unknown): value is AnyDefinition {
-  return (
-    (typeof value === "function" ||
-      (typeof value === "object" && value !== null)) &&
-    "kind" in value &&
-    (value.kind === "step" || value.kind === "workflow")
   );
 }
 

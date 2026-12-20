@@ -25,6 +25,7 @@ import { step } from "~/authoring/builder";
 import { Catalog } from "~/authoring/catalog";
 import { prompt, usage } from "~/authoring/index";
 import { agent, skills } from "~/authoring/resources";
+import { run } from "~/authoring/run";
 import { dispose, setHost } from "~/authoring/runtime";
 import type { ManagerArgs } from "~/lib/definitions/bindings";
 import type {
@@ -511,7 +512,7 @@ describe("what the session opens with", () => {
     hostEngine();
     const seen: AgentRoute[] = [];
     const reviewer = usageRoutedReviewer(seen);
-    const review = step().do(async () => {
+    const review = step("review").do(async () => {
       const session = await agent.session(reviewer);
       const first = await session.generate("Look.");
       const direct = await reviewer
@@ -519,7 +520,7 @@ describe("what the session opens with", () => {
         .generate("Go.");
       return [parse(first.text).provider, parse(direct.text).provider];
     });
-    await expect(review.run()).resolves.toEqual(["claude-code", "codex"]);
+    await expect(run.invoke(review)).resolves.toEqual(["claude-code", "codex"]);
     expect(seen).toEqual([{}, { provider: "codex" }]);
   });
 });

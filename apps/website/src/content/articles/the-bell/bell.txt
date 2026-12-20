@@ -1,0 +1,46 @@
+import {
+  feed,
+  monitor,
+  observe,
+  run,
+  schedule,
+  step,
+  tasks,
+} from "@foundry.sh/marbles";
+import { z } from "zod";
+import { check } from "./checks";
+
+export const rounds = schedule(check).at({ hour: 9 });
+
+export const onSource = monitor("src/**/*.ts")
+  .name("on-source")
+  .every("1m")
+  .do(async ({ files }) => {
+    if (
+      files &&
+      files.added.length + files.modified.length + files.removed.length
+    ) {
+      await run.enqueue(check);
+    }
+  });
+
+export const fileTask = step("file-task")
+  .input(
+    z.object({
+      criteria: z.array(z.string().min(1)).min(1),
+      title: z.string().min(1),
+    })
+  )
+  .do(async ({ criteria, title }) => {
+    const task = await tasks.create({
+      description: criteria.map((line) => `- [ ] ${line}`).join("\n"),
+      tags: ["ranch"],
+      title,
+    });
+    return { task: task.id };
+  });
+
+export const onTask = observe(tasks, async () => {
+  const ready = await tasks.ready({ tags: { all: ["ranch"] } });
+  feed.log(`${ready.items.length} ranch tasks ready`);
+});

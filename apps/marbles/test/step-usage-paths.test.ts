@@ -2,6 +2,7 @@ import { afterEach, expect, it } from "vitest";
 import { z } from "zod";
 import { step, workflow } from "~/authoring/builder";
 import { agent } from "~/authoring/resources";
+import { run as ambientRun } from "~/authoring/run";
 import type { Engine } from "~/lib/engine";
 import type { StepSnapshot } from "~/model/dashboard";
 import { dashboardSnapshot } from "~/workspace/snapshot";
@@ -26,18 +27,16 @@ it("a step named `a.b` keeps its own turns: its sibling `a`, and `a`'s dynamic c
   const own = step("a").do(async () => {
     const session = await reviewer.session();
     await session.generate("a");
-    return await shared.run();
+    return await ambientRun.invoke(shared);
   });
   const dotted = step("a.b").do(async () => {
     const session = await reviewer.session();
     return (await session.generate("dotted")).text;
   });
-  const join = step()
+  const join = step("join")
     .input(z.object({ a: z.unknown(), "a.b": z.unknown() }))
     .do(() => "joined");
-  const flow = workflow("flow").build(() =>
-    join({ a: own({}), "a.b": dotted({}) })
-  );
+  const flow = workflow("flow").parallel({ a: own, "a.b": dotted }).next(join);
   const engine = await startEngine({
     collect: [reviewer, shared, own, dotted, flow],
     print: () => undefined,

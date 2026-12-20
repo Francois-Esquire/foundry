@@ -21,7 +21,9 @@ const review = step("review")
 
 export const verify = workflow("verify")
   .parallel({ tests, review })
-  .do(({ tests, review }) => ({
-    passed: tests.exitCode === 0 && review.ok,
-    notes: review.notes,
-  }));
+  .next(
+    step("Verdict", ({ tests, review }) => ({
+      passed: tests.exitCode === 0 && review.ok,
+      notes: review.notes,
+    }))
+  );

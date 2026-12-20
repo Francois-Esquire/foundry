@@ -141,12 +141,12 @@ describe("an agent", () => {
 });
 
 describe("a step or workflow", () => {
-  it("runs a nameless step on the host's engine", async () => {
+  it("runs a step no engine registered on the host's engine", async () => {
     host();
-    const double = step()
+    const double = step("double")
       .input(z.object({ n: z.number() }))
       .do((input) => input.n * 2);
-    await expect(double.run({ n: 2 })).resolves.toBe(4);
+    await expect(run.invoke(double, { n: 2 })).resolves.toBe(4);
   });
 
   it("runs a workflow's tree", async () => {
@@ -155,8 +155,8 @@ describe("a step or workflow", () => {
     const sum = step("sum")
       .input(z.object({ a: z.number(), b: z.number() }))
       .do((input) => input.a + input.b);
-    const pair = workflow("pair", sum({ a: one({}), b: one({}) }));
-    await expect(pair.run()).resolves.toBe(2);
+    const pair = workflow("pair").parallel({ a: one, b: one }).next(sum);
+    await expect(run.invoke(pair)).resolves.toBe(2);
   });
 
   it("in a body, joins the run and is replayed from the ledger", async () => {
@@ -166,7 +166,7 @@ describe("a step or workflow", () => {
       return "counted";
     });
     const outer = step("outer").do(async () => {
-      const value = await count.run();
+      const value = await run.invoke(count);
       await run.ask.approval({ title: "Go on?" });
       return value;
     });
@@ -195,8 +195,8 @@ describe("a step or workflow", () => {
 
   it("says when a step asked a person with no one to answer", async () => {
     host();
-    const asks = step().do(() => run.ask.question({ title: "Name?" }));
-    await expect(asks.run()).rejects.toThrow(ASKED_PATTERN);
+    const asks = step("asks").do(() => run.ask.question({ title: "Name?" }));
+    await expect(run.invoke(asks)).rejects.toThrow(ASKED_PATTERN);
   });
 });
 
@@ -300,11 +300,11 @@ it("direct calls publish through their host engine and stop using it after dispo
     await feed.post({ title: "Direct result" });
     return run.id;
   });
-  const id = await publish.run();
+  const id = await run.invoke(publish);
   expect((await engine.feed()).map((entry) => entry.run)).toEqual([id]);
   expect((await engine.runs()).map((entry) => entry.id)).toEqual([id]);
   await engine.dispose();
   setDefaultRuntime(() => Promise.resolve(testEngine({ root })));
-  const next = await publish.run();
+  const next = await run.invoke(publish);
   expect(next).not.toBe(id);
 });

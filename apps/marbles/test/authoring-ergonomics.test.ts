@@ -355,8 +355,8 @@ describe("authoring ergonomics", () => {
         export const exportedObserver = observe(workflow, () => undefined, { name: "audit" });
 
         // Two genuinely unexported unnamed-target schedules with the same cadence
-        const hiddenA = workflow().next(step().do(() => 1));
-        const hiddenB = workflow().next(step().do(() => 2));
+        const hiddenA = workflow().next(step("hidden-a").do(() => 1));
+        const hiddenB = workflow().next(step("hidden-b").do(() => 2));
         const forgottenA = schedule(hiddenA).every("3h");
         const forgottenB = schedule(hiddenB).every("3h");
         // Genuinely unexported monitor and observer sharing names with exported ones

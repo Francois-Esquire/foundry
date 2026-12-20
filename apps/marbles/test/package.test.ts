@@ -650,7 +650,7 @@ import { step, workflow } from "@foundry.sh/marbles";
 import { z } from "zod";
 const named = z.object({ name: z.string() });
 const greet = step("packed-greet").input(named).do((input) => ({ greeting: \`Hello \${input.name}\` }));
-export const packedWorkflow = workflow("packed-workflow").input(named).build((input) => greet({}, { name: input.name }));
+export const packedWorkflow = workflow("packed-workflow").input(named).next(greet);
 `
     );
     writeFileSync(

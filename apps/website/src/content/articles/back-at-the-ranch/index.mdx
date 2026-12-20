@@ -1,68 +1,109 @@
 ---
-title: Back at the Ranch.
+title: Back at the ranch.
+subtitle: What runs on its own, and what is still yours.
 panorama: /art/range.webp
-description: Put every habit together on one real change, then step away without leaving work trapped in your head.
-chapter: 14
-stage: Continuity
-exercise: Review the change
-margin: Parallel verification and delivery
-topics: [Workflows, Approvals, Review, Tasks, Artifacts, Feed, Sessions]
+description: Follow one change through the finished ranch, add the rounds that watch the ranch itself, and turn the last mistake that got through into a check.
+chapter: 12
+stage: Herd
+exercise: Turn one mistake into a check
+practice: Every mistake becomes a check.
+topics: [Workflows, Schedules, Tasks, Feed]
 author: Mike Tobia
 published: 2026-12-12
 illustration: /art/barn.webp
 ---
 
-import Arrow from "../../../components/arrow.astro";
-import InMargins from "../../../components/notes/in-margins.astro";
 import "./study.css";
+import Practice from "../../../components/notes/practice.astro";
 import MarginNote from "../../../components/notes/margin-note.astro";
 import Figure from "../../../components/notes/figure.astro";
 import Snippet from "../../../components/marbles-snippet.astro";
 import { Run } from "./run";
-import { site } from "../../../site";
-import ranchVerify from "./ranch-verify.txt?raw";
+import source from "./upkeep.txt?raw";
 
-A bug report lands on Friday afternoon. Exporting a hundred orders to CSV drops the last row.
+Eleven files sit in `.foundry/marbles` now. A task filed with its criteria gets built in its own checkout, checked on a clean copy, reviewed by two readers and held at a gate until you decide. Nothing in that chain trusts an agent's word for anything.
 
-This is where every piece from the guide comes together. You file the report as a **[task](https://francois-esquire.github.io/foundry/marbles/core/tasks)**, give one builder agent an isolated worktree to reproduce and patch it, keep a tight [fence](/field-notes/the-gate-was-open/) around its tools, and leave enough [budget](/field-notes/the-well-runs-dry/) for a second attempt if verification objects.
+This last note walks one change through it, adds the rounds that watch the ranch itself, and then is honest about what none of it does for you.
 
-A test suite can count rows forever. A reviewer agent can think to ask what happens when the selection is empty. Once you turn that question into a regression test, both checks run automatically on every change to come.
+## One change, three endings
 
-<MarginNote label="Feed the drawer" side="left">
-  Save the empty export alongside the dropped final row. Both belong in your [regression deck](/field-notes/the-same-mistake-twice/).
-</MarginNote>
+Take the task from [The bell](/field-notes/the-bell/), the export that drops its last row. Here is the same task ending three ways. Look at the brief, the patch and the checks for each before you read the verdict.
 
-## Review the change
-
-Walk through three outcomes of the same bug fix below. Inspect the brief, the patch, and the checks, then approve or send back with a note when both checks pass.
-
-<Figure caption="Compare a passing run, a reviewer objection, and a three-attempt handback to the owner." wide>
+<Figure caption="A clean change waiting at the gate, a reviewer's objection, and a third failure handed back to you." wide>
   <Run client:visible />
 </Figure>
 
-<InMargins title="One change, two pairs of eyes">
-  Inside a Marbles **[workflow](https://francois-esquire.github.io/foundry/marbles/core/workflows/composition)**, `verdict.parallel` sends the same pinned commit SHA down two paths at once. Deterministic tests install locked dependencies and count the rows while a reviewer agent checks edge cases. Both finish before `verdict` publishes a per-task evidence artifact and returns `{ evidence, passed }`.
+Notice who made each call. The checks decided the third ending and no reviewer was asked. A reviewer decided the second, with a file and a line. Only the first ending reached a person, and by then the checks and both reviews had passed on that exact commit.
 
-  <Snippet source={ranchVerify} download="ranch-verify.ts" />
+That is the order from [A second opinion](/field-notes/a-second-opinion/) doing its job. By the time something asks for your attention, two cheaper readers have already had their say.
 
-  This download stops after publishing its verification report. The full end-to-end reference below wires the passing branch into an approval and delivery step that refuses to push if the branch moved, sends verification objections back up to three attempts, and tags failed or cancelled runs for an owner right away.
+## Rounds
 
-  <a className="text-link" href={site.docs + "marbles/use-cases/software-factory"}>Read the full end-to-end reference workflow <Arrow /></a>
-</InMargins>
+A ranch needs looking at even when nothing is wrong. Rounds are checks on a schedule, and these two look at the ranch itself.
 
-## Step away without losing the thread
+<Snippet source={source} download="upkeep.ts" />
 
-The real test of everything you built is not what happens while you sit at your desk. It is what happens the morning you take off and a teammate has to pick up an open task.
+Save it as `.foundry/marbles/upkeep.ts`. `outdated` runs every Monday at ten, saves the list of stale dependencies as an **[artifact](https://francois-esquire.github.io/foundry/marbles/core/artifacts)** and posts it to the **[Feed](https://francois-esquire.github.io/foundry/marbles/core/runtime/feed)**. `in-flight` runs every morning at nine and posts what the ranch has started and not finished, with a count of the tasks tagged `needs-owner`.
 
-If all the context lives in your private chat scrollback, the work stalls until you get back. Marbles splits that state across four durable records anyone on the team can inspect:
+Neither calls a model. Try them now.
 
-- **[session](https://francois-esquire.github.io/foundry/marbles/core/agents/sessions)** keeps the agent's conversation history so a follow-up run does not start blind.
-- **[task](https://francois-esquire.github.io/foundry/marbles/core/tasks)** tracks what is still open, what blocks it, and how many attempts have run.
-- **[artifact](https://francois-esquire.github.io/foundry/marbles/core/artifacts)** pins the exact versioned diff, test log, or report that a decision refers to.
-- **[Feed](https://francois-esquire.github.io/foundry/marbles/core/runtime/feed)** holds the live timeline of milestones and pending approvals in the dashboard, and you can inspect or trigger the same workflows straight from your editor with [MCP shortcuts](https://francois-esquire.github.io/foundry/marbles/get-started/mcp-shortcuts).
+```sh
+marbles trigger outdated
+marbles trigger in-flight
+```
 
-## Before you close the laptop
+<MarginNote label="Stuck work" side="left">
+  A run that fails outright leaves its task active. The morning post is where you'll see it. Reopen the task or cancel it, and the dispatcher gets the slot back.
+</MarginNote>
 
-Pick one automated workflow you rely on today and close the chat thread that started it. Hand the dashboard link to a teammate who missed yesterday's discussion.
+The morning post is also the record. Open the dashboard after a day away and the Feed tells you what ran, what is waiting on you and what broke, in order. If you need more, **`marbles runs get <id>`** lists a run's steps and the state of each. Run transcripts are kept on disk under the Foundry root, in `marbles/output/`.
 
-If they can read the task, open the latest artifact, check the Feed, and make the next call without messaging you, the Ranch is doing its job. Close the lid and take the day off.
+## Turn one mistake into a check
+
+Think of the last thing that got past the ranch. A finding you caught at the gate that both reviewers missed. A bug that shipped. A change that was technically correct and still wrong for the codebase.
+
+Now give it a permanent home, using the list from [The whistle](/field-notes/the-whistle/). Start at the top and stop at the first place it fits.
+
+1. Can a type make the mistake impossible to write?
+2. Can a lint rule or a boundary rule reject it?
+3. Can a test fail on it?
+4. Can a line in the `review-rules` skill tell a reviewer to look for it?
+5. If none of those, write it in the builder's prompt, and know that it is the weakest of the five.
+
+Make the change, then file a task that would have tripped it and watch the ranch catch it this time.
+
+<Practice title="Every mistake becomes a check.">
+  A ranch that only runs will drift. Agents repeat their mistakes with great consistency, and so do people in a hurry. What makes the system get better over time is one habit. When something bad gets through, you don't just fix it. You ask which check should have stopped it and you add that check.
+
+  Do this every time and two things happen. The same mistake stops costing you attention, since a machine now catches it in seconds. And the stack of checks slowly becomes a written description of what good means in your repository, which is the thing [the first note](/field-notes/the-ranch/) asked you to decide.
+
+  The habit runs in the other direction too. A check that hasn't failed in a year, or that fails on things nobody minds, is costing time on every change. Delete it.
+</Practice>
+
+## What is still yours
+
+The ranch takes the routine. It leaves you these.
+
+- **The criteria.** An agent builds what the task says. If the task is wrong, the change will be wrong and every check will pass.
+- **The decision to ship.** The gate tells you what passed. It can't want the change on your behalf.
+- **The checks themselves.** Somebody has to notice that the tests are thin where the bugs are, and write better ones.
+- **The limits.** How many changes in flight, how much budget in reserve, which agent may touch what. The numbers in these files are starting points.
+- **Taste.** Whether a change belongs in this codebase at all is a judgment about the codebase, and you are the one who has to live in it.
+
+None of that is a gap to be closed by a better model. It is the job. The ranch exists so that you spend your day on those five things and not on running the linter by hand.
+
+## The whole folder
+
+- `checks.ts` from [Chores](/field-notes/chores/) is one command that says whether the repository is healthy.
+- `explain.ts` from [Judgment](/field-notes/judgment/) is an agent that reads a failure and must quote it.
+- `rules.ts` from [The whistle](/field-notes/the-whistle/) holds the review rules as a skill.
+- `fences.ts` from [Fences](/field-notes/fences/) has a read-only reviewer and a sandboxed command.
+- `bell.ts` from [The bell](/field-notes/the-bell/) has a schedule, a monitor and tasks with criteria.
+- `change.ts` from [Build and check](/field-notes/build-and-check/) builds in one checkout and checks in another.
+- `review.ts` from [A second opinion](/field-notes/a-second-opinion/) puts two reviewers behind the checks.
+- `deliver.ts` from [The gate](/field-notes/the-gate/) is an approval that names its commit.
+- `herd.ts` from [The herd](/field-notes/the-herd/) has the pipeline, the dispatcher and the limit.
+- `budget.ts` from [The trough](/field-notes/the-trough/) routes by what is left.
+- `upkeep.ts` from this note does the rounds.
+
+Start smaller than this. The first three files are useful on their own in an afternoon, and they are the ones that make the rest safe to add.

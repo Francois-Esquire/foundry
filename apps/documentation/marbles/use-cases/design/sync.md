@@ -45,6 +45,9 @@ supply the data:
 | `extract` | `GET /v1/files/:key/styles` | The published styles: `node_id`, `name`, and `style_type`. |
 | `extract` | `GET /v1/files/:key/nodes?ids=…` | Each style node's `fills`. A `SOLID` paint has `color: { r, g, b, a }`, channels from 0 to 1. |
 
+The sample types these responses by hand, trimmed to the fields it reads.
+`@figma/rest-api-spec` has the complete types.
+
 <details>
 <summary>Complete design-sync.ts</summary>
 
@@ -55,16 +58,16 @@ import { dirname, join } from "node:path";
 import {
   agent,
   feed,
+  git,
   run,
   schedule,
   step,
   workflow,
   workspace,
+  worktree,
 } from "@foundry.sh/marbles";
 import { z } from "zod";
 
-// What the Figma REST API returns, trimmed to the fields this module reads.
-// @figma/rest-api-spec has the complete types.
 type RGBA = { r: number; g: number; b: number; a: number };
 type FileMeta = {
   file: { name: string; version?: string; last_touched_at: string };
@@ -101,7 +104,6 @@ const channel = (value: number) =>
 const hex = ({ r, g, b, a }: RGBA, opacity = 1) =>
   `#${channel(r)}${channel(g)}${channel(b)}${a * opacity < 1 ? channel(a * opacity) : ""}`;
 
-// The merged snapshot is read on later runs; a palette proposal writes it.
 const SNAPSHOT = "design/figma-palette.json";
 const snapshotFile = z.object({
   file: z.string(),
@@ -129,15 +131,15 @@ const check = step("check")
   .do(async ({ file }) => {
     const { file: meta } = await figma<FileMeta>(`/files/${file}/meta`);
     const version = meta.version ?? meta.last_touched_at;
-    const snapshot = await readSnapshot(workspace.current.root);
+    const snapshot = await readSnapshot(workspace.root);
     feed.log(meta.name, "version", version, "snapshot", snapshot?.version ?? "none");
     return { file, version, changed: version !== snapshot?.version };
   });
 
 const extract = step("extract")
-  .input(z.object({ check: checked }))
+  .input(checked)
   .output(extracted)
-  .do(async ({ check }) => {
+  .do(async (check) => {
     const { file, version } = check;
     if (!check.changed)
       return { file, version, colors: [], changed: false, digest: "" };
@@ -171,7 +173,7 @@ const extract = step("extract")
       .update(JSON.stringify(colors))
       .digest("hex")
       .slice(0, 8);
-    const snapshot = await readSnapshot(workspace.current.root);
+    const snapshot = await readSnapshot(workspace.root);
     const changed = JSON.stringify(colors) !== JSON.stringify(snapshot?.colors);
     return { file, version, colors, changed, digest };
   });
@@ -183,20 +185,18 @@ export const designer = agent({
 });
 
 const propose = step("propose")
-  .input(z.object({ palette: extracted }))
+  .input(extracted)
   .output(z.string())
-  .do(async ({ palette }) => {
-    if (!palette.changed) return "unchanged";
+  .do(async ({ file, version, colors, changed, digest }) => {
+    if (!changed) return "unchanged";
 
-    const branch = `design/palette-${palette.digest}`;
-    const { git } = workspace.current;
+    const branch = `design/palette-${digest}`;
     if (await git.hasBranch(branch)) return `already proposed on ${branch}`;
 
-    const { file, version, colors } = palette;
-    const reply = await git.withWorktree(
+    const reply = await worktree.create(
       { base: "main", branch },
-      async (worktree) => {
-        const path = join(worktree.root, SNAPSHOT);
+      async (wt) => {
+        const path = join(wt.root, SNAPSHOT);
         await mkdir(dirname(path), { recursive: true });
         await writeFile(
           path,
@@ -213,19 +213,21 @@ const propose = step("propose")
       }
     );
 
-    feed.result({ title: `Palette ${palette.digest}`, body: reply.text });
+    await feed.post({
+      caption: reply.text,
+      title: `Palette ${digest}`,
+    });
     return branch;
   });
 
 export const designSync = workflow("design-sync")
   .input(z.object({ file: z.string() }))
-  .build(({ file }) =>
-    propose({ palette: extract({ check: check({}, { file }) }) })
-  );
+  .next(check)
+  .next(extract)
+  .next(propose);
 
-// The key from the library file's URL.
 export const hourlySync = schedule(
-  designSync({}, { file: "your-file-key" })
+  designSync.with({ file: "your-file-key" })
 ).every("1h");
 ```
 
@@ -255,21 +257,16 @@ pushing so you can inspect the generated palette diff and commit before opening
 a pull request. Verify the actual token changes and the palette snapshot before
 merging.
 
-`feed.result(...)` posts the agent's explanation to the Feed. This sample
+`feed.post(...)` posts the agent's explanation to the Feed. This sample
 keeps the palette snapshot in Git rather than declaring an output artifact.
-To retain additional screenshots or review evidence, use
-[`feed.artifact(...)`](/marbles/core/runtime/feed)
-with saved files and a readable Feed body.
+To retain additional screenshots or review evidence, save the files with
+`artifact.write(...)` and pass the artifact to
+[`feed.post({ artifact, ... })`](/marbles/core/runtime/feed) with a readable
+caption.
 
 ## How the pieces fit
 
-```text
-design-sync (propose)
-└─ palette   extract
-   └─ check  check { file }
-```
-
-Each step hands its result to its parent, so the tree is the order of work:
+Each stage hands its result to the next, so the chain is the order of work:
 `check` asks whether anything was saved, `extract` reads the palette and
 decides whether it differs, and `propose` acts only on a different palette.
 
@@ -312,7 +309,7 @@ pull-request creation one atomic operation.
   was saved.
 - **A monitor as the gate.** `monitor(url).request(() => ({ headers:
   { "X-Figma-Token": process.env.FIGMA_TOKEN ?? "" } }))` polls `/meta`
-  without a step, and its handler can return `designSync({}, { file })`.
+  without a step, and its handler can call `run.enqueue(designSync, { file })`.
   The monitor fires on any change to the response, so keep `check`'s
   version comparison: a field that changes on every request, such as a
   signed thumbnail URL, would otherwise start the workflow every hour.

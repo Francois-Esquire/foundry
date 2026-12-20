@@ -122,7 +122,7 @@ it("records one fact per turn, attributed to the run, its root definition, and t
     const session = await reviewer.session();
     await session.generate("first");
     await session.generate("second");
-    return await nested.run();
+    return await run.invoke(nested);
   });
   const engine = await started({ collect: [reviewer, nested, outer] });
   const launched = await engine.launch("outer", {});

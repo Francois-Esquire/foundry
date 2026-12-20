@@ -38,7 +38,7 @@ async function workspace(
 }
 
 function sourceText(name: string, tail = ""): string {
-  return `import { agent, monitor, observe, run, schedule, step, tasks } from "@foundry.sh/marbles";
+  return `import { agent, monitor, observe, run, schedule, step, tasks, workflow } from "@foundry.sh/marbles";
 export const helper = agent({ name: "helper", prompt: "Help ${name}." });
 export const build = step("build").do(async () => {
   await tasks.create({ title: "built ${name}" });
@@ -299,7 +299,7 @@ it("names what a load declares from its exports, as written, the same on every l
   const a = await workspace(
     root,
     "alpha",
-    `export const nightly = step().do(() => "nightly");
+    `export const nightly = workflow().do(() => "nightly");
 export const reviewer = agent({ prompt: "Review alpha." });
 `
   );

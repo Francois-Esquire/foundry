@@ -19,7 +19,7 @@ Switch top-level views from anywhere with `Shift` plus the view letter:
 | --- | --- | --- |
 | `Shift+D` | Dashboard | Run counts, success rate, median run and queue times, tracked spend, workflow rankings, Latest activity, upcoming schedule, and the run tree. |
 | `Shift+C` | Catalog | Every exported step, workflow, schedule, monitor, and observer discovered from `.foundry/marbles/`. |
-| `Shift+F` | Feed | Published `feed.result` / `feed.artifact` reports and open `run.ask` prompts waiting on a human. |
+| `Shift+F` | Feed | Published `feed.post` reports and open `run.ask` prompts waiting on a human. |
 | `Shift+U` | Usage | Provider accounts, live subscription limits, and per-model list prices. |
 | `Shift+L` | Diagnostics | Live host and run logs with level, source, and text filters. |
 | `Shift+S` | Settings | Persistent TUI theme and workspace rail toggle. |
@@ -34,7 +34,7 @@ from an inspector, drawer, or search bar.
   schema open an interactive input form. Press `r` on a schedule to roll it
   immediately without waiting for its next slot.
 - **Feed (`Shift+F`).** Open an entry with `Enter` to read reports or artifacts
-  from [`feed.result` and `feed.artifact`](/marbles/core/runtime/feed).
+  from [`feed.post`](/marbles/core/runtime/feed).
   When a run pauses on [`run.ask.approval` or `run.ask.question`](/marbles/core/runtime/approvals),
   press `1`-`9` to pick a choice (approvals accept an optional note) or `a` to
   type a free-text reply. The suspended run resumes automatically.

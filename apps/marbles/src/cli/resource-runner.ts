@@ -8,7 +8,10 @@ import { ResourceNotFoundError } from "~/lib/definitions/resources";
 import type { RunRecord } from "~/lib/runs/records";
 import { runSteps } from "~/lib/runs/trace";
 import { connect, type MarblesClient } from "~/process/client";
-import { MAX_LIST_LIMIT } from "~/process/contract-schemas";
+import {
+  type ArtifactInclude,
+  MAX_LIST_LIMIT,
+} from "~/process/contract-schemas";
 import { RemoteError } from "~/process/protocol";
 import { resolveClientWorkspace } from "~/process/scope";
 
@@ -18,6 +21,7 @@ export interface ResourceCommandContext {
   readonly layout: Layout;
   readonly print: (line: string) => void;
   readonly source?: string;
+  readonly write?: (bytes: Uint8Array) => void;
 }
 
 export interface ResourceScopeInput {
@@ -199,7 +203,8 @@ async function fetchResourceDetail(
   client: MarblesClient,
   kind: FormattedResourceKind,
   id: string,
-  workspace: string | undefined
+  workspace: string | undefined,
+  include: readonly ArtifactInclude[]
 ): Promise<ResourceItem> {
   const params = { id, ...(workspace === undefined ? {} : { workspace }) };
   try {
@@ -208,7 +213,10 @@ async function fetchResourceDetail(
         const {
           files,
           item: { artifact, workspaceId },
-        } = await client.command("artifacts.get", params);
+        } = await client.command("artifacts.get", {
+          ...params,
+          ...(include.length === 0 ? {} : { include: [...include] }),
+        });
         return {
           files,
           id: artifact.id,
@@ -308,6 +316,39 @@ export async function getResource(
   kind: FormattedResourceKind,
   id: string,
   scopeInput: ResourceScopeInput,
+  context: ResourceCommandContext,
+  include: readonly ArtifactInclude[] = []
+): Promise<void> {
+  const client = await connect({
+    layout: context.layout,
+    replace: false,
+    start: true,
+  });
+  try {
+    const { workspace } = await resolveScope(client, scopeInput, context);
+    const found = await fetchResourceDetail(
+      client,
+      kind,
+      id,
+      workspace,
+      include
+    );
+    if (context.json) {
+      context.print(JSON.stringify(found, null, 2));
+      return;
+    }
+    for (const line of resourceDetailLines(kind, found)) {
+      context.print(line);
+    }
+  } finally {
+    client.close();
+  }
+}
+
+export async function readArtifactFile(
+  id: string,
+  path: string,
+  scopeInput: ResourceScopeInput,
   context: ResourceCommandContext
 ): Promise<void> {
   const client = await connect({
@@ -317,14 +358,48 @@ export async function getResource(
   });
   try {
     const { workspace } = await resolveScope(client, scopeInput, context);
-    const found = await fetchResourceDetail(client, kind, id, workspace);
+    const { content, encoding } = await client
+      .command("artifacts.read", {
+        id,
+        path,
+        ...(workspace === undefined ? {} : { workspace }),
+      })
+      .catch((error: unknown) => {
+        if (error instanceof RemoteError && error.code === "not_found") {
+          throw new ResourceNotFoundError(
+            error.hint === undefined
+              ? `no artifact "${id}"`
+              : `${error.message}; ${error.hint}`,
+            { cause: error }
+          );
+        }
+        throw error;
+      });
     if (context.json) {
-      context.print(JSON.stringify(found, null, 2));
+      context.print(
+        JSON.stringify(
+          {
+            content,
+            ...(encoding === "base64" ? { encoding } : {}),
+            id,
+            path,
+          },
+          null,
+          2
+        )
+      );
       return;
     }
-    for (const line of resourceDetailLines(kind, found)) {
-      context.print(line);
-    }
+    const write =
+      context.write ??
+      ((bytes: Uint8Array) => {
+        process.stdout.write(bytes);
+      });
+    write(
+      encoding === "base64"
+        ? Buffer.from(content, "base64")
+        : new TextEncoder().encode(content)
+    );
   } finally {
     client.close();
   }

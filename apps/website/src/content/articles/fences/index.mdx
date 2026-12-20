@@ -1,0 +1,61 @@
+---
+title: Fences.
+subtitle: Set the limits before you let it run.
+description: Decide what an agent can touch with a permission profile, a checkout of its own and a sandbox for commands.
+chapter: 5
+stage: Machine
+exercise: Build three fences
+practice: Give the least access the job needs.
+topics: [Permissions, Sandboxes, Worktrees]
+author: Mike Tobia
+published: 2026-12-12
+illustration: /art/paddock.svg
+---
+
+import Practice from "../../../components/notes/practice.astro";
+import MarginNote from "../../../components/notes/margin-note.astro";
+import Snippet from "../../../components/marbles-snippet.astro";
+import Fence from "./fence.astro";
+import source from "./fences.txt?raw";
+
+A prompt can ask an agent to be careful. It can't stop it. What an agent is able to do is set by the tools it holds and the files it can reach, so decide those first.
+
+On the ranch that is a fence, and this note builds three.
+
+## The same reviewer, three tool lists
+
+The reviewer from [the last note](/field-notes/the-whistle/) was told not to edit files. Toggle its tools and see how much that sentence is worth.
+
+<Fence />
+
+Nothing about the prompt changed between the first answer and the last. The agent that pushed to main was following its instructions as it understood them. It could push, the fix looked right, and so it pushed.
+
+## Build three fences
+
+Save this beside `rules.ts` as `.foundry/marbles/fences.ts`.
+
+<Snippet source={source} download="fences.ts" />
+
+**The tool list.** `fencedReview` runs the same reviewer under the `read-only` profile. The agent can read and search. Editing, shell commands and web access are denied, and so is any request the profile doesn't cover. The step runs `git diff` itself and hands the text over, because the reviewer has no shell to run it with. Run **`marbles trigger fenced-review`**. Then ask it, in the prompt, to fix what it finds, and run it again. It can't.
+
+<MarginNote label="Check the whole yard" side="left">
+  A shell tool reaches whatever your user account reaches. Removing one tool means little if a shell sits beside it.
+</MarginNote>
+
+**A checkout of its own.** An agent that writes code should never write it in the folder you are working in. A Git **[worktree](https://francois-esquire.github.io/foundry/marbles/core/environments/workspaces#git-worktrees-worktree)** gives it a separate checkout on its own branch. [Build and check](/field-notes/build-and-check/) uses one for every change.
+
+**A sandbox for commands.** Scripts an agent wrote, or tools you don't fully trust, run inside a **[sandbox](https://francois-esquire.github.io/foundry/marbles/core/environments/sandboxes)**. `pen` mounts your repository copy-on-write with the network off, so a command can change files freely and your checkout stays as it was. `scratch` writes a file in there and returns what the command added or modified. Look in your checkout afterwards and the file isn't there. The default image is a bare Debian with no Bun and no `node_modules`, so a real tool needs an image that carries it. Sandboxes also need the optional sandbox runtime, and the sandbox docs cover both.
+
+<Practice title="Give the least access the job needs.">
+  Start every agent read-only. Add a capability on the day a job fails for lack of it, and write down which job that was.
+
+  A reviewer never needs to write. A builder needs to write and commit, and never needs to push. Nothing on the ranch needs your cloud credentials, and none of these files pass any along.
+
+  Access tends to grow and rarely shrinks. Once a quarter, read each agent's tool list and remove one thing it stopped using.
+</Practice>
+
+## Where to draw the line
+
+A fence costs you something. A sandbox with the network off can't reach a hosted model, so it is for commands, and the permission profile is for agent sessions. A read-only reviewer can't run the test that would confirm its finding, so the workflow has to run that test for it.
+
+That trade is the right one. When an agent is wrong inside a fence, you lose a few minutes. When it is wrong outside one, you find out what else your account could reach.

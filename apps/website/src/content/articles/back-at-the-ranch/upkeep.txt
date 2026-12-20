@@ -1,0 +1,39 @@
+import {
+  artifact,
+  feed,
+  run,
+  schedule,
+  step,
+  tasks,
+} from "@foundry.sh/marbles";
+
+const report = artifact({ name: "Outdated dependencies", type: "text/plain" });
+
+export const outdated = step("outdated").do(async () => {
+  const result = await run.exec(["bun", "outdated"], { throwOnError: false });
+  if (result.exitCode !== 0 && !result.stdout.trim()) {
+    throw new Error(result.stderr || "bun outdated failed with no output.");
+  }
+  const version = await report.write({ "outdated.txt": result.stdout });
+  await feed.post({ artifact: version, title: "Outdated dependencies" });
+  return { version: version.id };
+});
+
+export const mondays = schedule(outdated).at({ hour: 10, weekday: "mon" });
+
+export const inFlight = step("in-flight").do(async () => {
+  const working = await tasks.list({
+    status: "active",
+    tags: { all: ["ranch"] },
+  });
+  const stuck = working.items.filter((task) =>
+    task.tags.includes("needs-owner")
+  );
+  await feed.post({
+    caption: working.items.map((task) => `- ${task.title}`).join("\n"),
+    title: `${working.items.length} in flight, ${stuck.length} need you`,
+  });
+  return { inFlight: working.items.length, needsOwner: stuck.length };
+});
+
+export const mornings = schedule(inFlight).at({ hour: 9 });

@@ -7,6 +7,7 @@ import {
 import { z } from "zod";
 import {
   artifactFileSchema,
+  artifactIncludeSchema,
   artifactItemSchema,
   daemonReadyQuerySchema,
   daemonTaskQuerySchema,
@@ -118,7 +119,9 @@ const DAEMON_COMMANDS = {
     result: z.null(),
   },
   "artifacts.get": {
-    input: resourceGetParamsSchema,
+    input: resourceGetParamsSchema.extend({
+      include: z.array(artifactIncludeSchema).optional(),
+    }),
     result: z.object({
       files: z.array(artifactFileSchema),
       item: artifactItemSchema,
@@ -127,6 +130,20 @@ const DAEMON_COMMANDS = {
   "artifacts.list": {
     input: pagedListParamsSchema,
     result: pagedResultSchema(artifactItemSchema),
+  },
+  "artifacts.read": {
+    input: z.strictObject({
+      id: z.string().min(1),
+      path: z.string().min(1),
+      workspace: z.string().min(1).optional(),
+    }),
+    result: z.object({
+      content: z.string(),
+      encoding: z.enum(["base64", "utf8"]),
+      id: z.string(),
+      path: z.string(),
+      workspaceId: z.string(),
+    }),
   },
   "dashboard.snapshot": {
     input: z.strictObject({ workspace: z.string().min(1) }),

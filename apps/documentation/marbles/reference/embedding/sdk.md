@@ -61,7 +61,7 @@ process is picked up by the next.
 ## Launch and read runs
 
 - `launch(name, input, { key })` starts at most one run per name and key, the
-  same rule as an authored `enqueue(input, { key })`.
+  same rule as an authored `run.enqueue(target, input, { key })`.
 - `launch(name, input, { retry })` sets
   [run retry](/marbles/concepts/durability#retry-a-whole-run) for that launch.
 - `runs.get(id)` reads one run with its `status` and `output`.
