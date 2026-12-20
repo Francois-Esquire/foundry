@@ -1,7 +1,9 @@
-import { StoreError } from "@foundry/queue";
+import type { JsonValue } from "@foundry/lib/json";
+import { type Run, type RunId, StoreError } from "@foundry/queue";
 import type { QueueStoreService, QueueWrite } from "@foundry/queue/store";
 import { makeMemoryQueueStore } from "@foundry/queue/store/memory";
 import { Effect } from "effect";
+import { z } from "zod";
 
 import { RecordsGate } from "~/lib/events/records-gate";
 import { commitEffect, runStoreEffect, storeEffect } from "~/lib/runs/records";
@@ -35,22 +37,16 @@ export type TerminalRunStatus = "complete" | "failed" | "cancelled";
 export const TERMINAL_RUN_STATUSES: ReadonlySet<string> =
   new Set<TerminalRunStatus>(["complete", "failed", "cancelled"]);
 
-export interface FiledRun {
-  readonly runId: string;
-  readonly scope: RecordedScope;
-}
+const recordedScopeSchema = z.object({
+  ledger: z.record(z.string(), z.unknown()),
+  literals: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
+  sessionId: z.string().nullable().optional(),
+});
 
-export function filedRuns(
-  write: QueueWrite,
-  recorded: (runId: string) => RecordedScope | undefined
-): readonly FiledRun[] {
-  return (write.runs ?? []).flatMap((run) => {
-    const scope = recorded(run.id);
-    return scope === undefined
-      ? []
-      : [{ runId: run.id, scope: storedScope(run.id, scope) }];
-  });
-}
+const isPlainObject = (
+  value: unknown
+): value is Readonly<Record<string, JsonValue>> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
 
 function storedScope(runId: string, scope: RecordedScope): RecordedScope {
   const at = `run ${JSON.stringify(runId)}`;
@@ -73,9 +69,66 @@ function storedScope(runId: string, scope: RecordedScope): RecordedScope {
   };
 }
 
+function withRecordedScope(
+  run: Run,
+  recorded: (runId: string) => RecordedScope | undefined
+): Run {
+  const scope = recorded(run.id);
+  if (scope === undefined) {
+    return run;
+  }
+  const stored = storedScope(run.id, scope);
+  const marbles: Record<string, JsonValue> = {
+    ledger: stored.ledger as JsonValue,
+    ...(stored.literals === undefined
+      ? {}
+      : { literals: stored.literals as JsonValue }),
+    sessionId: stored.session.id,
+  };
+  const base = isPlainObject(run.checkpoint)
+    ? run.checkpoint
+    : { steps: {}, tree: null };
+  return {
+    ...run,
+    checkpoint: { ...base, marbles },
+  };
+}
+
+export function withRecordedScopes(
+  write: QueueWrite,
+  recorded: (runId: string) => RecordedScope | undefined
+): QueueWrite {
+  const owned = ownedQueueWrite(write);
+  if (owned.runs === undefined || owned.runs.length === 0) {
+    return owned;
+  }
+  return {
+    ...owned,
+    runs: owned.runs.map((run) => withRecordedScope(run, recorded)),
+  };
+}
+
+export function readRecordedScope(checkpoint: unknown): StoredScope {
+  if (!(isPlainObject(checkpoint) && Object.hasOwn(checkpoint, "marbles"))) {
+    return { ledger: {} };
+  }
+  const raw = checkpoint.marbles;
+  if (raw === undefined || raw === null) {
+    return { ledger: {} };
+  }
+  const { ledger, literals, sessionId } = recordedScopeSchema.parse(raw);
+  return {
+    ledger: structuredClone(ledger),
+    ...(literals === undefined ? {} : { literals: structuredClone(literals) }),
+    ...(sessionId === undefined || sessionId === null
+      ? {}
+      : { session: sessionId }),
+  };
+}
+
 const readEveryField = (_unread: Record<PropertyKey, never>) => undefined;
 
-export function ownedQueueWrite(write: QueueWrite): QueueWrite {
+function ownedQueueWrite(write: QueueWrite): QueueWrite {
   const {
     deleteJobs,
     deleteRuns,
@@ -128,15 +181,9 @@ export function gatedQueueStore(
   };
 }
 
-interface Filed {
-  readonly deleted: readonly string[];
-  readonly runs: readonly FiledRun[];
-}
-
 export class MemoryRunStore implements RunStore {
   readonly durable = false;
   readonly #gate = new RecordsGate("the run store is closed");
-  readonly #scopes = new Map<string, RecordedScope>();
   readonly #queue = Effect.runSync(makeMemoryQueueStore);
 
   close(): Promise<void> {
@@ -153,50 +200,23 @@ export class MemoryRunStore implements RunStore {
       return Promise.resolve({
         ...gated,
         commit: (write: QueueWrite) =>
-          Effect.suspend(() => {
-            const owned = ownedQueueWrite(write);
-            return Effect.flatMap(
+          Effect.suspend(() =>
+            Effect.flatMap(
               Effect.try({
                 catch: (cause) => new StoreError({ cause }),
-                try: (): Filed => ({
-                  deleted: [...(owned.deleteRuns ?? [])],
-                  runs: filedRuns(owned, recorded),
-                }),
+                try: () => withRecordedScopes(write, recorded),
               }),
-              (taken) =>
-                Effect.tap(
-                  gated.commit(owned),
-                  Effect.sync(() => this.#file(taken))
-                )
-            );
-          }),
+              (prepared) => gated.commit(prepared)
+            )
+          ),
       });
     });
   }
 
   recorded(runId: string): Promise<StoredScope> {
-    return this.#gate.run(() => {
-      const scope = structuredClone(this.#scopes.get(runId));
-      return Promise.resolve(
-        scope === undefined
-          ? { ledger: {} }
-          : {
-              ledger: scope.ledger,
-              ...(scope.literals === undefined
-                ? {}
-                : { literals: scope.literals }),
-              session: scope.session.id,
-            }
-      );
+    return this.#gate.run(async () => {
+      const run = await runStoreEffect(this.#queue.getRun(runId as RunId));
+      return readRecordedScope(run?.checkpoint);
     });
-  }
-
-  #file({ deleted, runs }: Filed): void {
-    for (const run of runs) {
-      this.#scopes.set(run.runId, run.scope);
-    }
-    for (const runId of deleted) {
-      this.#scopes.delete(runId);
-    }
   }
 }

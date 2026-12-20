@@ -297,9 +297,9 @@ Source responsibilities and dependency boundaries:
   identity (`lib/sandbox/holders.ts`), so a start takes back the rows a
   gone process left. Artifact blob files stay on disk, under
   `<artifacts>/workspaces/<id>/blobs`. `runs.ts` is a workspace's run queue: `@foundry/queue`'s
-  `SqliteQueueStore` scoped by the workspace id, whose `onCommit` hook
-  files beside each workflow Run it puts Marbles' row in
-  `marbles_workflow_runs`, what the run's scope recorded, so a later
+  `SqliteQueueStore` scoped by the workspace id, attaching what the run's
+  scope recorded (ledger, literals, and session id) under the `marbles` key
+  of each run's `checkpoint`, so a later
   attempt in another process opens its scope from it. Each run's output stays
   a log file on disk, `<state>/output/<run>.jsonl`. `triggers.ts`
   is a workspace's trigger state: each monitor's state by the trigger's

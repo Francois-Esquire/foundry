@@ -1,11 +1,15 @@
-import type { Job, QueueEvent, RunId } from "@foundry/queue";
+import {
+  type Job,
+  type QueueEvent,
+  type RunId,
+  StoreError,
+} from "@foundry/queue";
 import type { QueueStoreService, QueueWrite } from "@foundry/queue/store";
 import type { QueueTransaction } from "@foundry/queue/store/sqlite";
 import { makeSqliteQueueStore } from "@foundry/queue/store/sqlite";
 import { queueJobs, queueRuns } from "@foundry/queue/store/tables";
 import { and, eq, ne } from "drizzle-orm";
 import { Effect } from "effect";
-import { z } from "zod";
 import { asBusy } from "~/database/busy";
 import { ChangeRecorder } from "~/database/changes";
 import { inList } from "~/database/lists";
@@ -15,7 +19,6 @@ import {
   trackedResourceIds,
   withCommitEffects,
 } from "~/database/resource-changes";
-import { marblesWorkflowRuns } from "~/database/tables";
 import type { StoreDatabase } from "~/database/types";
 import { RecordsGate } from "~/lib/events/records-gate";
 import { RUNS, sourceKey } from "~/lib/events/source";
@@ -23,11 +26,11 @@ import { isTask } from "~/lib/executions/record";
 import { runEventsOf } from "~/lib/runs/records";
 import type { RecordedScope } from "~/lib/runs/scope";
 import {
-  filedRuns,
   gatedQueueStore,
-  ownedQueueWrite,
   type RunStore,
+  readRecordedScope,
   type StoredScope,
+  withRecordedScopes,
 } from "~/lib/runs/store";
 
 const RUNS_KEY = sourceKey(RUNS) ?? "runs";
@@ -37,12 +40,6 @@ export interface DatabaseRunStoreOptions {
   readonly database: StoreDatabase;
   readonly scope: string;
 }
-
-const recordedRow = z.object({
-  ledger: z.record(z.string(), z.unknown()),
-  literals: z.record(z.string(), z.record(z.string(), z.unknown())),
-  sessionId: z.string().nullable(),
-});
 
 export class DatabaseRunStore implements RunStore {
   readonly durable = true;
@@ -117,7 +114,6 @@ export class DatabaseRunStore implements RunStore {
             workspaceId: this.#scope,
           })),
         ]);
-        await this.#file(transaction, write, recorded);
         await this.#changes.record(
           transaction,
           RUNS_KEY,
@@ -131,7 +127,15 @@ export class DatabaseRunStore implements RunStore {
       return Promise.resolve({
         ...gated,
         commit: (write: QueueWrite) =>
-          Effect.suspend(() => gated.commit(ownedQueueWrite(write))),
+          Effect.suspend(() =>
+            Effect.flatMap(
+              Effect.try({
+                catch: (cause) => new StoreError({ cause }),
+                try: () => withRecordedScopes(write, recorded),
+              }),
+              (prepared) => gated.commit(prepared)
+            )
+          ),
       });
     });
   }
@@ -139,58 +143,16 @@ export class DatabaseRunStore implements RunStore {
   recorded(runId: string): Promise<StoredScope> {
     return this.#call(async () => {
       const [row] = await this.#database
-        .select({
-          ledger: marblesWorkflowRuns.ledger,
-          literals: marblesWorkflowRuns.literals,
-          sessionId: marblesWorkflowRuns.sessionId,
-        })
-        .from(marblesWorkflowRuns)
+        .select({ body: queueRuns.body })
+        .from(queueRuns)
         .where(
           and(
-            eq(marblesWorkflowRuns.scope, this.#scope),
-            eq(marblesWorkflowRuns.runId, runId)
+            eq(queueRuns.scope, this.#scope),
+            eq(queueRuns.id, runId as RunId)
           )
         );
-      if (row === undefined) {
-        return { ledger: {} };
-      }
-      const { ledger, literals, sessionId } = recordedRow.parse(row);
-      return sessionId === null
-        ? { ledger }
-        : { ledger, literals, session: sessionId };
+      return readRecordedScope(row?.body.checkpoint);
     });
-  }
-
-  async #file(
-    transaction: QueueTransaction,
-    write: QueueWrite,
-    recorded: (runId: string) => RecordedScope | undefined
-  ): Promise<void> {
-    for (const { runId, scope } of filedRuns(write, recorded)) {
-      const recording = {
-        ledger: { ...scope.ledger },
-        literals: { ...scope.literals },
-        sessionId: scope.session.id,
-      };
-      await transaction
-        .insert(marblesWorkflowRuns)
-        .values({ ...recording, runId, scope: this.#scope })
-        .onConflictDoUpdate({
-          set: recording,
-          target: [marblesWorkflowRuns.scope, marblesWorkflowRuns.runId],
-        });
-    }
-    const deleted = write.deleteRuns ?? [];
-    if (deleted.length > 0) {
-      await transaction
-        .delete(marblesWorkflowRuns)
-        .where(
-          and(
-            eq(marblesWorkflowRuns.scope, this.#scope),
-            inList(marblesWorkflowRuns.runId, deleted)
-          )
-        );
-    }
   }
 
   async #loadJobs(

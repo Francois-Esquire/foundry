@@ -55,20 +55,6 @@ export const marblesObserverScopes = sqliteTable("marbles_observer_scopes", {
   syncedAt: integer("synced_at").notNull(),
 });
 
-export const marblesWorkflowRuns = sqliteTable(
-  "marbles_workflow_runs",
-  {
-    ledger: text({ mode: "json" }).$type<Record<string, unknown>>().notNull(),
-    literals: text({ mode: "json" })
-      .$type<Record<string, Record<string, unknown>>>()
-      .notNull(),
-    runId: text("run_id").notNull(),
-    scope: text().notNull(),
-    sessionId: text("session_id"),
-  },
-  (table) => [primaryKey({ columns: [table.scope, table.runId] })]
-);
-
 export const marblesMonitorStates = sqliteTable(
   "marbles_monitor_states",
   {

@@ -280,7 +280,7 @@ execution can still finish even when its output cannot be saved.
 
 ### Run records
 
-What Marbles keeps beside each Run (`marbles_workflow_runs`) contains:
+What Marbles keeps in each Run's checkpoint (`queue_runs`) contains:
 
 - **ledger**: what each step opened, by step path and call position. The
   session a step's first `agent.session` returned, the sandbox its first
