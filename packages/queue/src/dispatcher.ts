@@ -233,6 +233,7 @@ export const makeDispatcher = ({
       Effect.gen(function* () {
         if (
           blockedPools.has(run.pool) ||
+          capacity.isCancellingRun(run.id) ||
           !capacity.hasRoom(run.pool, activeByPool.get(run.pool))
         ) {
           return "waiting" as const;

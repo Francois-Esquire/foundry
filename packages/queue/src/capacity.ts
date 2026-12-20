@@ -74,6 +74,28 @@ export class Capacity {
     return found;
   }
 
+  unsettledSlotForRun(runId: RunId): Slot | undefined {
+    for (const slot of this.slots) {
+      if (slot.runId === runId && slot.settled !== true) {
+        return slot;
+      }
+    }
+    return undefined;
+  }
+
+  isCancellingRun(runId: RunId): boolean {
+    for (const slot of this.slots) {
+      if (
+        slot.runId === runId &&
+        slot.cancelling !== undefined &&
+        slot.settled !== true
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   hasSlotForRun(runId: RunId): boolean {
     for (const slot of this.slots) {
       if (slot.runId === runId) {

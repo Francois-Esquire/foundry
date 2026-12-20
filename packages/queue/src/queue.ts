@@ -318,7 +318,8 @@ const makeQueue = (options: QueueOptions) =>
           }
           const slot =
             run.state.kind === "running"
-              ? capacity.slotForLease(run.id, run.state.lease)
+              ? (capacity.slotForLease(run.id, run.state.lease) ??
+                capacity.unsettledSlotForRun(run.id))
               : undefined;
           if (slot !== undefined) {
             slot.cancelling ??= { reason };
