@@ -1,0 +1,97 @@
+---
+title: The trough.
+subtitle: Live within your means.
+description: Count the model calls a change can make, cut the ones code can replace, and route the rest by how much of the week's allowance is left.
+chapter: 11
+stage: Herd
+exercise: Read your headroom
+practice: Spend model calls last.
+topics: [Budgets, Models, Routing]
+author: Mike Tobia
+published: 2026-12-12
+illustration: /art/pail.svg
+---
+
+import "./study.css";
+import Practice from "../../../components/notes/practice.astro";
+import MarginNote from "../../../components/notes/margin-note.astro";
+import Figure from "../../../components/notes/figure.astro";
+import Snippet from "../../../components/marbles-snippet.astro";
+import { Trough } from "./trough";
+import source from "./budget.txt?raw";
+
+A herd drinks. Every builder and reviewer on the ranch draws on a subscription allowance or an API bill, and the dispatcher from [the last note](/field-notes/the-herd/) will keep drawing for as long as tasks are ready.
+
+Do the arithmetic before you leave it running. One attempt at a task is one build session and two review sessions. A task gets three attempts. So a stubborn task can open nine model sessions and ship nothing.
+
+## Cut the calls first
+
+The cheapest call is the one you never make, and the ranch already skips a good many. Go back through the files and count.
+
+- `check` is plain code. It calls no model, however often the monitor fires.
+- `explain` returns before calling its agent when the checks are healthy.
+- Both reviewers return an empty list when `verify` failed.
+- `file-task` rejects a task with no criteria before anything starts.
+- `combine` filters findings with a git command.
+
+None of that was done to save money. It was done because a tool gives a better answer than a model in each of those spots. The saving comes free with the better answer, which is how it usually goes.
+
+When a workflow of your own feels expensive, look for the same things before you look at prices. Which runs read a file that hadn't changed? Which asked a model to count or parse something? Which reviewed a change that the checks would have rejected anyway?
+
+## Keep a reserve
+
+What's left after that is real demand, and it has to fit the week. Say the allowance holds six pails and you want two kept back for Friday's release. Lower the level and see where the answer changes.
+
+<Figure caption="Slide the allowance down and ask for a second pass. The dashed line is the two pail reserve." wide>
+  <Trough client:visible />
+</Figure>
+
+The reserve is the point. A budget with no floor gets spent on whatever was queued first, and the work you cared about most arrives to an empty trough.
+
+## Route by what is left
+
+`affordable` applies the same rule in code.
+
+<Snippet passage source={source} start="const floor" end="}" />
+
+It walks your providers in order of preference. For each one it asks **[`models`](https://francois-esquire.github.io/foundry/marbles/core/agents/models-and-usage)** whether the provider can serve a request right now, and asks **[`usage`](https://francois-esquire.github.io/foundry/marbles/core/agents/models-and-usage)** what share of the weekly allowance remains. The first provider with more than a fifth left wins, and a provider whose reading fails is skipped. Neither question sends a model request.
+
+<MarginNote label="No reading" side="left">
+  Usage readings can lag, and some setups report none. This function treats a missing reading as "don't use it." Decide that on purpose for your own setup.
+</MarginNote>
+
+The builder then becomes an agent that picks its provider each time a session opens.
+
+<Snippet passage source={source} start="export const routedBuilder" end="});" />
+
+An explicit provider still wins, so a step can pin one. Otherwise the agent takes whatever `affordable` returns. If nothing is affordable it throws, and the run fails before any model is called.
+
+## Read your headroom
+
+Save the file as `.foundry/marbles/budget.ts`.
+
+<Snippet source={source} download="budget.ts" />
+
+```sh
+marbles trigger headroom
+```
+
+You get the provider the ranch would use now, or `null`. A `null` on a machine with a working provider means there is no usage reading for it, and the note in the margin applies.
+
+Then open `change.ts` and use `routedBuilder` in place of `builder`. A failed build leaves its task active, so it counts against the limit on work in flight. When the trough is empty the ranch stops starting things, which is the behavior you want from it.
+
+<Practice title="Spend model calls last.">
+  Order the work by cost. Schema checks and plain code come first, since they are free and exact. Tools that already know the answer come next. A model goes last, on the part that needs judgment, and only after everything cheaper has passed.
+
+  The same order improves quality, which is why it belongs in a guide about quality. A model asked to do what a parser could do will be right most of the time. A parser is right every time. Each call you replace with code removes a place where the ranch can be subtly wrong.
+
+  Review the spend the way you review the code. Once a week, look at which runs called a model and ask of each whether a cheaper step could have answered or ruled it out.
+</Practice>
+
+## Where to draw the line
+
+Don't route to save money on the step that most needs to be good. If one provider builds better in your repository, pin it for the build and let the reviewers move. A cheaper builder that needs three attempts costs more than a dearer one that needs one.
+
+Subscription headroom covers signed in CLIs. For API billing, or a spending cap shared by a team, you register your own reader and check dollars instead of shares. [Budgets and routing](https://francois-esquire.github.io/foundry/marbles/concepts/budgets-and-routing) in the docs shows how.
+
+And keep the floor boring. A fifth is a guess. Change it after a week in which you either ran dry or ended with half the allowance unspent.

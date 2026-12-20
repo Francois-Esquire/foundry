@@ -12,24 +12,27 @@ import { Evidence } from "./evidence";
 const cases = [
   {
     attempt: 1,
-    label: "Both checks pass",
-    result: "Ready for your approval.",
-    review:
-      "All 100 orders appear once. An empty selection still outputs the CSV header cleanly.",
+    checks: "Passed. Lint, types and tests exit zero on a fresh checkout.",
+    label: "Checks and review pass",
+    result: "Waiting at the gate for your decision.",
+    review: "No blockers from either reviewer.",
   },
   {
     attempt: 1,
+    checks: "Passed. Lint, types and tests exit zero on a fresh checkout.",
     label: "A reviewer objects",
-    result: "Returned to the builder for attempt two.",
+    result:
+      "Task reopened with the finding attached. Attempt two starts from it.",
     review:
-      "An empty selection joins an undefined row below the header. Add an empty-export test.",
+      "export.ts:14 An empty selection joins an undefined row below the header.",
   },
   {
     attempt: 3,
+    checks:
+      "Failed at bun run test. Expected a header with no trailing blank line.",
     label: "Three attempts fail",
-    result: "Stopped. Handed back to the task owner.",
-    review:
-      "Empty export still appends a trailing blank line. The last two attempts patched only the reported input.",
+    result: "Stopped. The task is tagged needs-owner and waits for you.",
+    review: "Skipped. The checks failed, so no reviewer was called.",
   },
 ];
 
@@ -63,7 +66,7 @@ export function Run() {
     const note = String(new FormData(event.currentTarget).get("note")).trim();
     if (note) {
       focusTarget.current = "reset";
-      decide(`Returned to the builder with your note: "${note}"`);
+      decide(`Rejected. The task reopens with your note: "${note}"`);
     }
   }, []);
   const changeRun = useCallback((event: ChangeEvent<HTMLInputElement>) => {
@@ -73,7 +76,7 @@ export function Run() {
   const approve = useCallback(() => {
     focusTarget.current = "reset";
     decide(
-      "Approved. The delivery step pushes this pinned commit and opens the pull request."
+      "Approved. The ship step pushes this exact commit and completes the task."
     );
   }, []);
   const reset = useCallback(() => {
@@ -100,15 +103,15 @@ export function Run() {
       <Evidence />
       <div className="record">
         <div className="brief">
-          <small>Builder brief · Attempt {history.attempt} of 3</small>
+          <small>Brief · Attempt {history.attempt} of 3</small>
           <p>
-            Reproduce the dropped last order. Export every selected order once,
-            keep the header row, and add a regression test in your worktree.
+            Export drops the last row. A 100 row export has 100 rows. An empty
+            export still has the header.
           </p>
           {index === 2 && (
             <p>
-              The previous reviewer requested a header-only CSV when no rows are
-              selected.
+              The last attempt was sent back. An empty export ends with a blank
+              line.
             </p>
           )}
         </div>
@@ -127,12 +130,8 @@ export function Run() {
           </pre>
         </div>
         <dl className="checks">
-          <dt>Test suite</dt>
-          <dd>
-            {index === 2
-              ? "Failed. Expected header with no trailing blank line."
-              : "Passed. 100 orders in, 100 out."}
-          </dd>
+          <dt>Checks</dt>
+          <dd>{history.checks}</dd>
           <dt>Review</dt>
           <dd>{history.review}</dd>
         </dl>
@@ -161,10 +160,10 @@ export function Run() {
               ref={approveButton}
               type="button"
             >
-              Approve this patch
+              Approve this commit
             </button>
             <button className="text-link" disabled={!mounted} type="submit">
-              Send back with note ↗
+              Reject with a note ↗
             </button>
           </div>
         </form>

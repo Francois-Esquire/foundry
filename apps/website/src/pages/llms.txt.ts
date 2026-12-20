@@ -30,7 +30,7 @@ Write workflows in \`.foundry/marbles/\` with \`@foundry.sh/marbles\`. The CLI r
 ## Website Pages
 
 - [Home](${origin}/): Foundry's open-source tools.
-- [Field Notes](${origin}/field-notes/): A practical guide to personal automation and agent husbandry.
+- [Field Notes](${origin}/field-notes/): A handbook for running coding agents on your own machine without lowering your standards.
 ${(await publishedNotes()).map((note) => `  - [${headline(note)}](${origin}${noteUrl(note)}): ${note.data.description}`).join("\n")}
 - [Prompts](${origin}/prompts/): Write one portable prompt and compare how harnesses read skills, files, and agents.
 - [Marbles](${origin}/marbles/): Durable TypeScript workflows, ambient runtime, terminal dashboard, sandboxed work, approvals, and MCP.

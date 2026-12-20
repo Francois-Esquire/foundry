@@ -1,0 +1,80 @@
+import { observe, run, step, tasks, workflow } from "@foundry.sh/marbles";
+import { TaskError } from "@foundry.sh/marbles/lib";
+import { z } from "zod";
+import { branchOf, change, work } from "./change";
+import { deliver } from "./deliver";
+import { secondOpinion } from "./review";
+
+const maxAttempts = 3;
+const maxInFlight = 4;
+const ours = { all: ["ranch"] };
+
+const verdict = step("verdict")
+  .input(
+    work.extend({
+      clean: z.boolean(),
+      commit: z.string(),
+      findings: z.string(),
+    })
+  )
+  .do(async ({ clean, commit, findings, task }) => {
+    const current = await tasks.get(task);
+    if (clean) {
+      await run.enqueue(
+        deliver,
+        { branch: branchOf(task), commit, task, title: current?.title ?? task },
+        { key: `deliver:${commit}` }
+      );
+      return { clean };
+    }
+    const attempts = Number(current?.metadata.attempts ?? 0) + 1;
+    await tasks.update(
+      task,
+      attempts >= maxAttempts
+        ? {
+            metadata: { attempts, findings },
+            tags: [...new Set([...(current?.tags ?? []), "needs-owner"])],
+          }
+        : { metadata: { attempts, findings }, status: "open" }
+    );
+    return { clean };
+  });
+
+export const ranch = workflow("ranch")
+  .config({ pool: "builds" })
+  .next(change)
+  .next(secondOpinion)
+  .next(verdict);
+
+async function claim(id: string, revision: number) {
+  try {
+    return await tasks.start(id, {
+      expectedRevision: revision,
+      requireReady: true,
+    });
+  } catch (error) {
+    if (
+      error instanceof TaskError &&
+      ["revision_conflict", "not_ready"].includes(error.code)
+    ) {
+      return;
+    }
+    throw error;
+  }
+}
+
+export const dispatch = observe(tasks, async () => {
+  const working = await tasks.list({ status: "active", tags: ours });
+  const room = Math.max(0, maxInFlight - working.items.length);
+  const ready = await tasks.ready({ tags: ours });
+  for (const task of ready.items.slice(0, room)) {
+    const claimed = await claim(task.id, task.revision);
+    if (claimed) {
+      await run.enqueue(
+        ranch,
+        { task: task.id },
+        { key: `ranch:${task.id}:${claimed.revision}` }
+      );
+    }
+  }
+});

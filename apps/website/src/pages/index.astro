@@ -1,14 +1,13 @@
 ---
 import Arrow from "../components/arrow.astro";
 import Dialects from "../components/dialects.astro";
+import InstallCommand from "../components/install-command.astro";
 import { KiteHero } from "../components/kite-hero";
 import Snippet from "../components/marbles-snippet.astro";
 import checkSource from "../examples/home/check.txt?raw";
 import SiteLayout from "../layouts/site-layout.astro";
 import { site } from "../site";
 import "../styles/home.css";
-
-const installCommand = "bun add --global @foundry.sh/marbles";
 ---
 <SiteLayout title="Foundry — Shape how you work with AI.">
   <section class="sky" aria-labelledby="intro">
@@ -23,7 +22,7 @@ const installCommand = "bun add --global @foundry.sh/marbles";
       <h1 id="intro">Shape how you<br/><em>work with AI.</em></h1>
       <p>Foundry makes open-source tools for turning the way you like to work into software of your own. Build workflows in <a href="/marbles/">Marbles</a>, write portable <a href="/prompts/">Prompts</a>, read <a href="/field-notes/">Field Notes</a>, or see what we’re tinkering with in <a href="/research/">Research</a>.</p>
       <div class="actions">
-        <a class="button down" href="#install">Install Marbles <Arrow /></a>
+        <InstallCommand />
         <a class="text-link" href={site.docs}>Read the docs <Arrow /></a>
       </div>
       <div class="harnesses">
@@ -43,7 +42,9 @@ const installCommand = "bun add --global @foundry.sh/marbles";
       <h2 id="primitives-heading">Your coding agent,<br/><em>unboxed.</em></h2>
       <p>Lift the lid and you’ll find an <code>agent</code>, a session, a <code>prompt</code>, a few <code>skills</code> and a choice of <code>models</code>. Marbles hands you each one as a piece of TypeScript, ready to rearrange. Here, your tests and a diff review run side by side. That’s the whole file.</p>
       <p>Even a very good agent will occasionally forget to run the tests. Let plain code decide what runs, when, and what happens if it fails. Save the agent for the parts that take judgment.</p>
+      <a class="text-link" href="/marbles/#examples">See more examples <Arrow /></a>
     </div>
+    <img src="/art/toy-robot-box.svg" width="960" height="640" loading="lazy" alt="" />
     <div class="primitives-code">
       <Snippet source={checkSource} download="check.ts" />
     </div>
@@ -53,9 +54,12 @@ const installCommand = "bun add --global @foundry.sh/marbles";
     <img src="/art/music-box.svg" width="960" height="640" loading="lazy" alt="" />
     <div>
       <h2 id="ritual-heading">Make a ritual<br/><em>of it.</em></h2>
-      <p>What did you ask your agent to do this morning? Was it much the same yesterday? Write each part down once as a step, then put the steps in a <code>workflow</code>. They can go in order, or all at once.</p>
+      <p>What did you ask your agent to do this morning? Was it much the same yesterday? Write each part down once as a <code>step</code>, then put the steps in a <code>workflow</code>. They can go in order, or all at once.</p>
+      <h3>Something to show for it</h3>
+      <p class="subcopy">Ask for an <code>artifact</code> back. A morning briefing, the spreadsheet you rebuild every Friday, a tiny UI for the one chart you check. Next Friday adds a version.</p>
       <h3>Cadence</h3>
       <p class="subcopy">Put it on a <code>schedule</code>. Have it <code>monitor</code> the docs for changes, or <code>observe</code> your other runs and step in when one fails. It keeps its own time. You may go outside.</p>
+      <a class="text-link" href="/marbles/#release-run">See what can start a run <Arrow /></a>
     </div>
   </section>
 
@@ -63,26 +67,11 @@ const installCommand = "bun add --global @foundry.sh/marbles";
     <div>
       <h2 id="latitude-heading">Let it cook.<br/><em>You set the heat.</em></h2>
       <p>Give your agent a <code>sandbox</code> or a <code>worktree</code> of its own, and only the permissions the job calls for. Check <code>usage</code> against your budget before it gets ambitious. When a decision should be yours, <code>run.ask.approval</code> saves the run to disk and waits. Restart your laptop. Have lunch. It’ll still be there.</p>
+      <h3>Order up</h3>
+      <p class="subcopy">Run <code>marbles</code> to open the dashboard and watch it all from your terminal. Read what came back in the <code>feed</code>, open an artifact, and answer the approval waiting since lunch.</p>
+      <a class="text-link" href="/marbles/#dashboard">See the dashboard <Arrow /></a>
     </div>
-    <img src="/art/paddock.svg" width="960" height="640" loading="lazy" alt="" />
-  </section>
-
-  <section class="wrap spread micro" aria-labelledby="surface-heading">
-    <img src="/art/chocolates.svg" width="960" height="640" loading="lazy" alt="" />
-    <div>
-      <h2 id="surface-heading">Something to show<br/><em>for it.</em></h2>
-      <p>Leave your issues in GitHub or Linear. A step on a <code>schedule</code> can bring them into <code>tasks</code>, so your workflows know what’s next. Ask for an <code>artifact</code> back. A morning outlook, the spreadsheet you rebuild every Friday, a tiny UI for the one chart you check. Next Friday adds a version.</p>
-      <h3>Now showing</h3>
-      <p class="subcopy">Run <code>marbles</code> to open the TUI and watch it all from your terminal. Read what came back in the <code>feed</code>, open an artifact, and answer the approval waiting since lunch.</p>
-    </div>
-  </section>
-
-  <section class="wrap spread micro" aria-labelledby="mcp-heading">
-    <div>
-      <h2 id="mcp-heading">Just say<br/><em>the word.</em></h2>
-      <p>Marbles has an MCP server built in. Add <code>marbles mcp</code> to Claude Code, Codex or OpenCode, and the agent you already talk to can run your workflows by name. Ask it to kick off <code>check</code>, inspect last night’s run, or file a task for later. You wrote the workflow once. Now you only have to mention it.</p>
-    </div>
-    <img class="whistle" src="/art/dog-whistle.svg" width="960" height="640" loading="lazy" alt="" />
+    <img src="/art/toy-kitchen.svg" width="960" height="640" loading="lazy" alt="" />
   </section>
 
   <section class="flywheel" id="start" aria-labelledby="flywheel-heading">
@@ -95,13 +84,8 @@ const installCommand = "bun add --global @foundry.sh/marbles";
       <img src="/art/watermill.png" width="2172" height="852" loading="lazy" alt="" />
     </div>
     <div class="wrap">
-      <blockquote class="statement">One person’s flywheel becomes a software factory. Another’s simply gives them their mornings back.</blockquote>
-      <p class="both">Both are meaningful.</p>
-      <div class="install" id="install">
-        <pre><code>{installCommand}</code></pre>
-        <button type="button" data-copy={installCommand} hidden>Copy</button>
-        <span class="sr-only" role="status" aria-live="polite"></span>
-      </div>
+      <InstallCommand id="install" />
+      <p class="flywheel-copy">Then add <code>marbles mcp</code> to Claude Code, Codex or OpenCode, and the agent you already talk to can <a href="/marbles/#mcp">run your workflows by name</a>. You wrote the workflow once. Now you only have to mention it.</p>
       <div class="actions">
         <a class="button" href={`${site.docs}marbles/get-started/quickstart`}>Open the quickstart <Arrow /></a>
         <a class="text-link" href="/marbles/">Explore Marbles <Arrow /></a>
@@ -136,35 +120,10 @@ const installCommand = "bun add --global @foundry.sh/marbles";
     <div class="wrap">
       <h2 id="ranch-heading">You don’t need a software factory.<br/><em>You need a ranch.</em></h2>
       <p>They’re called frontier models, after all.</p>
-      <p>Field Notes is our guide to personal automation, agent husbandry, and the everyday work of tending to something with a mind of its own.</p>
+      <p>Field Notes is our handbook for running coding agents on your own machine without lowering your standards. Twelve notes, one working part each, and the habit that keeps it good.</p>
       <a class="text-link" href="/field-notes/">Open Field Notes <Arrow /></a>
     </div>
     <img src="/art/barn.webp" alt="" width="1800" height="1275" loading="lazy" />
   </section>
 </SiteLayout>
 
-<script>
-  const button = document.querySelector<HTMLButtonElement>(".flywheel [data-copy]");
-  const status = document.querySelector<HTMLElement>(".flywheel .install [role='status']");
-  if (button && navigator.clipboard) {
-    button.hidden = false;
-    let resetTimer: number | undefined;
-    button.addEventListener("click", async () => {
-      const command = button.dataset.copy;
-      if (!command) return;
-      try {
-        await navigator.clipboard.writeText(command);
-        button.textContent = "Copied";
-        if (status) status.textContent = "Copied install command.";
-        window.clearTimeout(resetTimer);
-        resetTimer = window.setTimeout(() => {
-          button.textContent = "Copy";
-          if (status) status.textContent = "";
-        }, 1800);
-      } catch {
-        button.textContent = "Copy";
-        if (status) status.textContent = "";
-      }
-    });
-  }
-</script>

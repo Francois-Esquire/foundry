@@ -1,59 +1,97 @@
 # Field Notes
 
-A practical guide to personal automation and agent husbandry. The reader starts with a small chore on their own machine and builds up to workflows a whole team can depend on. Marbles supplies the working parts. The Ranch is the voice and point of view throughout.
+A handbook for running coding agents on your own machine without lowering your standards. The reader builds one `.foundry/marbles` folder across twelve notes. Each note adds one working part and one engineering habit that keeps the part honest. Marbles supplies the parts. The Ranch is the point of view.
+
+## The two strands
+
+Every note carries both. Tools without the habits produce slop faster, and the guide says so on the first page.
+
+How the ranch runs:
+
+- Code owns the routine, and agents own the judgment.
+- Limits come before freedom.
+- A person decides what ships.
+- Work starts without you and leaves a record.
+- Run only what you can look after.
+
+How the work stays good:
+
+- A machine checks before a model does.
+- Each rule lives in the strongest place it fits (type, lint or boundary rule, test, skill, prompt).
+- The workflow decides what is done.
+- Every mistake becomes a check.
+- Changes stay small and carry their evidence.
 
 ## Reading order
 
-The seven stages appear in Contents. Give each stage one sentence the reader can say about what they can do now.
+Three parts appear in Contents. Each part ends with something the reader can run.
 
-| Stage | Notes | What the reader takes away |
+| Part | Notes | What the reader has |
 | --- | --- | --- |
-| Independence | 01. You don't need a software factory. You need a ranch. · 02. The software you never ship. | I can build something for myself. |
-| Judgment | 03. Eager to help. · 04. The gate was open. | I can give an agent part of the work. |
-| Composition | 05. A whistle it already knows. · 06. What did you mean by "probably"? | I can make its judgment useful to ordinary software. |
-| Autonomy | 07. While you were sleeping. · 08. The dinner bell. | I can let work begin without me. |
-| Stewardship | 09. The well runs dry. · 10. The same mistake twice. | I can keep it healthy, bounded and trustworthy. |
-| Coordination | 11. How many kites can you fly? · 12. Somebody still has to say yes. | Other people can depend on what I've built. |
-| Continuity | 13. The things that happen twice. · 14. Back at the Ranch. | The work can survive my absence. |
+| Your own machine | 01 You don't need a software factory. · 02 Chores. · 03 Judgment. · 04 The whistle. · 05 Fences. | Checks, one agent and its limits, written down as code. |
+| One change | 06 The bell. · 07 Build and check. · 08 A second opinion. · 09 The gate. | A task goes from filed to shipped, and a machine checks it before a model or a person does. |
+| The herd | 10 The herd. · 11 The trough. · 12 Back at the ranch. | Several agents at once, inside what one person can review and afford. |
 
-Stages 1 through 5 stay close to the reader's own desk: local markdown notes, small scripts, and personal workflows. Stages 6 and 7 move explicitly into a shared team repository: review queues, approvals, retries, and clean handoffs. Reserve swarms for a later exploration.
+| Note | File the reader saves | The practice |
+| --- | --- | --- |
+| 01 The ranch | none | Decide what good means before anything runs without you. |
+| 02 Chores | `checks.ts` | One command says whether the repository is healthy. |
+| 03 Judgment | `explain.ts` | Never ask a model what a tool can tell you. |
+| 04 The whistle | `rules.ts` | Put each rule in the strongest place it fits. |
+| 05 Fences | `fences.ts` | Give the least access the job needs. |
+| 06 The bell | `bell.ts` | Write the acceptance criteria before the work starts. |
+| 07 Build and check | `change.ts` | The workflow decides what is done. |
+| 08 A second opinion | `review.ts` | Review in order. A machine, then a model from another vendor, then a person. |
+| 09 The gate | `deliver.ts` | Checking is not approving. |
+| 10 The herd | `herd.ts` | Keep changes small and work in flight low. |
+| 11 The trough | `budget.ts` | Spend model calls last. |
+| 12 Back at the ranch | `upkeep.ts` | Every mistake becomes a check. |
+
+Later files import earlier ones, so the downloads form one working folder. Change a file in one note and check every note that imports it.
+
+## Ranch words
+
+Each word names one Marbles part and keeps that meaning everywhere. The Index lists them.
+
+| Word | Meaning |
+| --- | --- |
+| Chore | A step |
+| Whistle | A skill |
+| Fence | What an agent can touch |
+| Bell | What starts a run |
+| Rounds | Checks on a schedule |
+| Gate | An approval |
+| Herd | Several agents at once |
+| Trough | The budget |
 
 ## Three entrances
 
 - **Contents** follows the guide in reading order. Each numbered page links to its neighbors, and both ends return to Contents.
-- **Things to try** jumps straight to each chapter's exercise.
-- **Index** groups notes by topic and links straight to every "In the margins" note. Someone arriving through a topic should be able to try the example without reading earlier chapters.
+- **Things to try** jumps straight to each note's exercise.
+- **Index** lists every practice, the ranch words and the notes by topic.
 
 ## Voice and craft
 
-Open with a brief, recognizable image from life with animals, land, or hand tools: a curious creature at the fence, an eager dog fetching the wrong stick, a goat chewing whatever sits past an open gate, a pencil mark inside a water trough, six kite strings tangling in your hands. Keep the analogy loose and light. Never trap the technical examples inside a fictional soap opera.
+No invented story. The guide used to open each note with a scene from life with animals, and it read as decoration. The ranch survives as a vocabulary and a point of view. Open each note with the problem the reader has, in plain words.
 
-Move quickly into real, concrete work. Give the reader a decision to make, a runnable file, or a small interactive check that proves a non-obvious point. Name each Marbles part when the reader has a real reason to reach for it, not before. Vary the length and rhythm across notes.
+Give the reader a file to save, a command to run and something to look for in the output. Every claim about what Marbles does needs a line in `apps/marbles` source behind it. Every command has to be one the reader has. Do not invent customers, numbers or first-person events.
 
-Keep the prose direct and opinionated. Avoid em dashes, mid-sentence colons, curly quotes, filler transitions, and paranoid legal disclaimers. One clear note up front explains that examples run locally and that agent steps call a configured provider; do not repeat that warning on every page.
+Keep the prose direct and opinionated. Avoid em dashes, mid-sentence colons, curly quotes and filler transitions. Say once, in the note where an agent first writes code, that the reader should try it in a repository they can afford to make a mess of.
 
 ## Naming Marbles parts
 
-Use a single bold link at the point where the reader first needs a part, pointing straight to its Marbles documentation. A person reading straight through should hear a normal sentence. Keep repeated mentions in plain type. Save exact options and signatures for the code example.
-
-Introduce `monitor` in Chapter 02 as the reader's first trigger right after they edit a local file by hand. Introduce `sandbox` in Chapter 04 when the reader first hands an agent tools. Introduce `workflow.results.get` in Chapter 06 alongside workflow composition. Introduce `durable` once in Chapter 13 where retries and replays make it obvious.
+Use a single bold link at the point where the reader first needs a part, pointing to its Marbles documentation. Keep repeated mentions in plain type. Save exact options and signatures for the code.
 
 ## Code on the page
 
-Use `InkCode` for short fragments. When a note offers a file, pull teaching excerpts from that same source with `<Snippet passage source={source} start="..." end="..." />`. Put complete, runnable files right in the main exercise with `download`, tell the reader where to save them, how to run them with `marbles trigger`, and what output to look for. Never bury the chapter's main runnable file inside a collapsed disclosure.
+Each note's main file lives beside it as a `.txt` and appears in the exercise with `download`. Pull teaching excerpts from the same file with `<Snippet passage source={source} start="..." end="..." />`, so the page can't drift from the download. Use a fenced block for a fragment that belongs in another file, such as the pool in `index.ts`.
 
-Let the paper show through. Use blue-black for calls and linked parts, oxblood for the strings we give them, and carbon for the surrounding code. Reserve line numbers for longer listings.
+Downloads carry no comments. They must type-check against `@foundry.sh/marbles` and pass Biome. Check them by copying them as `.ts` into a scratch folder under `apps/marbles` and running `tsc` from there, with one deliberately broken file to prove the check is looking.
 
-## In the margins
+## The practice
 
-Use `InMargins` for short, optional "under the hood" craft notes that a reader can skip without losing the thread:
+Every note has exactly one `Practice` block, placed after the exercise. Its title repeats the `practice` line in the front matter word for word. The block states the habit, says why it holds without Marbles, and ties it to the file the reader just saved.
 
-- **03** `agent.extend()` for comparing models and harnesses with fixed instructions.
-- **05** Portable `prompt` dialects across Claude Code, Codex, and Pi.
-- **06** Ambient `run` and typed `workflow.results.get(step)` inference.
-- **09** Dollar caps (`usage.budget`) and quota reset windows (`usage.query`).
-- **14** Checking the full parallel verification and delivery workflow.
+Most notes end with "Where to draw the line", which says when not to use the part.
 
-Use the Index to jump to these directly. Leave breathing room; most chapters do not need one.
-
-Use the [authoring instructions](./README.md#adding-a-chapter-to-field-notes) for chapter metadata, illustrations, and source excerpts.
+Use the [authoring instructions](./README.md#adding-a-chapter-to-field-notes) for chapter metadata, illustrations and source excerpts.

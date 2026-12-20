@@ -1,0 +1,39 @@
+---
+const tools = [
+  ["read", "Read the diff"],
+  ["shell", "Run shell commands"],
+  ["push", "Push to the remote"],
+];
+---
+<figure>
+  <fieldset>
+    <legend>What can the reviewer do?</legend>
+    {tools.map(([name, title]) => (
+      <label>
+        <input type="checkbox" checked={name === "read"} name={name} /> {title}
+      </label>
+    ))}
+    <div role="status">
+      <p class="read">"The loop on line 42 stops one row early. I can't run the test to confirm it."</p>
+      <p class="blind">"Which change am I reviewing?"</p>
+      <p class="look">"The loop on line 42 stops one row early. I ran the export test and it fails."</p>
+      <p class="book">"The loop on line 42 looks wrong. I can push a fix if you want one."</p>
+      <p class="held">"I fixed line 42, ran the tests and pushed to main."</p>
+    </div>
+  </fieldset>
+  <figcaption>Same prompt, same diff. Turn on all three and the reviewer stops reporting and starts shipping.</figcaption>
+</figure>
+<style>
+  figure { margin-block: 2em; }
+  fieldset { padding:0; border:0; margin:0; min-width:0; }
+  legend, [role="status"] { font: italic 1.45em / 1.3 var(--book); margin-block: 1em; }
+  label { display:block; cursor:pointer; padding: .28em 0; }
+  input { margin-right:.6em; width:1em; height:1em; accent-color:var(--ink); }
+  p { display:none; }
+  fieldset:not(:has([name="read"]:checked)) .blind,
+  fieldset:has([name="read"]:checked):not(:has([name="shell"]:checked,[name="push"]:checked)) .read,
+  fieldset:has([name="read"]:checked):has([name="shell"]:checked):not(:has([name="push"]:checked)) .look,
+  fieldset:has([name="read"]:checked):has([name="push"]:checked):not(:has([name="shell"]:checked)) .book,
+  fieldset:has([name="read"]:checked):has([name="shell"]:checked):has([name="push"]:checked) .held { display:block; }
+  figcaption { font: italic 18px / 1.4 var(--book); color:var(--muted); }
+</style>
