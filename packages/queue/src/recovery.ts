@@ -95,7 +95,9 @@ export const makeRecovery = (
         return "lease expired";
       }
       if (owner.instanceId === self.instanceId && sameProcess(owner, self)) {
-        return capacity.slots.has(run.id) ? undefined : "owner gone";
+        return capacity.slotForLease(run.id, run.state.lease) === undefined
+          ? "owner gone"
+          : undefined;
       }
       if (
         expiresAt !== undefined &&
@@ -209,7 +211,7 @@ export const makeRecovery = (
   const runsBesideRunningParent = (run: Run) =>
     Effect.map(store.getJob(run.jobId), (job) => {
       const parent = job?.links.parentRunId;
-      return parent !== undefined && capacity.slots.has(parent);
+      return parent !== undefined && capacity.hasSlotForRun(parent);
     });
 
   const retire = (successor?: QueueOwner) =>

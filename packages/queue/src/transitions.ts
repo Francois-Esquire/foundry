@@ -61,15 +61,18 @@ export const availableAt = (run: Run) =>
 export const delayOf = (delayMs: number | undefined): number =>
   delayMs !== undefined && Number.isFinite(delayMs) ? Math.max(0, delayMs) : 0;
 
+export const sameLease = (one: Lease, other: Lease): boolean =>
+  one.claimedAt === other.claimedAt &&
+  one.generation === other.generation &&
+  sameInstance(one.owner, other.owner);
+
 export const heldBy = (
   run: Run | undefined,
   lease: Lease,
   now: Instant
 ): run is Run & { readonly state: { readonly kind: "running" } } =>
   run?.state.kind === "running" &&
-  run.state.lease.claimedAt === lease.claimedAt &&
-  run.state.lease.generation === lease.generation &&
-  sameInstance(run.state.lease.owner, lease.owner) &&
+  sameLease(run.state.lease, lease) &&
   (run.state.lease.expiresAt === undefined || run.state.lease.expiresAt > now);
 
 export const leaseExpiry = (

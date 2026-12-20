@@ -864,6 +864,126 @@ describe("leases and idling", () => {
     });
   });
 
+  it("draining waits for a displaced first attempt even when the same queue starts its retry under the same run id", async () => {
+    const store = await memoryStore();
+    const result = await run(
+      withQueue(
+        store,
+        {
+          defaultLimit: 2,
+          leaseHeartbeatMs: 0,
+          leaseTtlMs: 10,
+          syncIntervalMs: 0,
+        },
+        (queue) =>
+          Effect.gen(function* () {
+            const firstStarted = yield* Deferred.make<void>();
+            const firstInterrupted = yield* Deferred.make<void>();
+            const releaseFirst = yield* Deferred.make<void>();
+            let firstDone = false;
+            let drained = false;
+
+            yield* queue.register("work", ({ run: current }) =>
+              current.attempt === 1
+                ? Effect.andThen(
+                    Deferred.succeed(firstStarted, undefined),
+                    Effect.never
+                  ).pipe(
+                    Effect.onInterrupt(() =>
+                      Effect.gen(function* () {
+                        yield* Deferred.succeed(firstInterrupted, undefined);
+                        yield* Deferred.await(releaseFirst);
+                        firstDone = true;
+                      })
+                    )
+                  )
+                : Effect.succeed(complete("retried"))
+            );
+            yield* queue.register("nudge", () =>
+              Effect.succeed(complete("nudged"))
+            );
+
+            const runBody = Effect.gen(function* () {
+              const job = yield* queue.submit({
+                handler: work,
+                policy: { retry: { maxAttempts: 2 } },
+              });
+              yield* Deferred.await(firstStarted);
+              const firstRunId = yield* openRunOf(queue, job.id);
+
+              yield* TestClock.adjust(20);
+              const recovered = yield* recoverExpiredLeases(store, { now: 20 });
+              expect(recovered, "remote recovery requeues the run").toEqual([
+                firstRunId,
+              ]);
+
+              const nudged = yield* queue.submit({
+                handler: { name: "nudge" },
+              });
+              const settled = yield* queue.awaitJob(job.id);
+              yield* queue.awaitJob(nudged.id);
+
+              const drainFiber = yield* Effect.forkChild(
+                queue.drain().pipe(
+                  Effect.tap(() =>
+                    Effect.sync(() => {
+                      drained = true;
+                    })
+                  )
+                )
+              );
+              yield* TestClock.adjust(10);
+              const drainedWhileActive = drained;
+              const activeWhileFinalizing =
+                (yield* queue.pools).find((pool) => pool.name === "default")
+                  ?.active ?? 0;
+
+              expect(
+                drainedWhileActive,
+                "drain does not finish while attempt 1 is still active"
+              ).toBe(false);
+              expect(
+                activeWhileFinalizing,
+                "pool still counts the finalizing first attempt"
+              ).toBe(1);
+
+              yield* Deferred.await(firstInterrupted);
+              yield* Deferred.succeed(releaseFirst, undefined);
+              yield* Fiber.join(drainFiber);
+
+              return {
+                activeAfterDrain:
+                  (yield* queue.pools).find((pool) => pool.name === "default")
+                    ?.active ?? 0,
+                drained,
+                firstDone,
+                firstRunId,
+                runs: yield* runsOf(queue, job.id),
+                settled,
+              };
+            });
+
+            return yield* Effect.ensuring(
+              runBody,
+              Deferred.succeed(releaseFirst, undefined)
+            );
+          })
+      )
+    );
+
+    expect(result.firstDone, "first attempt finished cleanup").toBe(true);
+    expect(result.drained, "drain finishes once attempt 1 exits").toBe(true);
+    expect(result.activeAfterDrain, "pool is empty after drain").toBe(0);
+    expect(result.settled.state).toMatchObject({
+      kind: "complete",
+      output: "retried",
+      runId: result.firstRunId,
+    });
+    expect(
+      result.runs.map((each) => [each.id, each.attempt, each.state.kind])
+    ).toEqual([[result.firstRunId, 2, "complete"]]);
+  });
+
   it("abandoning a run another worker claimed fails it", async () => {
     const store = await memoryStore();
     const state = await run(

@@ -60,6 +60,7 @@ import {
   DEFAULT_POOL_LIMIT,
   delayOf,
   leaseExpiry,
+  sameLease,
   submission,
   validPoolLimit,
 } from "./transitions";
@@ -317,23 +318,19 @@ const makeQueue = (options: QueueOptions) =>
           }
           const slot =
             run.state.kind === "running"
-              ? capacity.slots.get(run.id)
+              ? capacity.slotForLease(run.id, run.state.lease)
               : undefined;
           if (slot !== undefined) {
             slot.cancelling ??= { reason };
             slot.cancelWaiters += 1;
-            return { fiber: slot.fiber, runId: run.id };
+            return slot;
           }
           yield* cancelOpen(run, reason);
         })
       );
 
-    const releaseCancelWaiter = (
-      target: { readonly fiber: Fiber.Fiber<void>; readonly runId: RunId },
-      requireSettled: boolean
-    ) => {
-      const slot = capacity.slots.get(target.runId);
-      if (slot === undefined || slot.fiber !== target.fiber) {
+    const releaseCancelWaiter = (slot: Slot, requireSettled: boolean) => {
+      if (!capacity.slots.has(slot)) {
         return;
       }
       slot.cancelWaiters = Math.max(0, slot.cancelWaiters - 1);
@@ -341,13 +338,13 @@ const makeQueue = (options: QueueOptions) =>
         slot.cancelWaiters === 0 &&
         (!requireSettled || slot.settled === true)
       ) {
-        capacity.releaseSlot(target.runId, target.fiber);
+        capacity.releaseSlot(slot);
       }
     };
 
     const finishCancel = (
       id: JobId | RunId,
-      target: { readonly fiber: Fiber.Fiber<void>; readonly runId: RunId },
+      target: Slot,
       reason: string | undefined
     ) =>
       mutate(
@@ -362,7 +359,7 @@ const makeQueue = (options: QueueOptions) =>
 
     const cancelActive = (
       id: JobId | RunId,
-      target: { readonly fiber: Fiber.Fiber<void>; readonly runId: RunId },
+      target: Slot,
       reason: string | undefined,
       restore: <A, E, R>(
         effect: Effect.Effect<A, E, R>
@@ -419,13 +416,8 @@ const makeQueue = (options: QueueOptions) =>
     const admit = (input: SubmitJobInput) => {
       const parent = input.links?.parentRunId;
       const { name } = input.handler;
-      const parentSlot =
-        parent === undefined ? undefined : capacity.slots.get(parent);
       const parentRunning =
-        parentSlot !== undefined &&
-        parentSlot.cancelling === undefined &&
-        parentSlot.releasing !== true &&
-        parentSlot.settled !== true;
+        parent !== undefined && capacity.hasActiveSlot(parent);
       if (capacity.admission.retiring && !parentRunning) {
         return Effect.fail(new QueueRetiringError({ handler: name }));
       }
@@ -477,7 +469,11 @@ const makeQueue = (options: QueueOptions) =>
         const run = yield* requireRun(id);
         const open =
           run.state.kind === "queued" || run.state.kind === "running";
-        if (!open || capacity.slots.has(id)) {
+        const drivenLocally =
+          run.state.kind === "running"
+            ? capacity.slotForLease(id, run.state.lease) !== undefined
+            : capacity.hasSlotForRun(id);
+        if (!open || drivenLocally) {
           return run;
         }
         yield* settlement.fail(yield* requireJob(run.jobId), run, error, false);
@@ -494,16 +490,17 @@ const makeQueue = (options: QueueOptions) =>
       });
 
     const interruptActive = Effect.gen(function* () {
-      const remaining = yield* locked(
-        Effect.sync(() => [...capacity.slots.entries()])
-      );
-      yield* Fiber.interruptAll(remaining.map(([, slot]) => slot.fiber));
+      const remaining = yield* locked(Effect.sync(() => [...capacity.slots]));
+      yield* Fiber.interruptAll(remaining.map((slot) => slot.fiber));
       yield* mutate(
-        Effect.forEach(remaining, ([runId, slot]) =>
+        Effect.forEach(remaining, (slot) =>
           Effect.gen(function* () {
-            capacity.releaseSlot(runId, slot.fiber);
-            const run = yield* requireRun(runId);
-            if (run.state.kind === "running") {
+            capacity.releaseSlot(slot);
+            const run = yield* requireRun(slot.runId);
+            if (
+              run.state.kind === "running" &&
+              sameLease(run.state.lease, slot.lease)
+            ) {
               yield* settlement.interrupt(
                 yield* requireJob(run.jobId),
                 run,
@@ -520,7 +517,7 @@ const makeQueue = (options: QueueOptions) =>
         const running = yield* locked(
           Effect.sync(() => {
             capacity.admission.paused = true;
-            return [...capacity.slots.values()];
+            return [...capacity.slots];
           })
         );
         const all = awaitSlots(running);
@@ -581,9 +578,7 @@ const makeQueue = (options: QueueOptions) =>
 
     const waitUntilIdle = Effect.gen(function* () {
       for (;;) {
-        const running = yield* locked(
-          Effect.sync(() => [...capacity.slots.values()])
-        );
+        const running = yield* locked(Effect.sync(() => [...capacity.slots]));
         if (running.length > 0) {
           yield* awaitSlots(running);
           continue;
