@@ -322,6 +322,7 @@ workflow(name)
 
 A workflow is a chain of `.parallel({ ... })` and `.next(...)` stages, or one body. A step or workflow is a plain object and cannot be called. `patterns.md` ("Writing a workflow as a chain or as one body") has a worked example of each form.
 
+- **`.input(schema)`.** Declares the workflow's input, which is an object. A schema for a string, a number, or an array is a compile error.
 - **`.parallel({ key: target })` / `.next(target)`.** Pass step or workflow definitions directly without invoking them; unbound input keys bubble up into the workflow's inferred input type and runtime schema. `.parallel` takes a record of steps or workflows, or the branches as arguments, which keys the result by each branch's own name: pass arguments when the step names are the keys you want, and use the record form to choose keys. `.next` takes one step, workflow, or `.with(...)` binding, as in `review.with({ target: "packages" })`.
 - **Previous-result rule.** A step with no `.input(schema)` receives the previous stage's result as its argument, typed with no annotation: the workflow input for the first stage, the record of branch results after `.parallel({ ... })`. A step with a schema receives the keys it names from the previous stage's output and from workflow input.
 - **Original input.** After the first stage a step with no schema sees only the previous result. Read the launch input from `workflow.input` inside the step, or write the workflow as one body.

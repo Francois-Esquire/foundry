@@ -661,6 +661,103 @@ describe("workflow pipeline composition", () => {
     expectTypeOf(
       step<{ dir: string }>("List").exec(({ dir }) => ["ls", dir]).__rawInput
     ).toEqualTypeOf<readonly [{ dir: string }] | undefined>();
+    expectTypeOf(
+      step<{ items: number[] }, number>("Bailing total", ({ items }) =>
+        items.length === 0 ? bail("empty") : items.length
+      ).__output
+    ).toEqualTypeOf<number | undefined>();
+    expectTypeOf(
+      step<string>("Upper").do((text) => text.toUpperCase()).__rawInput
+    ).toEqualTypeOf<readonly [string] | undefined>();
+    expectTypeOf(
+      step<string>("List text").exec((dir) => ["ls", dir]).__rawInput
+    ).toEqualTypeOf<readonly [string] | undefined>();
+    // @ts-expect-error a string is not the empty input the step says it takes
+    step<Record<string, never>, number>("Declared empty").do(
+      (text: string) => text.length
+    );
+    expectTypeOf(
+      workflow("exec-chain")
+        .next(step("Dir", () => ({ dir: "/tmp" })))
+        .next(step("List dir").exec(({ dir }) => ["ls", dir])).__rawInput
+    ).toEqualTypeOf<readonly [Record<string, never>] | undefined>();
+
+    const either = step(
+      "Either",
+      (outcome: { ok: true; value: number } | { error: string }) =>
+        "ok" in outcome ? outcome.value : outcome.error
+    );
+    const maybeText = step<string | null, number>("Maybe text", (text) =>
+      text === null ? 0 : text.length
+    );
+    workflow("union-after-number")
+      .next(step("Number", () => 42))
+      // @ts-expect-error a number is neither member of the union the step takes
+      .next(either);
+    workflow("nullable-after-number")
+      .next(step("Number", () => 42))
+      // @ts-expect-error a number is not the string or null the step takes
+      .next(maybeText);
+    workflow("union-fan-after-number")
+      .next(step("Number", () => 42))
+      // @ts-expect-error a number is neither member of the union the branch takes
+      .parallel({ either, other: step("Other", () => 1) });
+    workflow("nullable-after-text")
+      .next(step("Text", () => "text"))
+      .next(maybeText);
+    expectTypeOf(workflow("union-first").next(either).__rawInput).toEqualTypeOf<
+      readonly [{ ok: true; value: number } | { error: string }] | undefined
+    >();
+
+    const optionalPair = step(
+      "Optional pair",
+      (p: { a: number; b?: string }) => p
+    );
+    const allBound = takePair.with({ a: 1, b: "bound" });
+    workflow("optional-left-over")
+      .next(step("Half", () => ({ a: 1 })))
+      .next(optionalPair.with({ a: 2 }));
+    workflow("optional-wrong-type")
+      .next(step("Wrong b", () => ({ b: 1 })))
+      // @ts-expect-error the previous result's `b` is a number, not the string the step takes
+      .next(optionalPair.with({ a: 2 }));
+    workflow("bound-after-loose-record")
+      .next(step("Counts", (): Record<string, number> => ({ a: 1 })))
+      // @ts-expect-error a record of any keys does not promise the `a` the step takes
+      .next(takePair.with({ b: "hi" }));
+    workflow("all-bound-after-object")
+      .next(step("Other", () => ({ x: 1 })))
+      .next(allBound);
+    workflow("all-bound-after-array")
+      .next(step("List", () => [1, 2]))
+      // @ts-expect-error values cannot be laid over a previous result that is an array
+      .next(allBound);
+    workflow("length-after-array")
+      .next(step("List", () => [1, 2]))
+      .next(
+        // @ts-expect-error an array is not an object result, though it has a `length`
+        step(
+          "Length and b",
+          (shaped: { length: number; b: string }) => shaped
+        ).with({ b: "hi" })
+      );
+
+    workflow("declared-empty-text")
+      .input(z.object({}))
+      // @ts-expect-error the declared empty input is not the string the first step takes
+      .next(step("Upper first", (text: string) => text.toUpperCase()));
+    workflow("declared-empty-key")
+      .input(z.object({}))
+      // @ts-expect-error the declared empty input has no `a`
+      .next(step("Need a", (needed: { a: number }) => needed.a));
+    workflow("declared-empty-fine")
+      .input(z.object({}))
+      .next(step("Needs nothing", () => 1));
+    // @ts-expect-error a workflow's input is an object, not a string
+    workflow("text-input").input(z.string());
+    // @ts-expect-error a workflow's input is an object, not an array
+    workflow("list-input").input(z.array(z.string()));
+
     const typedFan = workflow("typed-fan")
       .next(step("Items", () => ({ items: [1, 2] })))
       .parallel(

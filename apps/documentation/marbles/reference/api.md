@@ -162,6 +162,8 @@ A workflow is a chain of `.parallel({ ... })` and `.next(...)` stages, or one
 body. [Composition](/marbles/core/workflows/composition) has worked examples
 of both forms and the rules for what each stage receives.
 
+- **`.input(schema)`.** Declares the workflow's input, which is an object. A
+  schema for a string, a number, or an array is a compile error.
 - **`.parallel({ a, b })`.** Runs a record of steps or workflows concurrently
   and produces `{ a: OutA; b: OutB }`.
 - **`.parallel(a, b)`.** Takes the branches as arguments and keys the result

@@ -915,6 +915,7 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
     if (!ownsWorktree || deps.adopt !== undefined) {
       if (activeWorktree !== null && outcome !== "suspended") {
         activeWorktree = null;
+        ownsWorktree = false;
         ledger.set(worktreeLedgerKey, undefined);
       }
       return;

@@ -8,7 +8,7 @@ import { activeRunSignal, writeRunLog } from "~/lib/definitions/context";
 import { withinDurableContext } from "~/lib/durable";
 import type { WorkspaceCatalogue } from "~/lib/managers/workspaces";
 import type { Launch } from "~/lib/runs/launch";
-import { isLaunchTarget, launchTarget } from "~/lib/runs/launch";
+import { isLaunch, isLaunchTarget, launchTarget } from "~/lib/runs/launch";
 import { current } from "~/lib/runs/scope";
 import type {
   MonitorFailure,
@@ -204,6 +204,11 @@ export function handlerResponse(
   handler: MonitorHandler | MonitorTarget | Launch
 ): MonitorResponse {
   if (typeof handler !== "function") {
+    if (!(isLaunchTarget(handler) || isLaunch(handler))) {
+      throw new TypeError(
+        `monitor "${key}": expected a step, a workflow, or a handler`
+      );
+    }
     const launch = isLaunchTarget(handler)
       ? launchTarget(handler, `monitor "${key}"`)
       : handler;

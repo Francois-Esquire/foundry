@@ -545,6 +545,10 @@ describe("files detector", () => {
         ),
       "a target handed to the engine directly"
     ).toThrow('monitor "m": give the input as values');
+    expect(
+      () => harness.detectorIn("m", spec, {} as never),
+      "neither a target nor a launch handed to the engine directly"
+    ).toThrow(TARGET_PATTERN);
   });
 });
 
