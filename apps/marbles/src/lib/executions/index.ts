@@ -21,18 +21,17 @@ import type {
   ExecutionSubscription,
   PoolConfig,
   PoolStats,
-  RetentionGap,
 } from "~/lib/executions/record";
 import {
   annexOf,
   bySequence,
   executionOf,
   now,
+  storedObservation,
+  storedProgress,
   withObservation,
 } from "~/lib/executions/record";
 import { SETTLED_EXECUTION_STATUSES } from "~/lib/executions/statuses";
-import type { ExecutionStore } from "~/lib/executions/store";
-import { storedObservation, storedProgress } from "~/lib/executions/store";
 import { PORTABLE_OWNER_LIVENESS } from "~/lib/recovery/liveness";
 import { DURABLE_SOURCE } from "~/lib/runs/durable";
 import type { RunQueue } from "~/lib/runs/queue";
@@ -50,7 +49,6 @@ export type {
   ObservationStatus,
   PoolConfig,
   PoolStats,
-  RetentionGap,
   ToolCallObservation,
 } from "~/lib/executions/record";
 
@@ -79,7 +77,6 @@ export interface ExecutionsOptions {
   readonly ownerIdentity?: () => ProcessIdentity;
   readonly pools?: Readonly<Record<string, PoolConfig>>;
   readonly removed?: (run: ExecutionRun) => Promise<void> | void;
-  readonly store: ExecutionStore;
   readonly warn: (line: string) => void;
 }
 
@@ -108,7 +105,6 @@ interface LiveProgress {
 
 export class Executions implements ExecutionRuns {
   readonly #ownerIdentity: () => ProcessIdentity;
-  readonly #store: ExecutionStore;
   readonly #warn: (line: string) => void;
   readonly #removed: (run: ExecutionRun) => Promise<void> | void;
   readonly #initial = new Map<string, ConcurrencyPool>();
@@ -121,7 +117,6 @@ export class Executions implements ExecutionRuns {
   readonly #listeners = new Set<(run: ExecutionRun) => void>();
   readonly #settling = new Map<string, PromiseWithResolvers<ExecutionRun>>();
   readonly #awaiting = new Set<string>();
-  #gaps = new Map<string, RetentionGap>();
   #entryStore: QueueEntryStore | undefined;
   #queue: QueueReads | undefined;
   #unsubscribe: (() => void) | undefined;
@@ -130,7 +125,6 @@ export class Executions implements ExecutionRuns {
   constructor(options: ExecutionsOptions) {
     this.#ownerIdentity =
       options.ownerIdentity ?? PORTABLE_OWNER_LIVENESS.identity;
-    this.#store = options.store;
     this.#warn = options.warn;
     this.#removed = options.removed ?? (() => undefined);
     for (const [name, config] of Object.entries(options.pools ?? {})) {
@@ -181,12 +175,10 @@ export class Executions implements ExecutionRuns {
       return;
     }
     const existing = new Set(this.#records.keys());
-    const [gaps, jobs, runs] = await Promise.all([
-      this.#store.gaps(),
+    const [jobs, runs] = await Promise.all([
       queue.listJobs(),
       queue.listRuns(),
     ]);
-    this.#gaps = gapsOf(gaps);
     const byId = new Map(jobs.map((job) => [job.id, job]));
     const paired = runs.flatMap((run) => {
       const job = byId.get(run.jobId);
@@ -233,10 +225,6 @@ export class Executions implements ExecutionRuns {
 
   list(): readonly ExecutionRun[] {
     return [...this.#records.values()].sort(bySequence);
-  }
-
-  gaps(): readonly RetentionGap[] {
-    return [...this.#gaps.values()];
   }
 
   async flush(): Promise<void> {
@@ -437,10 +425,7 @@ export class Executions implements ExecutionRuns {
     return run !== undefined && !SETTLED_EXECUTION_STATUSES.has(run.status);
   }
 
-  async prune(
-    ids: Iterable<string>,
-    scopeOf: (run: ExecutionRun) => string
-  ): Promise<readonly ExecutionRun[]> {
+  async prune(ids: Iterable<string>): Promise<readonly ExecutionRun[]> {
     const queue = this.#queue;
     if (queue === undefined) {
       return [];
@@ -465,20 +450,6 @@ export class Executions implements ExecutionRuns {
         }
       }
     }
-    if (removed.length === 0) {
-      return [];
-    }
-    const gaps = await this.#persist(() =>
-      this.#store.remove(
-        removed.map((run) => run.id),
-        removed.map((run) => ({
-          scope: scopeOf(run),
-          through: run.timestamps.settledAt ?? run.timestamps.updatedAt,
-        })),
-        now()
-      )
-    );
-    this.#gaps = gapsOf(gaps);
     for (const run of removed) {
       this.#forget(run.id);
     }
@@ -630,10 +601,6 @@ function latestStamp(
     return first;
   }
   return first > second ? first : second;
-}
-
-function gapsOf(gaps: readonly RetentionGap[]): Map<string, RetentionGap> {
-  return new Map(gaps.map((gap) => [gap.scope, gap]));
 }
 
 function removedElsewhere(error: unknown): boolean {

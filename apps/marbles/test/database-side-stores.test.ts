@@ -15,7 +15,6 @@ import { DatabaseUsageStore } from "~/database/usage";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { MemoryAutomationStore } from "~/lib/automation/store";
 import { MemoryWorkspaceRecords } from "~/lib/events/records";
-import { MemoryExecutionStore } from "~/lib/executions/store";
 import { MemoryRunStore } from "~/lib/runs/store";
 import type { ActivityRecord } from "~/lib/sandbox/activities";
 import { MemoryTriggerStore } from "~/lib/schedule/store";
@@ -61,7 +60,6 @@ async function dispose({
   await options.triggers?.close();
   await options.usageStore?.close();
   await options.automationStore?.close();
-  await options.executionStore?.close();
   await release();
 }
 
@@ -112,7 +110,6 @@ describe("the stores an engine keeps beside its records", () => {
     const engine = () =>
       testEngine({
         automationStore: new MemoryAutomationStore(),
-        executionStore: new MemoryExecutionStore(),
         records: new MemoryWorkspaceRecords({ scope: "handed" }),
         root,
         runs: new MemoryRunStore(),
@@ -156,7 +153,6 @@ describe("the stores an engine keeps beside its records", () => {
     const engine = () =>
       testEngine({
         automationStore: new MemoryAutomationStore(),
-        executionStore: new MemoryExecutionStore(),
         records: new MemoryWorkspaceRecords({ scope: "recovered" }),
         root,
         runs: new MemoryRunStore(),
@@ -195,7 +191,6 @@ describe("the stores an engine keeps beside its records", () => {
     await options.runs?.close();
     await options.triggers?.close();
     await options.automationStore?.close();
-    await options.executionStore?.close();
     await options.activityStore?.put("child-1", activity);
     await kept.release();
     await kept.release();
@@ -217,8 +212,6 @@ describe("the stores an engine keeps beside its records", () => {
     await options.triggers?.close();
     await options.usageStore?.close();
     await options.automationStore?.close();
-    await options.executionStore?.close();
-    await options.executionStore?.close();
     expect(await options.activityStore?.load()).toEqual([]);
     await kept.release();
     await expect(options.activityStore?.load()).rejects.toThrow("closed");
@@ -231,7 +224,6 @@ describe("the stores an engine keeps beside its records", () => {
       "triggers",
       "usageStore",
       "automationStore",
-      "executionStore",
     ] as const;
     for (const overlapping of stores) {
       const kept = withWorkspaceDatabase({

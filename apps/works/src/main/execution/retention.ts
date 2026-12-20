@@ -2,19 +2,16 @@ import { MODULE_SETTING_HOST_POLICY } from "@foundry/modules";
 import {
   type ExecutionRun,
   type ExecutionRuns,
-  type RetentionGap,
   SETTLED_EXECUTION_STATUSES,
 } from "@foundry.sh/marbles/lib";
+import type { RetentionPolicy } from "~/shared/audit";
 import { savedEvidence } from "~/shared/observations";
+
+export type { RetentionPolicy } from "~/shared/audit";
 
 const HOST_AUDIT_SCOPE = "host";
 
-export interface RetentionPolicy {
-  readonly maxTerminalEntries: number;
-  readonly retentionDays: number;
-}
-
-const DEFAULT_RETENTION: RetentionPolicy = {
+export const DEFAULT_RETENTION: RetentionPolicy = {
   maxTerminalEntries:
     MODULE_SETTING_HOST_POLICY["audit.maxTerminalEntries"].default,
   retentionDays: MODULE_SETTING_HOST_POLICY["audit.retentionDays"].default,
@@ -94,11 +91,10 @@ function retentionCandidates(
 export interface RetentionOptions {
   readonly now?: () => Date;
   readonly policy?: (moduleId: string) => Promise<RetentionPolicy>;
-  readonly runs: Pick<ExecutionRuns, "gaps" | "list" | "prune">;
+  readonly runs: Pick<ExecutionRuns, "list" | "prune">;
 }
 
 export interface Compaction {
-  readonly gaps: readonly RetentionGap[];
   readonly removed: readonly string[];
 }
 
@@ -121,6 +117,13 @@ export class ExecutionRetention {
     return () => {
       this.#listeners.delete(listener);
     };
+  }
+
+  async policyOf(moduleId?: string): Promise<RetentionPolicy> {
+    if (moduleId === undefined || this.#policy === undefined) {
+      return DEFAULT_RETENTION;
+    }
+    return await this.#policy(moduleId).catch(() => DEFAULT_RETENTION);
   }
 
   compact(): Promise<Compaction> {
@@ -164,12 +167,10 @@ export class ExecutionRetention {
       (scope) => policies.get(scope) ?? DEFAULT_RETENTION,
       this.#now()
     );
-    const removed = (
-      await this.#runs.prune([...chosen.values()].flat(), (run) =>
-        auditScope(run.correlation)
-      )
-    ).map((run) => run.id);
-    const compaction = { gaps: this.#runs.gaps(), removed };
+    const removed = (await this.#runs.prune([...chosen.values()].flat())).map(
+      (run) => run.id
+    );
+    const compaction = { removed };
     if (removed.length > 0) {
       for (const listener of this.#listeners) {
         listener(compaction);

@@ -12,7 +12,6 @@ import { createEngine, type WorkspaceStoreBundle } from "~/create";
 import { MemoryAutomationStore } from "~/lib/automation/store";
 import { MemoryWorkspaceRecords } from "~/lib/events/records";
 import { readExecutionFromStores } from "~/lib/executions";
-import { MemoryExecutionStore } from "~/lib/executions/store";
 import { MemoryProviderStore } from "~/lib/providers/store";
 import { runStoreEffect } from "~/lib/runs/records";
 import { MemoryRunStore, openRunStore } from "~/lib/runs/store";
@@ -109,7 +108,6 @@ describe("store seams", () => {
       authorization: new MemoryAuthorizationStore(),
       automations: new MemoryAutomationStore(),
       containers: new MemoryContainerStore(),
-      executions: new MemoryExecutionStore(),
       providers: new MemoryProviderStore(),
       records: new MemoryWorkspaceRecords({ scope: "ws-bundle" }),
       runs: new MemoryRunStore(),

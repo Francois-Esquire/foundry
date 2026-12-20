@@ -299,7 +299,6 @@ describe("Ecosystem & Bidirectional MCP, Vault Secret Proxy, and Inter-Module Bu
 
     const runs = scopedRuns(
       {
-        gaps: [],
         runs: new Map(
           (execution.runs.list() as AuditRun[]).map((run) => [run.id, run])
         ),

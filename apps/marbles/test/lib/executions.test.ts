@@ -12,7 +12,6 @@ import { z } from "zod";
 import { step } from "~/authoring/builder";
 import { Executions } from "~/lib/executions";
 import { executionOf } from "~/lib/executions/record";
-import { MemoryExecutionStore } from "~/lib/executions/store";
 import type { Factory } from "~/lib/runs/queue";
 import type { TaskContext } from "~/lib/runs/tasks";
 import { dashboardSnapshot } from "~/workspace/snapshot";
@@ -250,7 +249,6 @@ it("rejects a wait on a run whose job another queue cancelled and removed", asyn
   const here = createQueueClient({ store, syncIntervalMs: 10 });
   const elsewhere = createQueueClient({ store });
   const executions = new Executions({
-    store: new MemoryExecutionStore(),
     warn: () => undefined,
   });
   executions.attach({ ...here, instanceId: randomUUID() });
@@ -280,7 +278,6 @@ it("keeps a live run learned while load() is snapshotting the store", async () =
   const store = Layer.succeed(QueueStore, Effect.runSync(makeMemoryQueueStore));
   const queue = createQueueClient({ store });
   const executions = new Executions({
-    store: new MemoryExecutionStore(),
     warn: () => undefined,
   });
   const paused = gate();
@@ -586,9 +583,8 @@ it("peek reloads observations persisted by another instance while keeping progre
   const queueStore = Effect.runSync(makeMemoryQueueStore);
   const store = Layer.succeed(QueueStore, queueStore);
   const queue = createQueueClient({ store });
-  const annexes = new MemoryExecutionStore();
-  const first = new Executions({ store: annexes, warn: () => undefined });
-  const second = new Executions({ store: annexes, warn: () => undefined });
+  const first = new Executions({ warn: () => undefined });
+  const second = new Executions({ warn: () => undefined });
   first.attach({ ...queue, instanceId: randomUUID() }, queueStore);
   second.attach({ ...queue, instanceId: randomUUID() }, queueStore);
   try {

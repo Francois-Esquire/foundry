@@ -10,7 +10,6 @@ import { DatabaseActivityStore } from "~/database/activities";
 import { DatabaseAutomationStore } from "~/database/automations";
 import { surfacingBusy } from "~/database/busy";
 import { ChangeRecorder } from "~/database/changes";
-import { DatabaseExecutionStore } from "~/database/executions";
 import { DatabaseProviderStore } from "~/database/providers";
 import { DatabaseRecoveryLog } from "~/database/recoveries";
 import {
@@ -152,7 +151,6 @@ export interface SqliteWorkspaceStores {
   readonly automations: DatabaseAutomationStore;
   readonly changes: ChangeRecorder;
   readonly containers: ContainerStore;
-  readonly executions: DatabaseExecutionStore;
   readonly providers: DatabaseProviderStore;
   readonly records: DatabaseWorkspaceRecords;
   readonly recoveryLog: DatabaseRecoveryLog;
@@ -193,7 +191,6 @@ export function assembleSqliteWorkspaceStores(
     automations: new DatabaseAutomationStore({ database, scope }),
     changes,
     containers: stores.containers,
-    executions: new DatabaseExecutionStore({ database, scope }),
     providers: new DatabaseProviderStore({ database }),
     records,
     recoveryLog: new DatabaseRecoveryLog({ database, scope }),

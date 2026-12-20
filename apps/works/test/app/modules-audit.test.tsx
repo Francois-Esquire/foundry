@@ -10,6 +10,9 @@ import { createModuleLibrary } from "../helpers/module-library";
 import { renderApp } from "../helpers/render-app";
 import { unrecordedSaves } from "../helpers/source-saves";
 
+const RETENTION_NOTICE_PATTERN =
+  /Runs older than \d+ days? or beyond the latest \d+ settled runs? are removed\./;
+
 const active = vi.hoisted(() => ({
   api: undefined as ReturnType<typeof fakeApi> | undefined,
 }));
@@ -60,7 +63,6 @@ describe("ModulesPage and Audit UI", () => {
     };
     const audit = new ExecutionAudit({
       runs: {
-        gaps: () => [],
         subscribe: async () => ({
           snapshot: [run] as never,
           unsubscribe: () => undefined,
@@ -78,6 +80,7 @@ describe("ModulesPage and Audit UI", () => {
       ctrlKey: false,
     });
     expect(await screen.findByText("Source save")).toBeDefined();
+    expect(screen.getByText(RETENTION_NOTICE_PATTERN)).toBeDefined();
 
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Execution Runs" }), {
       button: 0,

@@ -20,10 +20,8 @@ import {
   Engine,
   type EngineOptions,
   type ExecutionRuns,
-  type ExecutionStore,
   installContextRuntime,
   MemoryArtifactStore,
-  MemoryExecutionStore,
   MemoryRunStore,
   MemorySessionStore,
   Models,
@@ -93,9 +91,6 @@ class AbandonedRequestError extends Error {
 export interface WorksEngineOptions {
   readonly authorization?: Authorization;
   readonly directory?: string;
-  readonly executionStore?:
-    | ExecutionStore
-    | ((store: ExecutionStore) => ExecutionStore);
   readonly models?: Models;
   readonly print?: (line: string) => void;
   readonly runs?: RunStore | ((store: RunStore) => RunStore);
@@ -119,10 +114,6 @@ export async function startWorksEngine(
       await mkdir(directory, { mode: 0o700, recursive: true });
       openedStores = await openEngineStores(directory);
     }
-    const executionStore = resolveExecutionStore(
-      openedStores?.executionStore,
-      options.executionStore
-    );
     const runs = resolveRunStore(openedStores?.runs, options.runs);
     const engine = new Engine({
       artifacts:
@@ -146,7 +137,6 @@ export async function startWorksEngine(
         ),
       createMcpClient:
         createNodeMcpClient as unknown as EngineOptions["createMcpClient"],
-      executionStore,
       liveness: NODE_OWNER_LIVENESS,
       models: options.models ?? new Models(),
       pools: { [SYSTEM_QUEUE]: { limit: Number.POSITIVE_INFINITY } },
@@ -176,17 +166,6 @@ export async function startWorksEngine(
       { cause: error }
     );
   }
-}
-
-function resolveExecutionStore(
-  durable: ExecutionStore | undefined,
-  custom: WorksEngineOptions["executionStore"]
-): ExecutionStore {
-  const fallback = durable ?? new MemoryExecutionStore();
-  if (custom === undefined) {
-    return fallback;
-  }
-  return typeof custom === "function" ? custom(fallback) : custom;
 }
 
 function resolveRunStore(

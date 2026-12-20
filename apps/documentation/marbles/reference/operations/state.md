@@ -33,7 +33,7 @@ workspace this machine has run, and says which of them the process hosts.
                           every workspace's tasks, by workspace id, with each
                           change they committed and which observers completed it;
                           and, by workspace id, its workflow Runs, Execution Runs
-                          and their observations, retention gaps, each schedule's
+                          and their observations (as queue run entries), each schedule's
                           cursor and occurrences, each monitor's state, the
                           triggers agents created, each agent turn's usage, its
                           artifact and sandbox records, its agent grants, the
@@ -390,17 +390,16 @@ database start it once. `.enqueue(input, { key })` on a step or workflow,
 `step.enqueue(name, input, { key })` and `workflow.enqueue(...)`, and
 `marbles trigger <name> --async --key <key>` launch with the key as the `source`.
 
-`get`, `list` and `gaps` on `engine.executions` answer from the engine at
+`get` and `list` on `engine.executions` answer from the engine at
 once: what it changed, and what it last read of other processes' runs, at
 start or at the latest `subscribe`. Subscribing reads the database again,
 so a fresh subscription's snapshot carries what other processes wrote or
 pruned since; their changes are not announced between subscriptions.
 
 Pruning removes a settled run's own files (a workflow's Run and output
-journal) before its record. A failure, or an exit in between, leaves the
-settled record for a later prune to retry. Each removal and its scope's
-retention gap are written in one transaction, so two processes pruning at
-once never count one removal twice.
+journal) before its queue job. A failure, or an exit in between, leaves the
+settled record for a later prune to retry. Deleting the queue job removes
+the run and its observations together.
 
 When a workflow's Run suspends or resumes, its Execution Run's status is
 written in the Run's own commit. A settle is written by the engine after

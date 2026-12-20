@@ -71,7 +71,6 @@ function stream(capabilities: readonly WorksCapability[], name: string) {
 
 function auditStateOf(runs: readonly AuditRun[]) {
   return {
-    gaps: [],
     runs: new Map(runs.map((run) => [run.id, run])),
   };
 }
@@ -427,10 +426,7 @@ describe("Governed agentic capabilities (works.ai.* and works.agents.*)", () => 
       }),
     ]);
 
-    await execution.runs.prune(
-      [started.execution],
-      () => `module:${version.moduleId}`
-    );
+    await execution.runs.prune([started.execution]);
     const reRun = (await runCap.call(
       { prompt: "Summarize status", request: "req-1" },
       makeCtx("inv-agent-1-after-prune", { maxSteps: 4 })

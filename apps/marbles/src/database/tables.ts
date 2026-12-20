@@ -138,18 +138,6 @@ export const marblesAutomations = sqliteTable(
   (table) => [primaryKey({ columns: [table.scope, table.id] })]
 );
 
-export const marblesExecutionGaps = sqliteTable(
-  "marbles_execution_gaps",
-  {
-    gapScope: text("gap_scope").notNull(),
-    removed: integer().notNull(),
-    scope: text().notNull(),
-    through: text().notNull(),
-    updatedAt: text("updated_at").notNull(),
-  },
-  (table) => [primaryKey({ columns: [table.scope, table.gapScope] })]
-);
-
 export const marblesProviderConfigurations = sqliteTable(
   "marbles_provider_configurations",
   {

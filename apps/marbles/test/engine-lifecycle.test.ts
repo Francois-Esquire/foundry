@@ -11,10 +11,6 @@ import { expect, it, vi } from "vitest";
 import { MemoryWorkspaceRecords } from "~/lib/events/records";
 import { TASKS } from "~/lib/events/source";
 import type { Executions } from "~/lib/executions";
-import {
-  type ExecutionStore,
-  MemoryExecutionStore,
-} from "~/lib/executions/store";
 import { MemoryRunStore, openRunStore, type RunStore } from "~/lib/runs/store";
 import { testEngine, testInstances } from "./helpers/engine";
 import { storedRun } from "./helpers/stored-runs";
@@ -520,7 +516,6 @@ it("clears internal running state on stop so post-stop calls reject cleanly inst
 });
 
 it("keeps concurrent stop() and dispose() waiting until in-flight execution flush finishes", async () => {
-  const store = new MemoryExecutionStore();
   const innerRuns = new MemoryRunStore();
   const flushEntered = deferred();
   const releaseFlush = deferred();
@@ -528,17 +523,11 @@ it("keeps concurrent stop() and dispose() waiting until in-flight execution flus
   const releaseStep = deferred();
   let holdEntry = true;
   let storeClosed = false;
-  const gatedStore: ExecutionStore = {
+  const runs: RunStore = {
     close: async () => {
       storeClosed = true;
-      await store.close();
+      await innerRuns.close();
     },
-    gaps: () => store.gaps(),
-    remove: (ids, removals, updatedAt) =>
-      store.remove(ids, removals, updatedAt),
-  };
-  const runs: RunStore = {
-    close: () => innerRuns.close(),
     durable: innerRuns.durable,
     open: async (recorded) => {
       const queueStore = await openRunStore(innerRuns, recorded);
@@ -561,7 +550,7 @@ it("keeps concurrent stop() and dispose() waiting until in-flight execution flus
     },
     recorded: (runId) => innerRuns.recorded(runId),
   };
-  const engine = testEngine({ executionStore: gatedStore, runs });
+  const engine = testEngine({ runs });
   engine.define({
     fn: async () => {
       stepStarted.resolve();

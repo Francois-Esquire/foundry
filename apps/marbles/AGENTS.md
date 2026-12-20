@@ -77,7 +77,7 @@ Source responsibilities and dependency boundaries:
   packages' own instances (models, session store, containers, artifact
   system, all required; a workspace system, which defaults to an empty
   `Workspaces` when omitted; and a store for each thing it keeps, each in
-  memory without one: `RunStore`, `ExecutionStore`, `TriggerStore`,
+  memory without one: `RunStore`, `TriggerStore`,
   `AutomationStore` and `UsageStore`) and builds the managers and everything that
   connects them itself. It owns its run scopes and its trigger state; no
   module global holds either. The workspace's tasks reach it through
@@ -106,9 +106,8 @@ Source responsibilities and dependency boundaries:
   in `@foundry/queue` from its launch. `lib/executions/index.ts` (`Executions`)
   projects the queue's Jobs and Runs into Execution Runs
   (`executionOf` in `lib/executions/record.ts`), kept current from the
-  queue's events, and keeps only what Marbles adds to a run, its
-  observations, progress and retention gaps, in an `ExecutionStore`
-  (`lib/executions/store.ts`), each write in the order it was made.
+  queue's events, holds a run's live progress in memory, and stores
+  observations as `@foundry/queue` run entries.
   Agent-created triggers are
   kept in an `AutomationStore` (`lib/automation/store.ts`) and usage facts
   in a `UsageStore` (`lib/usage/store.ts`). Agent grants, restrictions, and
@@ -312,13 +311,10 @@ Source responsibilities and dependency boundaries:
   claims keep two schedulers from dispatching one due time twice; its
   readers (`storedSchedules`) derive each schedule's last outcome and
   running owner from its latest occurrence and that run's Execution Run.
-  `executions.ts` is what Marbles adds to a workspace's Execution Runs
-  (`ExecutionStore`): what pruning removed in `marbles_execution_gaps`,
-  counted once the queue has removed the pruned jobs. A run's progress is
-  held in memory by the engine running it, and each observation is stored as
-  a run entry in `@foundry/queue`'s `queue_run_entries`, so recording one
-  costs the same however many its run has, and deleting a job deletes its
-  runs' entries. `readExecution` projects a run from the queue's tables.
+  `executions.ts` projects a run from the queue's tables (`readExecution`),
+  reading its observations from `@foundry/queue`'s `queue_run_entries`. A
+  run's progress is held in memory by the engine running it, and deleting a
+  job deletes its runs' entries.
   The run store's `onCommit` hook deletes a removed job's rows in the
   commit that records `job.removed`. `automations.ts` is the triggers agents created, one
   row of `marbles_automations` each, an edit a transaction that reads
@@ -376,11 +372,11 @@ Source responsibilities and dependency boundaries:
   decided, and where it persists, following `Engine.persistence`; it
   builds the instances, constructs the engine, and copies the catalog in.
   Given the host's `database`, it keeps the tasks, sessions, workflow
-  runs, Execution Runs, trigger state, automations, usage, authorization
+  runs, trigger state, automations, usage, authorization
   state, activities, provider configuration, artifacts,
   sandbox containers and workspace catalogue there;
   given only a state dir, the engine opens one handle of its own for its
-  tasks, sessions, runs, Execution Runs, trigger state, automations,
+  tasks, sessions, runs, trigger state, automations,
   usage, authorization state and activities
   (`openWorkspaceDatabase` in `database/managed.ts`), reads and writes its
   provider configuration per call (`DatabaseProviderStore.forState`),

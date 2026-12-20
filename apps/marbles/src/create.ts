@@ -74,7 +74,6 @@ import { Engine } from "~/lib/engine";
 import type { WorkspaceRecords } from "~/lib/events/records";
 import { sourceKey } from "~/lib/events/source";
 import type { PoolConfig } from "~/lib/executions/record";
-import type { ExecutionStore } from "~/lib/executions/store";
 import type { WorkspaceMaterialization } from "~/lib/managers/sandboxes";
 import { ProviderConfiguration } from "~/lib/providers";
 import type { ProviderPlugin } from "~/lib/providers/plugins";
@@ -105,7 +104,6 @@ export interface WorkspaceStoreBundle {
   readonly authorization?: AuthorizationStore;
   readonly automations?: AutomationStore;
   readonly containers?: ContainerStore;
-  readonly executions?: ExecutionStore;
   readonly providers?: ProviderStore;
   readonly records?: WorkspaceRecords;
   readonly runs?: RunStore;
@@ -364,9 +362,6 @@ function injectedRecords(injected: WorkspaceStoreBundle) {
     ...(injected.automations === undefined
       ? {}
       : { automationStore: injected.automations }),
-    ...(injected.executions === undefined
-      ? {}
-      : { executionStore: injected.executions }),
     ...(injected.records === undefined ? {} : { records: injected.records }),
     ...(injected.runs === undefined ? {} : { runs: injected.runs }),
     ...(injected.sessions === undefined ? {} : { sessions: injected.sessions }),
@@ -385,7 +380,6 @@ function recordsFor(
   | "activityStore"
   | "authorizationStore"
   | "automationStore"
-  | "executionStore"
   | "records"
   | "recoveryLog"
   | "runs"
@@ -401,7 +395,6 @@ function recordsFor(
       activityStore: assembled.activities,
       authorizationStore: assembled.authorization,
       automationStore: assembled.automations,
-      executionStore: assembled.executions,
       records: assembled.records,
       recoveryLog: assembled.recoveryLog,
       runs: assembled.runs,
@@ -422,7 +415,6 @@ function recordsFor(
     activityStore: own.activityStore,
     authorizationStore: own.authorizationStore,
     automationStore: own.automations,
-    executionStore: own.executions,
     own,
     records: own.records,
     recoveryLog: own.recoveryLog,

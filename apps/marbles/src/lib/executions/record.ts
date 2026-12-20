@@ -3,6 +3,7 @@ import type { ProcessIdentity } from "@foundry/lib/process-identity";
 import type { Job, Links, Run, RunEntry } from "@foundry/queue";
 import { z } from "zod";
 import type { ExecutionStatus } from "~/lib/executions/statuses";
+import { storableJson } from "~/lib/shared/json-data";
 
 export type { PoolStats } from "@foundry/queue";
 
@@ -86,13 +87,6 @@ export interface ExecutionRun {
 
 export type PoolConfig = number | { readonly limit: number };
 
-export interface RetentionGap {
-  readonly removed: number;
-  readonly scope: string;
-  readonly through: string;
-  readonly updatedAt: string;
-}
-
 export interface ExecutionSubscription {
   readonly snapshot: readonly ExecutionRun[];
   unsubscribe(): void;
@@ -100,15 +94,11 @@ export interface ExecutionSubscription {
 
 export interface ExecutionRuns {
   configurePool(pool: string, config: PoolConfig): Promise<void>;
-  gaps(): readonly RetentionGap[];
   get(id: string): ExecutionRun | undefined;
   list(): readonly ExecutionRun[];
   peek(id: string): Promise<ExecutionRun | undefined>;
   pools(): Promise<readonly PoolStats[]>;
-  prune(
-    ids: Iterable<string>,
-    scopeOf: (run: ExecutionRun) => string
-  ): Promise<readonly ExecutionRun[]>;
+  prune(ids: Iterable<string>): Promise<readonly ExecutionRun[]>;
   subscribe(
     listener: (run: ExecutionRun) => void
   ): Promise<ExecutionSubscription>;
@@ -372,4 +362,21 @@ export function withObservation(
 
 export function bySequence(a: ExecutionRun, b: ExecutionRun): number {
   return a.sequence - b.sequence || a.id.localeCompare(b.id);
+}
+
+export function storedObservation(
+  runId: string,
+  observation: ExecutionObservation
+): ExecutionObservation {
+  return storableJson(
+    `execution run ${JSON.stringify(runId)} observation ${JSON.stringify(observation.id)}`,
+    observation
+  ) as unknown as ExecutionObservation;
+}
+
+export function storedProgress(runId: string, progress: JsonValue): JsonValue {
+  return storableJson(
+    `execution run ${JSON.stringify(runId)} progress`,
+    progress
+  );
 }

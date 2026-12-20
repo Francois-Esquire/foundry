@@ -58,7 +58,6 @@ import {
 } from "~/lib/events/source";
 import type { ExecutionRun, ExecutionRuns, PoolConfig } from "~/lib/executions";
 import { Executions } from "~/lib/executions";
-import type { ExecutionStore } from "~/lib/executions/store";
 import type { FeedPublisher } from "~/lib/feed";
 import { feedPublisher } from "~/lib/feed";
 import type { FeedAnswer, FeedAnswerOptions } from "~/lib/feed/entry";
@@ -145,7 +144,6 @@ export interface EngineOptions {
   readonly defaults?: ExecutionDefaults;
   readonly ensureWorktreeDir?: (path: string) => void;
   readonly environment?: Readonly<Record<string, string>>;
-  readonly executionStore?: ExecutionStore;
   readonly git?: {
     readonly run?: (cwd: string, args: readonly string[]) => Promise<string>;
   };
@@ -235,7 +233,6 @@ export class Engine {
   readonly #runs: RunStore;
   readonly #usageStore: UsageStore;
   readonly #automationStore: AutomationStore;
-  readonly #executionStore: ExecutionStore;
   readonly #delivery: Delivery;
   readonly #runsSource: RunsSource = {
     declaredName: (definition) => this.#definitions.declaredName(definition),
@@ -313,8 +310,7 @@ export class Engine {
       options.providers?.watch((problem) => print(`[providers] ${problem}`)) ??
       (() => undefined);
     this.root = root;
-    const { automations, executions, runs, triggers, usage } =
-      storesOf(options);
+    const { automations, runs, triggers, usage } = storesOf(options);
     this.#scopes = new RunScopes(storedScopes(runs), (runId, error) =>
       print(`[run] ${runId} cleanup failed: ${String(error)}`)
     );
@@ -328,7 +324,6 @@ export class Engine {
     this.sessions = sessions;
     this.state = state;
     this.#automationStore = automations;
-    this.#executionStore = executions;
     this.triggers = triggers;
     this.#usageStore = usage;
     this.usage = new UsageLedger(usage);
@@ -383,7 +378,6 @@ export class Engine {
         : { ownerIdentity: options.liveness.identity }),
       ...(options.pools === undefined ? {} : { pools: options.pools }),
       removed: (run) => this.#removeRun(run),
-      store: executions,
       warn: print,
     });
     this.executions = this.#executions;
@@ -1203,12 +1197,11 @@ export class Engine {
     }
     await close(() => this.#scopes.flushPendingCleanup());
     this.#unwatchRecords();
+    await close(() => this.#executions.flush());
     await close(() => this.#records.close());
     await close(() => this.#runs.close());
     await close(() => this.triggers.close());
     await close(() => this.#automationStore.close());
-    await close(() => this.#executions.flush());
-    await close(() => this.#executionStore.close());
     await close(() => this.interactions.close());
     await close(() => this.workspaces.close());
     await close(() => this.sandboxes.close());

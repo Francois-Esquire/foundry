@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { step } from "~/authoring/builder";
 import { run } from "~/authoring/run";
 import type { Engine } from "~/lib/engine";
-import { MemoryExecutionStore } from "~/lib/executions/store";
 import { testEngine } from "./helpers/engine";
 import { gate } from "./helpers/executions";
 import { temporaryDirectory } from "./helpers/temporary";
@@ -20,9 +19,7 @@ async function reporting(
   report: (progress: (value: JsonValue) => void) => void
 ) {
   const warnings: string[] = [];
-  const store = new MemoryExecutionStore();
   const engine = testEngine({
-    executionStore: store,
     print: (line) => warnings.push(line),
   });
   engines.push(engine);
@@ -39,7 +36,7 @@ async function reporting(
   await engine.start();
   const launched = await engine.launch("counting", {});
   await reported.opened;
-  return { engine, finish, launched, store, warnings };
+  return { engine, finish, launched, warnings };
 }
 
 it("keeps the progress as it was when given, whatever the caller changes after", async () => {

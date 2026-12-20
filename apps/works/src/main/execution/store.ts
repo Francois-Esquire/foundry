@@ -8,68 +8,14 @@ import type { QueueStoreService } from "@foundry/queue/store";
 import { makeSqliteQueueStore } from "@foundry/queue/store/sqlite";
 import type {
   EngineOptions,
-  ExecutionStore,
-  RetentionGap,
   RunStore,
   StoredScope,
 } from "@foundry.sh/marbles/lib";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/libsql";
-import {
-  index,
-  integer,
-  primaryKey,
-  sqliteTable,
-  text,
-} from "drizzle-orm/sqlite-core";
 import { openSerializedSqliteClient } from "~/main/platform/sqlite-client";
 
 const ENGINE_SCOPE = "foundry-works";
-
-const worksExecutions = sqliteTable(
-  "works_executions",
-  {
-    id: text("id").notNull(),
-    progress: text("progress"),
-    revision: integer("revision").notNull(),
-    scope: text("scope").notNull(),
-    updatedAt: text("updated_at"),
-  },
-  (table) => [primaryKey({ columns: [table.scope, table.id] })]
-);
-
-const worksExecutionObservations = sqliteTable(
-  "works_execution_observations",
-  {
-    observation: text("observation", { mode: "json" }).notNull(),
-    observationId: text("observation_id").notNull(),
-    position: integer("position").notNull(),
-    runId: text("run_id").notNull(),
-    scope: text("scope").notNull(),
-  },
-  (table) => [
-    primaryKey({
-      columns: [table.scope, table.runId, table.observationId],
-    }),
-    index("works_execution_observations_scope_run_position").on(
-      table.scope,
-      table.runId,
-      table.position
-    ),
-  ]
-);
-
-const worksExecutionGaps = sqliteTable(
-  "works_execution_gaps",
-  {
-    gapScope: text("gap_scope").notNull(),
-    removed: integer("removed").notNull(),
-    scope: text("scope").notNull(),
-    through: text("through").notNull(),
-    updatedAt: text("updated_at").notNull(),
-  },
-  (table) => [primaryKey({ columns: [table.scope, table.gapScope] })]
-);
 
 const ENGINE_DDL = [
   `CREATE TABLE IF NOT EXISTS "agent_sessions" (
@@ -157,133 +103,7 @@ const ENGINE_DDL = [
     "value" integer NOT NULL,
     PRIMARY KEY ("scope")
   )`,
-  `CREATE TABLE IF NOT EXISTS "works_executions" (
-    "id" text NOT NULL,
-    "progress" text,
-    "revision" integer NOT NULL,
-    "scope" text NOT NULL,
-    "updated_at" text,
-    PRIMARY KEY ("scope", "id")
-  )`,
-  `CREATE TABLE IF NOT EXISTS "works_execution_observations" (
-    "observation" text NOT NULL,
-    "observation_id" text NOT NULL,
-    "position" integer NOT NULL,
-    "run_id" text NOT NULL,
-    "scope" text NOT NULL,
-    PRIMARY KEY ("scope", "run_id", "observation_id")
-  )`,
-  `CREATE INDEX IF NOT EXISTS "works_execution_observations_scope_run_position" ON "works_execution_observations" ("scope", "run_id", "position")`,
-  `CREATE TABLE IF NOT EXISTS "works_execution_gaps" (
-    "gap_scope" text NOT NULL,
-    "removed" integer NOT NULL,
-    "scope" text NOT NULL,
-    "through" text NOT NULL,
-    "updated_at" text NOT NULL,
-    PRIMARY KEY ("scope", "gap_scope")
-  )`,
 ] as const;
-
-type Removal = Parameters<ExecutionStore["remove"]>[1][number];
-
-class SqliteExecutionStore implements ExecutionStore {
-  readonly #database: SqliteDatabase;
-  readonly #scope: string;
-
-  constructor(database: SqliteDatabase, scope: string) {
-    this.#database = database;
-    this.#scope = scope;
-  }
-
-  close(): Promise<void> {
-    return Promise.resolve();
-  }
-
-  async gaps(): Promise<readonly RetentionGap[]> {
-    const rows = await this.#database
-      .select()
-      .from(worksExecutionGaps)
-      .where(eq(worksExecutionGaps.scope, this.#scope));
-    return rows.map((row) => ({
-      removed: row.removed,
-      scope: row.gapScope,
-      through: row.through,
-      updatedAt: row.updatedAt,
-    }));
-  }
-
-  async remove(
-    ids: readonly string[],
-    removals: readonly Removal[],
-    updatedAt: string
-  ): Promise<readonly RetentionGap[]> {
-    return await this.#database.transaction(async (transaction) => {
-      if (ids.length > 0) {
-        await transaction
-          .delete(worksExecutionObservations)
-          .where(
-            and(
-              eq(worksExecutionObservations.scope, this.#scope),
-              inArray(worksExecutionObservations.runId, [...ids])
-            )
-          );
-        await transaction
-          .delete(worksExecutions)
-          .where(
-            and(
-              eq(worksExecutions.scope, this.#scope),
-              inArray(worksExecutions.id, [...ids])
-            )
-          );
-      }
-      const existingRows = await transaction
-        .select()
-        .from(worksExecutionGaps)
-        .where(eq(worksExecutionGaps.scope, this.#scope));
-      const next = new Map<string, RetentionGap>(
-        existingRows.map((row) => [
-          row.gapScope,
-          {
-            removed: row.removed,
-            scope: row.gapScope,
-            through: row.through,
-            updatedAt: row.updatedAt,
-          },
-        ])
-      );
-      for (const { scope, through } of removals) {
-        const previous = next.get(scope);
-        next.set(scope, {
-          removed: (previous?.removed ?? 0) + 1,
-          scope,
-          through:
-            previous && previous.through > through ? previous.through : through,
-          updatedAt,
-        });
-      }
-      for (const gap of next.values()) {
-        await transaction
-          .insert(worksExecutionGaps)
-          .values({
-            gapScope: gap.scope,
-            removed: gap.removed,
-            scope: this.#scope,
-            through: gap.through,
-            updatedAt: gap.updatedAt,
-          })
-          .onConflictDoUpdate({
-            set: {
-              removed: gap.removed,
-              through: gap.through,
-              updatedAt: gap.updatedAt,
-            },
-            target: [worksExecutionGaps.scope, worksExecutionGaps.gapScope],
-          });
-      }
-      return [...next.values()];
-    });
-  }
-}
 
 class SqliteRunStore implements RunStore {
   readonly durable = true;
@@ -315,7 +135,6 @@ class SqliteRunStore implements RunStore {
 
 export interface OpenedEngineStores {
   close(): void;
-  readonly executionStore: ExecutionStore;
   readonly runs: RunStore;
   readonly sessions: EngineOptions["sessions"];
 }
@@ -343,7 +162,6 @@ export async function openEngineStores(
     close() {
       client.close();
     },
-    executionStore: new SqliteExecutionStore(database, ENGINE_SCOPE),
     runs: new SqliteRunStore(database, ENGINE_SCOPE),
     sessions,
   };

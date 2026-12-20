@@ -86,7 +86,6 @@ export interface WorksOptions {
   readonly builds?: (sandboxes: ModuleSandboxes) => BuildRuntime;
   readonly desktop?: DesktopBridge;
   readonly driver?: () => Promise<Driver>;
-  readonly executionStore?: WorksEngineOptions["executionStore"];
   readonly liveApprovals?: boolean | ModuleLiveApprovalsOptions;
   readonly mcpServers?: readonly McpServerAdapter[];
   readonly models?: Models;
@@ -173,9 +172,6 @@ export async function composeWorks(options: WorksOptions): Promise<Works> {
     const execution = await startWorksEngine({
       authorization: authority.authorization,
       directory: path.join(userData, "engine"),
-      ...(options.executionStore === undefined
-        ? {}
-        : { executionStore: options.executionStore }),
       models,
       print,
       ...(options.runs === undefined ? {} : { runs: options.runs }),
@@ -499,7 +495,11 @@ async function composeOver(
     access,
     approvals,
     artifacts,
-    audit: new ExecutionAudit({ retention, runs: execution.runs }),
+    audit: new ExecutionAudit({
+      moduleIds: async () => (await modules.list()).map((item) => item.id),
+      retention,
+      runs: execution.runs,
+    }),
     authoring,
     builds,
     editors,
