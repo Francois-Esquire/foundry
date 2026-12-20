@@ -284,13 +284,10 @@ Source responsibilities and dependency boundaries:
   the workspace id, and the records (`DatabaseWorkspaceRecords`) that own the
   workspace's recorder and delivery store.
   `sessions.ts` is a workspace's agent sessions the same
-  way: the package's `SqliteSessionStore` scoped by the workspace id, whose
-  `onCommit` hook raises each session's row in `marbles_session_revisions`
-  and records its events,
-  the listing usage recovery, `marbles sessions` and `status` read. A row
-  exists only for a session record put; a commit that puts messages first
-  reads, through a view of its own transaction, the session each leaves,
-  and puts that record again so it is raised too. Session reads go through
+  way: the package's `SqliteSessionStore` scoped by the workspace id, which
+  raises `agent_sessions.revision` on session and message writes and records
+  its events through `onCommit`. `stamps()` reads `agent_sessions.revision`
+  for usage recovery, `marbles sessions` and `status`. Session reads go through
   `DatabaseSessionStore` (cross-scope attribution and counts live in
   `resource-records.ts`). `stores.ts` is a workspace's artifacts,
   sandbox containers and workspace catalogue: each package's SQLite store

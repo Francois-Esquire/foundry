@@ -207,13 +207,12 @@ tags are JSON and keep such characters.
 ### Sessions
 
 A workspace's agent sessions live in the Marbles database, scoped by the
-workspace id: the `@foundry/agents` session tables, and Marbles' own
-`marbles_session_revisions`, one row per session record with a revision
-that every change to the session raises, written in the same transaction.
-A message moved to another session raises both. A session's row starts
-when its record is put, even if messages were written under its id first. Usage
-recovery, `marbles sessions` and `status` list a workspace's sessions
-through it. Detaching a workspace keeps them. A `sessions/` directory left
+workspace id, in the `@foundry/agents` session tables. Each session record
+carries a `revision` column in `agent_sessions` that every session or message
+write raises in the same transaction. A message moved to another session raises
+both. A session row starts when its record is put, even if messages were written
+under its id first. Usage recovery, `marbles sessions` and `status` list a
+workspace's sessions from `agent_sessions`. Detaching a workspace keeps them. A `sessions/` directory left
 in a workspace's directory by an earlier Marbles is ignored, not imported,
 and left as it is, like `tasks.json`. Its sessions behave as if their files
 had been removed: they are not listed; a session a suspended run or a host

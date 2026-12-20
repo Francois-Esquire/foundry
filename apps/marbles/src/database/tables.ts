@@ -55,16 +55,6 @@ export const marblesObserverScopes = sqliteTable("marbles_observer_scopes", {
   syncedAt: integer("synced_at").notNull(),
 });
 
-export const marblesSessionRevisions = sqliteTable(
-  "marbles_session_revisions",
-  {
-    revision: integer().notNull(),
-    scope: text().notNull(),
-    sessionId: text("session_id").notNull(),
-  },
-  (table) => [primaryKey({ columns: [table.scope, table.sessionId] })]
-);
-
 export const marblesWorkflowRuns = sqliteTable(
   "marbles_workflow_runs",
   {

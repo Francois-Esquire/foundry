@@ -94,10 +94,13 @@ const placementColumns = {
   sessionId: agentMessages.sessionId,
 };
 
-const replaceSession = replacing(getTableColumns(agentSessions), [
-  agentSessions.scope,
-  agentSessions.id,
-]);
+const replaceSession = {
+  ...replacing(getTableColumns(agentSessions), [
+    agentSessions.scope,
+    agentSessions.id,
+  ]),
+  revision: sql<number>`max(coalesce(excluded.revision, 0), coalesce(${agentSessions.revision}, 0) + 1)`,
+};
 const replaceMessage = replacing(getTableColumns(agentMessages), [
   agentMessages.scope,
   agentMessages.id,
@@ -133,8 +136,11 @@ export class SqliteSessionStore implements SessionStore {
         if (taken.expectedRevision !== undefined) {
           await this.#checkRevisions(transaction, taken.expectedRevision);
         }
-        await this.#putSessions(transaction, taken.sessions);
-        await this.#putMessages(transaction, taken.messages);
+        const putSessionIds = await this.#putSessions(
+          transaction,
+          taken.sessions
+        );
+        await this.#putMessages(transaction, taken.messages, putSessionIds);
         await this.#onCommit?.(transaction, taken.write);
       })
     );
@@ -400,9 +406,13 @@ export class SqliteSessionStore implements SessionStore {
   async #putSessions(
     transaction: SessionTransaction,
     rows: readonly SessionRow[]
-  ): Promise<void> {
+  ): Promise<ReadonlySet<string>> {
+    const unique = new Map<string, SessionRow>();
+    for (const row of rows) {
+      unique.set(row.id, row);
+    }
     for (const batch of rowBatches(
-      rows,
+      [...unique.values()],
       SESSION_COLUMNS,
       this.#maxParameters
     )) {
@@ -414,11 +424,13 @@ export class SqliteSessionStore implements SessionStore {
           target: [agentSessions.scope, agentSessions.id],
         });
     }
+    return new Set(unique.keys());
   }
 
   async #putMessages(
     transaction: SessionTransaction,
-    rows: readonly UnplacedMessageRow[]
+    rows: readonly UnplacedMessageRow[],
+    putSessionIds: ReadonlySet<string>
   ): Promise<void> {
     if (rows.length === 0) {
       return;
@@ -427,10 +439,15 @@ export class SqliteSessionStore implements SessionStore {
       transaction,
       rows.map((row) => row.id)
     );
+    const touched = new Set<string>();
     const next = new Map<string, number>();
     const placed = new Map<string, typeof agentMessages.$inferSelect>();
     for (const row of rows) {
       const current = placements.get(row.id);
+      if (current !== undefined && current.sessionId !== row.sessionId) {
+        touched.add(current.sessionId);
+      }
+      touched.add(row.sessionId);
       const position =
         current?.sessionId === row.sessionId
           ? current.position
@@ -450,6 +467,20 @@ export class SqliteSessionStore implements SessionStore {
           set: replaceMessage,
           target: [agentMessages.scope, agentMessages.id],
         });
+    }
+    const toRaise = [...touched].filter((id) => !putSessionIds.has(id));
+    for (const batch of rowBatches(toRaise, 1, this.#maxParameters, 1)) {
+      await transaction
+        .update(agentSessions)
+        .set({
+          revision: sql<number>`coalesce(${agentSessions.revision}, 0) + 1`,
+        })
+        .where(
+          and(
+            eq(agentSessions.scope, this.#scope),
+            inArray(agentSessions.id, batch)
+          )
+        );
     }
   }
 
