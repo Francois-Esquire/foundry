@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.0.9](https://github.com/Francois-Esquire/foundry/compare/marbles-v0.0.8...marbles-v0.0.9) (2026-12-20)
+
+
+### ⚠ BREAKING CHANGES
+
+* **marbles:** simplify the authoring API to one way per concept ([#343](https://github.com/Francois-Esquire/foundry/issues/343))
+
+### Code Refactoring
+
+* **marbles:** simplify the authoring API to one way per concept ([#343](https://github.com/Francois-Esquire/foundry/issues/343)) ([b3b1717](https://github.com/Francois-Esquire/foundry/commit/b3b17177f69a1a79f3d0dc7c65f3a452117b9551))
+
 ## [0.0.8](https://github.com/Francois-Esquire/foundry/compare/marbles-v0.0.7...marbles-v0.0.8) (2026-12-17)
 
 
