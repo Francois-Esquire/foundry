@@ -898,8 +898,9 @@ export class Engine {
     return engineRuns(this.#runsSource).list(query);
   }
 
-  readAllRuns(query?: RunQuery): Promise<readonly RunView[]> {
-    return engineRuns({
+  async readAllRuns(query?: RunQuery): Promise<readonly RunView[]> {
+    await this.#executions.load();
+    return await engineRuns({
       ...this.#runsSource,
       storedAll: async () => (await this.#running?.stored()) ?? [],
     }).list(query);

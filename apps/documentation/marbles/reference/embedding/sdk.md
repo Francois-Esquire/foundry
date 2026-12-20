@@ -55,8 +55,11 @@ artifact records in one SQLite database.
   and left open on `dispose()`.
 
 Instances that share one store and one `workspaceId` share work: a key
-launched in one returns the same run in the other, and a run left by a dead
-process is picked up by the next.
+launched in one returns the same run in the other. When a process dies, another
+instance adopts its queued runs; an interrupted running attempt resumes on a
+later attempt only if its workflow or launch configured a `retry` policy (such
+as `{ retry: { maxAttempts: 3 } }`) with attempts remaining, and otherwise
+settles as failed.
 
 ## Launch and read runs
 
@@ -78,8 +81,11 @@ worker, decides when work runs and when it is retried:
 - **No limit on the default pool.** The outside system decides concurrency.
 - **Run retry is off** unless a launch passes `retry`, so one system owns
   retries.
-- **Dead owners are checked every two seconds**, so a run left by a killed
-  worker moves on without waiting for a new process to start.
+- **Dead owners are checked every two seconds**, so a killed worker's queued
+  runs are adopted and its interrupted running attempts settle as failed—or
+  resume on a retry if the launch passed a `retry` policy (such as
+  `{ retry: { maxAttempts: 3 } }`) with attempts remaining—without waiting for
+  a new process to start.
 
 Return `launched.id` from the outside system's task when results may be
 large, and read the output later with `runs.get(id)`.

@@ -93,6 +93,56 @@ it("retries a failed run under its own id, from its last finished step, as its w
   await expect(unasked.result, "nobody asks").rejects.toThrow(
     "the registry is down"
   );
+
+  failures = 1;
+  const direct = workflow("direct-release")
+    .config({ retry: { maxAttempts: 2 } })
+    .next(publish);
+  expect(
+    await engine.execute<string>(direct, {}),
+    "a direct workflow keeps its retry configuration"
+  ).toBe("published draft");
+
+  failures = 1;
+  const fractional = await engine.launch<string>(
+    "plain",
+    {},
+    {
+      retry: {
+        backoff: { delay: "0.01s", kind: "fixed" },
+        maxAttempts: 2,
+        maxElapsed: "5.5s",
+      },
+    }
+  );
+  expect(
+    await fractional.result,
+    "fractional retry durations are accepted"
+  ).toBe("published draft");
+
+  failures = 1;
+  const immediate = await engine.launch<string>(
+    "plain",
+    {},
+    {
+      retry: {
+        backoff: { delay: 0, kind: "fixed" },
+        maxAttempts: 2,
+      },
+    }
+  );
+  expect(await immediate.result, "zero retry delay is accepted").toBe(
+    "published draft"
+  );
+
+  await expect(
+    engine.launch<string>(
+      "plain",
+      {},
+      { retry: { backoff: { delay: "nope", kind: "fixed" }, maxAttempts: 2 } }
+    ),
+    "invalid retry duration is rejected"
+  ).rejects.toThrow("Unparseable duration");
 });
 
 function host(home: TestHome, marks: string, body: string): string {

@@ -107,6 +107,18 @@ it("launches, keys, retries and lists runs over one SQLite file that two instanc
     "its engine lists only its own"
   ).toEqual([]);
 
+  one.engine.task({ name: "ping", run: () => "pong" });
+  const ping = await one.launch<string>("ping", {});
+  expect(await ping.result, "task completes on first instance").toBe("pong");
+  expect(
+    (await two.runs.list({ name: "ping" })).map((run) => [
+      run.id,
+      run.kind,
+      run.status,
+    ]),
+    "the other instance reloads task executions when listing all runs"
+  ).toEqual([[ping.id, "task", "complete"]]);
+
   await one.dispose();
   const after = await started({
     definitions: work().definitions,
@@ -116,7 +128,7 @@ it("launches, keys, retries and lists runs over one SQLite file that two instanc
   expect(
     (await after.runs.list()).map((run) => run.id),
     "a later instance reads what the file kept"
-  ).toEqual([counted.id, checked.id]);
+  ).toEqual([counted.id, checked.id, ping.id]);
 });
 
 it("leaves concurrency and retries to whoever drives it when execution is external", async () => {

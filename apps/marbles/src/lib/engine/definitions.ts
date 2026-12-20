@@ -102,7 +102,8 @@ export class EngineDefinitions {
   }
 
   retryOf(name: string): RunRetryPolicy | undefined {
-    const definition = this.registry.definitions.get(name);
+    const definition =
+      this.registry.definitions.get(name) ?? this.#direct.get(name);
     return definition?.kind === "workflow"
       ? definition.config?.retry
       : undefined;
