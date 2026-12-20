@@ -13,11 +13,6 @@ export interface ExecutionStore {
   gaps(): Promise<readonly RetentionGap[]>;
   get(id: string): Promise<StoredAnnex | undefined>;
   list(): Promise<readonly StoredAnnex[]>;
-  observe(
-    id: string,
-    observation: ExecutionObservation,
-    updatedAt: string
-  ): Promise<void>;
   progress(id: string, progress: JsonValue, updatedAt: string): Promise<void>;
   remove(
     ids: readonly string[],
@@ -74,7 +69,6 @@ export function storedRetentionGap(gap: RetentionGap): RetentionGap {
 }
 
 interface Kept {
-  readonly observations: Map<string, ExecutionObservation>;
   progress?: JsonValue;
   revision: number;
   updatedAt?: string;
@@ -110,21 +104,6 @@ export class MemoryExecutionStore implements ExecutionStore {
     );
   }
 
-  observe(
-    id: string,
-    observation: ExecutionObservation,
-    updatedAt: string
-  ): Promise<void> {
-    return this.#gate.run(async () => {
-      const stored = storedObservation(id, observation);
-      const kept = this.#kept(id);
-      kept.observations.delete(stored.id);
-      kept.observations.set(stored.id, stored);
-      kept.revision += 1;
-      kept.updatedAt = updatedAt;
-    });
-  }
-
   progress(id: string, progress: JsonValue, updatedAt: string): Promise<void> {
     return this.#gate.run(async () => {
       const stored = storedProgress(id, progress);
@@ -156,7 +135,7 @@ export class MemoryExecutionStore implements ExecutionStore {
   #kept(id: string): Kept {
     let kept = this.#annexes.get(id);
     if (kept === undefined) {
-      kept = { observations: new Map(), revision: 0 };
+      kept = { revision: 0 };
       this.#annexes.set(id, kept);
     }
     return kept;
@@ -166,7 +145,6 @@ export class MemoryExecutionStore implements ExecutionStore {
 function storedOf(id: string, kept: Kept): StoredAnnex {
   return {
     id,
-    observations: structuredClone([...kept.observations.values()]),
     ...(kept.progress === undefined
       ? {}
       : { progress: structuredClone(kept.progress) }),

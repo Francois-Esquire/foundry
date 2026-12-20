@@ -1,14 +1,6 @@
-import {
-  cpSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { MIGRATIONS, shippedMigrations } from "~/database/migrate";
-import { materializeShippedMigrations } from "../../drizzle.generate";
 
 interface Journal {
   entries: {
@@ -20,8 +12,6 @@ interface Journal {
   }[];
 }
 
-let cachedShippedDir: string | undefined;
-
 function readJournal(folder: string): Journal {
   return JSON.parse(
     readFileSync(join(folder, "meta", "_journal.json"), "utf8")
@@ -29,24 +19,42 @@ function readJournal(folder: string): Journal {
 }
 
 function copyShippedMigrations(dest: string): void {
-  const shippedCount = shippedMigrations().length;
-  const committedCount = readJournal(MIGRATIONS).entries.length;
-  if (shippedCount === committedCount) {
-    cpSync(MIGRATIONS, dest, {
-      filter: (src) => !src.endsWith("bundled.ts"),
-      recursive: true,
-    });
+  const shipped = shippedMigrations();
+  const committed = readJournal(MIGRATIONS);
+  cpSync(MIGRATIONS, dest, {
+    filter: (src) => !src.endsWith("bundled.ts"),
+    recursive: true,
+  });
+  if (shipped.length === committed.entries.length) {
     return;
   }
-  if (cachedShippedDir === undefined) {
-    const dir = mkdtempSync(join(tmpdir(), "marbles-shipped-migrations-"));
-    materializeShippedMigrations(dir);
-    cachedShippedDir = dir;
-    process.once("exit", () => {
-      rmSync(dir, { force: true, recursive: true });
+  const journal = readJournal(dest);
+  for (
+    let index = committed.entries.length;
+    index < shipped.length;
+    index += 1
+  ) {
+    const migration = shipped[index];
+    if (migration === undefined) {
+      continue;
+    }
+    journal.entries.push({
+      breakpoints: true,
+      idx: index,
+      tag: migration.tag,
+      version: "6",
+      when: migration.when,
     });
+    writeFileSync(
+      join(dest, `${migration.tag}.sql`),
+      migration.sql.join("--> statement-breakpoint")
+    );
   }
-  cpSync(cachedShippedDir, dest, { recursive: true });
+  mkdirSync(join(dest, "meta"), { recursive: true });
+  writeFileSync(
+    join(dest, "meta", "_journal.json"),
+    JSON.stringify(journal, null, 2)
+  );
 }
 
 export function withProbeMigrationFolder(

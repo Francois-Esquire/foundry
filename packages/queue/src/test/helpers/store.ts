@@ -10,6 +10,7 @@ import type {
 } from "@foundry/queue";
 import {
   claimRun,
+  deleteJob,
   enqueueJob,
   renewLease,
   saveRunCheckpoint,
@@ -41,6 +42,7 @@ export function describeQueueStore(
     describeRevisions(open);
     describeIdempotency(open);
     describeDeletes(open);
+    describeRunEntries(open);
     describeYieldAndLeases(open);
   });
 }
@@ -464,6 +466,124 @@ function describeDeletes(open: Open): void {
       runs: byId([DONE_RUN, QUEUED_RUN]),
       suspensions: [RESOLVED_SUSPENSION],
     });
+  });
+}
+
+function describeRunEntries(open: Open): void {
+  test("commits run entries atomically with a run, orders by position, updates existing entries, and deletes entries with the job", async () => {
+    const store = await open();
+    expect(
+      await read(store.listRunEntries("rn-missing")),
+      "empty store"
+    ).toEqual([]);
+
+    await read(
+      store.commit({
+        jobs: [KEYED_JOB, PENDING_JOB],
+        runEntries: [
+          { body: { step: "start" }, entryId: "e-1", runId: DONE_RUN.id },
+          { body: { step: "mid" }, entryId: "e-2", runId: DONE_RUN.id },
+          { body: "other", entryId: "e-other", runId: QUEUED_RUN.id },
+        ],
+        runs: [DONE_RUN, FAILED_RUN, QUEUED_RUN],
+      })
+    );
+
+    expect(
+      await read(store.listRunEntries(DONE_RUN.id)),
+      "initial order"
+    ).toEqual([
+      {
+        body: { step: "start" },
+        entryId: "e-1",
+        position: 1,
+        runId: DONE_RUN.id,
+      },
+      {
+        body: { step: "mid" },
+        entryId: "e-2",
+        position: 2,
+        runId: DONE_RUN.id,
+      },
+    ]);
+
+    await read(
+      store.commit({
+        runEntries: [
+          { body: { step: "done" }, entryId: "e-1", runId: DONE_RUN.id },
+          {
+            body: { explicit: true },
+            entryId: "e-0",
+            position: 0,
+            runId: DONE_RUN.id,
+          },
+          { body: "failed-log", entryId: "e-f", runId: FAILED_RUN.id },
+        ],
+      })
+    );
+
+    expect(await read(store.listRunEntries(DONE_RUN.id)), "reordered").toEqual([
+      {
+        body: { explicit: true },
+        entryId: "e-0",
+        position: 0,
+        runId: DONE_RUN.id,
+      },
+      {
+        body: { step: "mid" },
+        entryId: "e-2",
+        position: 2,
+        runId: DONE_RUN.id,
+      },
+      {
+        body: { step: "done" },
+        entryId: "e-1",
+        position: 3,
+        runId: DONE_RUN.id,
+      },
+    ]);
+
+    const conflict = await refusal(
+      store.commit({
+        expected: { runs: [{ id: DONE_RUN.id, revision: 99 }] },
+        runEntries: [
+          { body: "dropped", entryId: "e-conflict", runId: DONE_RUN.id },
+        ],
+        runs: [{ ...DONE_RUN, revision: 100 }],
+      })
+    );
+    expect(conflict, "refused commit").toMatchObject({
+      _tag: "WriteConflictError",
+      id: DONE_RUN.id,
+      reason: "revision",
+    });
+    expect(
+      (await read(store.listRunEntries(DONE_RUN.id))).map(
+        (entry) => entry.entryId
+      ),
+      "entries unchanged after conflict"
+    ).toEqual(["e-0", "e-2", "e-1"]);
+
+    await read(deleteJob(store, KEYED_JOB.id));
+    expect(
+      await read(store.listRunEntries(DONE_RUN.id)),
+      "deleted job first run entries"
+    ).toEqual([]);
+    expect(
+      await read(store.listRunEntries(FAILED_RUN.id)),
+      "deleted job second run entries"
+    ).toEqual([]);
+    expect(
+      await read(store.listRunEntries(QUEUED_RUN.id)),
+      "other job run entries preserved"
+    ).toEqual([
+      {
+        body: "other",
+        entryId: "e-other",
+        position: 1,
+        runId: QUEUED_RUN.id,
+      },
+    ]);
   });
 }
 

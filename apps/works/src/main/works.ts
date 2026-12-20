@@ -94,6 +94,7 @@ export interface WorksOptions {
   readonly print?: (line: string) => void;
   readonly programs?: (options: ModuleRuntimeOptions) => Promise<ModuleRuntime>;
   readonly routes?: AuthoringModels;
+  readonly runs?: WorksEngineOptions["runs"];
   readonly theme?: ThemeFeed;
   readonly userData: string;
   readonly vault?: Pick<Vault, "resolve">;
@@ -177,6 +178,7 @@ export async function composeWorks(options: WorksOptions): Promise<Works> {
         : { executionStore: options.executionStore }),
       models,
       print,
+      ...(options.runs === undefined ? {} : { runs: options.runs }),
       workflows: WORKS_WORKFLOWS,
     });
     teardown.add(2, { shutdown: () => execution.close() });

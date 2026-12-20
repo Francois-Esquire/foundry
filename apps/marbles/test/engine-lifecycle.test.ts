@@ -529,8 +529,6 @@ it("keeps concurrent stop() and dispose() waiting until in-flight execution flus
     gaps: () => store.gaps(),
     get: (id) => store.get(id),
     list: () => store.list(),
-    observe: (id, observation, updatedAt) =>
-      store.observe(id, observation, updatedAt),
     progress: async (id, progress, updatedAt) => {
       if (holdProgress) {
         holdProgress = false;

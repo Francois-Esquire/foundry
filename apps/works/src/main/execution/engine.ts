@@ -24,9 +24,11 @@ import {
   installContextRuntime,
   MemoryArtifactStore,
   MemoryExecutionStore,
+  MemoryRunStore,
   MemorySessionStore,
   Models,
   type OwnerLiveness,
+  type RunStore,
 } from "@foundry.sh/marbles/lib";
 import { WORKS_TASKS } from "~/shared/execution";
 import {
@@ -96,6 +98,7 @@ export interface WorksEngineOptions {
     | ((store: ExecutionStore) => ExecutionStore);
   readonly models?: Models;
   readonly print?: (line: string) => void;
+  readonly runs?: RunStore | ((store: RunStore) => RunStore);
   readonly workflows?: Pick<WorkflowRegistry, "identities">;
 }
 
@@ -120,6 +123,7 @@ export async function startWorksEngine(
       openedStores?.executionStore,
       options.executionStore
     );
+    const runs = resolveRunStore(openedStores?.runs, options.runs);
     const engine = new Engine({
       artifacts:
         directory === undefined
@@ -148,7 +152,7 @@ export async function startWorksEngine(
       pools: { [SYSTEM_QUEUE]: { limit: Number.POSITIVE_INFINITY } },
       print,
       root: directory ?? tmpdir(),
-      ...(openedStores === undefined ? {} : { runs: openedStores.runs }),
+      ...(runs === undefined ? {} : { runs }),
       sessions: openedStores?.sessions ?? new MemorySessionStore(),
       workspaceId: "foundry-works",
     });
@@ -183,6 +187,19 @@ function resolveExecutionStore(
     return fallback;
   }
   return typeof custom === "function" ? custom(fallback) : custom;
+}
+
+function resolveRunStore(
+  durable: RunStore | undefined,
+  custom: WorksEngineOptions["runs"]
+): RunStore | undefined {
+  if (custom === undefined) {
+    return durable;
+  }
+  if (typeof custom === "function") {
+    return custom(durable ?? new MemoryRunStore());
+  }
+  return custom;
 }
 
 class EngineExecution implements WorksExecution {

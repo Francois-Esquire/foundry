@@ -150,27 +150,6 @@ export const marblesExecutions = sqliteTable(
   (table) => [primaryKey({ columns: [table.scope, table.id] })]
 );
 
-export const marblesExecutionObservations = sqliteTable(
-  "marbles_execution_observations",
-  {
-    observation: text({ mode: "json" }).$type<unknown>().notNull(),
-    observationId: text("observation_id").notNull(),
-    position: integer().notNull(),
-    runId: text("run_id").notNull(),
-    scope: text().notNull(),
-  },
-  (table) => [
-    primaryKey({
-      columns: [table.scope, table.runId, table.observationId],
-    }),
-    index("marbles_execution_observations_scope_run_position").on(
-      table.scope,
-      table.runId,
-      table.position
-    ),
-  ]
-);
-
 export const marblesExecutionGaps = sqliteTable(
   "marbles_execution_gaps",
   {

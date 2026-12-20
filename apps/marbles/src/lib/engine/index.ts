@@ -726,7 +726,7 @@ export class Engine {
         .cancelAbandoned()
         .catch((error: unknown) => print(`[feed] ${String(error)}`));
       await running.queue.pause();
-      this.#executions.attach(running.queue);
+      this.#executions.attach(running.queue, running.store);
       await this.#executions.load();
       await this.activities.load({ includeActive: true });
       const pendingRunIds = this.#executions.list().map((run) => run.id);

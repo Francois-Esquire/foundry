@@ -9,13 +9,12 @@ import type { QueueStoreService } from "@foundry/queue/store";
 import { makeSqliteQueueStore } from "@foundry/queue/store/sqlite";
 import type {
   EngineOptions,
-  ExecutionObservation,
   ExecutionStore,
   RetentionGap,
   RunStore,
   StoredScope,
 } from "@foundry.sh/marbles/lib";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/libsql";
 import {
   index,
@@ -129,6 +128,15 @@ const ENGINE_DDL = [
   `CREATE INDEX IF NOT EXISTS "queue_runs_scope_state_available" ON "queue_runs" ("scope", "state", "available_at")`,
   `CREATE INDEX IF NOT EXISTS "queue_runs_scope_state_lease_expires" ON "queue_runs" ("scope", "state", "lease_expires_at")`,
   `CREATE INDEX IF NOT EXISTS "queue_runs_scope_pool_state" ON "queue_runs" ("scope", "pool", "state")`,
+  `CREATE TABLE IF NOT EXISTS "queue_run_entries" (
+    "body" text NOT NULL,
+    "entry_id" text NOT NULL,
+    "position" integer NOT NULL,
+    "run_id" text NOT NULL,
+    "scope" text NOT NULL,
+    PRIMARY KEY ("scope", "run_id", "entry_id")
+  )`,
+  `CREATE INDEX IF NOT EXISTS "queue_run_entries_scope_run_position" ON "queue_run_entries" ("scope", "run_id", "position")`,
   `CREATE TABLE IF NOT EXISTS "queue_suspensions" (
     "body" text NOT NULL,
     "id" text NOT NULL,
@@ -213,46 +221,6 @@ class SqliteExecutionStore implements ExecutionStore {
 
   list(): Promise<readonly StoredAnnex[]> {
     return this.#read();
-  }
-
-  async observe(
-    id: string,
-    observation: ExecutionObservation,
-    updatedAt: string
-  ): Promise<void> {
-    const kept = structuredClone(observation);
-    await this.#database.transaction(async (transaction) => {
-      const [last] = await transaction
-        .select({
-          position: sql<number>`coalesce(max(${worksExecutionObservations.position}), 0)`,
-        })
-        .from(worksExecutionObservations)
-        .where(
-          and(
-            eq(worksExecutionObservations.scope, this.#scope),
-            eq(worksExecutionObservations.runId, id)
-          )
-        );
-      const position = (last?.position ?? 0) + 1;
-      await transaction
-        .insert(worksExecutionObservations)
-        .values({
-          observation: kept as unknown,
-          observationId: kept.id,
-          position,
-          runId: id,
-          scope: this.#scope,
-        })
-        .onConflictDoUpdate({
-          set: { observation: kept as unknown, position },
-          target: [
-            worksExecutionObservations.scope,
-            worksExecutionObservations.runId,
-            worksExecutionObservations.observationId,
-          ],
-        });
-      await this.#touch(transaction, id, { updatedAt });
-    });
   }
 
   async progress(
@@ -375,27 +343,8 @@ class SqliteExecutionStore implements ExecutionStore {
     if (executionRows.length === 0) {
       return [];
     }
-    const observationRows = await this.#database
-      .select()
-      .from(worksExecutionObservations)
-      .where(
-        ids === undefined
-          ? eq(worksExecutionObservations.scope, this.#scope)
-          : and(
-              eq(worksExecutionObservations.scope, this.#scope),
-              inArray(worksExecutionObservations.runId, [...ids])
-            )
-      )
-      .orderBy(asc(worksExecutionObservations.position));
-    const byRun = new Map<string, unknown[]>();
-    for (const row of observationRows) {
-      const list = byRun.get(row.runId) ?? [];
-      list.push(row.observation);
-      byRun.set(row.runId, list);
-    }
     return executionRows.map((row) => ({
       id: row.id,
-      observations: byRun.get(row.id) ?? [],
       ...(row.progress === null
         ? {}
         : { progress: JSON.parse(row.progress) as JsonValue }),

@@ -173,6 +173,144 @@ function releaseMigrationName(version: string): string {
   return `v${normalized}`;
 }
 
+interface SnapshotFile {
+  id: string;
+  prevId: string;
+  tables: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+const NON_TTY_ERROR = "Interactive prompts require a TTY terminal";
+
+function runDrizzleKit(schema: string, outDir: string, name: string) {
+  return spawnSync(
+    resolve(ROOT, "../../node_modules/.bin/drizzle-kit"),
+    [
+      "generate",
+      "--dialect",
+      "sqlite",
+      "--schema",
+      schema,
+      "--out",
+      relative(ROOT, outDir),
+      "--name",
+      name,
+    ],
+    {
+      cwd: ROOT,
+      encoding: "utf8",
+      env: { ...process.env, NODE_OPTIONS: "--conditions=import" },
+    }
+  );
+}
+
+function snapshotFilePath(dir: string, idx: number): string {
+  return join(dir, "meta", `${String(idx).padStart(4, "0")}_snapshot.json`);
+}
+
+function stageWithDroppedTables(
+  staged: string,
+  schema: string,
+  name: string,
+  previousCount: number
+): Journal | undefined {
+  const journalPath = join(staged, JOURNAL);
+  const journal = JSON.parse(readFileSync(journalPath, "utf8")) as Journal;
+  const previous = journal.entries[previousCount - 1];
+  if (previous === undefined) {
+    return undefined;
+  }
+  const prevSnapshot = JSON.parse(
+    readFileSync(snapshotFilePath(staged, previous.idx), "utf8")
+  ) as SnapshotFile;
+  const freshDir = mkdtempSync(join(tmpdir(), "marbles-migrations-fresh-"));
+  const midDir = mkdtempSync(join(tmpdir(), "marbles-migrations-mid-"));
+  try {
+    const fresh = runDrizzleKit(schema, freshDir, "fresh");
+    if (fresh.status !== 0) {
+      throw new Error(
+        `drizzle-kit could not snapshot the current schema: ${fresh.stdout}${fresh.stderr}`
+      );
+    }
+    const freshSnapshot = JSON.parse(
+      readFileSync(snapshotFilePath(freshDir, 0), "utf8")
+    ) as SnapshotFile;
+    const droppedTables = Object.keys(prevSnapshot.tables)
+      .filter((table) => !(table in freshSnapshot.tables))
+      .sort();
+    if (droppedTables.length === 0) {
+      return undefined;
+    }
+    const remainingTables = Object.fromEntries(
+      Object.entries(prevSnapshot.tables).filter(
+        ([table]) => table in freshSnapshot.tables
+      )
+    );
+    const midSnapshot: SnapshotFile = {
+      ...prevSnapshot,
+      tables: remainingTables,
+    };
+    cpSync(staged, midDir, { recursive: true });
+    writeFileSync(
+      snapshotFilePath(midDir, previous.idx),
+      JSON.stringify(midSnapshot, null, 2)
+    );
+    const mid = runDrizzleKit(schema, midDir, name);
+    const midJournal = JSON.parse(
+      readFileSync(join(midDir, JOURNAL), "utf8")
+    ) as Journal;
+    if (
+      mid.status !== 0 ||
+      (midJournal.entries.length === previousCount &&
+        !mid.stdout.includes("No schema changes"))
+    ) {
+      throw new Error(
+        `drizzle-kit could not generate the additive migration: ${mid.stdout}${mid.stderr}`
+      );
+    }
+    const addedEntry = midJournal.entries[previousCount];
+    const addedSql =
+      addedEntry === undefined
+        ? ""
+        : readFileSync(join(midDir, `${addedEntry.tag}.sql`), "utf8").trimEnd();
+    const nextIdx = previous.idx + 1;
+    const tag = `${String(nextIdx).padStart(4, "0")}_${name}`;
+    const nextSnapshot: SnapshotFile =
+      addedEntry === undefined
+        ? { ...freshSnapshot, prevId: prevSnapshot.id }
+        : {
+            ...(JSON.parse(
+              readFileSync(snapshotFilePath(midDir, addedEntry.idx), "utf8")
+            ) as SnapshotFile),
+            prevId: prevSnapshot.id,
+          };
+    const dropStatements = droppedTables.map(
+      (table) => `DROP TABLE \`${table}\`;`
+    );
+    const combinedSql =
+      addedSql.length > 0
+        ? [addedSql, ...dropStatements].join("\n--> statement-breakpoint\n")
+        : dropStatements.join("\n--> statement-breakpoint\n");
+    writeFileSync(join(staged, `${tag}.sql`), combinedSql);
+    writeFileSync(
+      snapshotFilePath(staged, nextIdx),
+      JSON.stringify(nextSnapshot, null, 2)
+    );
+    journal.entries.push({
+      breakpoints: true,
+      idx: nextIdx,
+      tag,
+      version: previous.version,
+      when: previous.when + 1,
+    });
+    writeFileSync(journalPath, JSON.stringify(journal, null, 2));
+    return journal;
+  } finally {
+    rmSync(freshDir, { force: true, recursive: true });
+    rmSync(midDir, { force: true, recursive: true });
+  }
+}
+
 function stageMigration(
   migrationsDir: string,
   schema: string,
@@ -195,28 +333,22 @@ function stageMigration(
       ? (JSON.parse(readFileSync(journalPath, "utf8")) as Journal).entries
           .length
       : 0;
-    const generated = spawnSync(
-      resolve(ROOT, "../../node_modules/.bin/drizzle-kit"),
-      [
-        "generate",
-        "--dialect",
-        "sqlite",
-        "--schema",
+    const generated = runDrizzleKit(schema, staged, name);
+    const output = `${generated.stdout}${generated.stderr}`;
+    if (previousCount > 0 && output.includes(NON_TTY_ERROR)) {
+      const resolved = stageWithDroppedTables(
+        staged,
         schema,
-        "--out",
-        relative(ROOT, staged),
-        "--name",
         name,
-      ],
-      {
-        cwd: ROOT,
-        encoding: "utf8",
-        env: { ...process.env, NODE_OPTIONS: "--conditions=import" },
+        previousCount
+      );
+      if (resolved !== undefined) {
+        return { dir: staged, journal: resolved, previousCount };
       }
-    );
+    }
     if (generated.status !== 0) {
       throw new Error(
-        `drizzle-kit could not generate the Marbles migrations: ${generated.stdout}${generated.stderr}`
+        `drizzle-kit could not generate the Marbles migrations: ${output}`
       );
     }
     const journal = JSON.parse(readFileSync(journalPath, "utf8")) as Journal;
@@ -225,7 +357,7 @@ function stageMigration(
       !generated.stdout.includes("No schema changes")
     ) {
       throw new Error(
-        `drizzle-kit exited without creating a migration or reporting "No schema changes": ${generated.stdout}${generated.stderr}`
+        `drizzle-kit exited without creating a migration or reporting "No schema changes": ${output}`
       );
     }
     let adjusted = false;

@@ -1,6 +1,6 @@
 import type { JsonValue } from "@foundry/lib/json";
 import type { ProcessIdentity } from "@foundry/lib/process-identity";
-import type { Job, Links, Run } from "@foundry/queue";
+import type { Job, Links, Run, RunEntry } from "@foundry/queue";
 import { z } from "zod";
 import type { ExecutionStatus } from "~/lib/executions/statuses";
 
@@ -125,7 +125,6 @@ export interface ExecutionAnnex {
 
 export interface StoredAnnex {
   readonly id: string;
-  readonly observations: readonly unknown[];
   readonly progress?: unknown;
   readonly revision: number;
   readonly updatedAt?: string;
@@ -311,25 +310,55 @@ const observationSchema = z.union([
   }),
 ]);
 
+function latestUpdatedAt(
+  storedUpdatedAt: string | undefined,
+  observations: readonly ExecutionObservation[]
+): string | undefined {
+  let latest = storedUpdatedAt;
+  for (const observation of observations) {
+    const candidate = observation.endedAt ?? observation.startedAt;
+    if (latest === undefined || candidate > latest) {
+      latest = candidate;
+    }
+  }
+  return latest;
+}
+
+function entriesRevision(entries: readonly RunEntry[]): number {
+  let max = 0;
+  for (const entry of entries) {
+    if (entry.position > max) {
+      max = entry.position;
+    }
+  }
+  return max;
+}
+
 export function annexOf(
-  stored: StoredAnnex,
+  stored: StoredAnnex | undefined,
+  entries: readonly RunEntry[] = [],
   dropped?: (count: number) => void
-): ExecutionAnnex {
-  const observations = stored.observations.flatMap((value) => {
-    const parsed = observationSchema.safeParse(value);
+): ExecutionAnnex | undefined {
+  if (stored === undefined && entries.length === 0) {
+    return undefined;
+  }
+  const id = stored?.id ?? entries[0]?.runId ?? "";
+  const observations = entries.flatMap((entry) => {
+    const parsed = observationSchema.safeParse(entry.body);
     return parsed.success ? [parsed.data as ExecutionObservation] : [];
   });
-  if (observations.length < stored.observations.length) {
-    dropped?.(stored.observations.length - observations.length);
+  if (observations.length < entries.length) {
+    dropped?.(entries.length - observations.length);
   }
+  const updatedAt = latestUpdatedAt(stored?.updatedAt, observations);
   return {
-    id: stored.id,
+    id,
     observations,
-    ...(stored.progress === undefined
+    ...(stored?.progress === undefined
       ? {}
       : { progress: stored.progress as JsonValue }),
-    revision: stored.revision,
-    ...(stored.updatedAt === undefined ? {} : { updatedAt: stored.updatedAt }),
+    revision: (stored?.revision ?? 0) + entriesRevision(entries),
+    ...(updatedAt === undefined ? {} : { updatedAt }),
   };
 }
 

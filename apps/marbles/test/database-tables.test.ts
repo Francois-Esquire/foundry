@@ -37,6 +37,7 @@ const COMPOSED = [
   "authorization_restrictions",
   "queue_jobs",
   "queue_pools",
+  "queue_run_entries",
   "queue_runs",
   "queue_suspensions",
   "queue_watermarks",

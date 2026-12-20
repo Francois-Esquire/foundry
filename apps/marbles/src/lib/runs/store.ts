@@ -84,6 +84,7 @@ export function ownedQueueWrite(write: QueueWrite): QueueWrite {
     expected,
     jobs,
     pools,
+    runEntries,
     runs,
     suspensions,
     ...unread
@@ -97,6 +98,7 @@ export function ownedQueueWrite(write: QueueWrite): QueueWrite {
     ...(expected === undefined ? {} : { expected }),
     ...(jobs === undefined ? {} : { jobs }),
     ...(pools === undefined ? {} : { pools }),
+    ...(runEntries === undefined ? {} : { runEntries }),
     ...(runs === undefined ? {} : { runs }),
     ...(suspensions === undefined ? {} : { suspensions }),
   };
@@ -119,6 +121,7 @@ export function gatedQueueStore(
     getSuspension: (id) => through(store.getSuspension(id)),
     listJobs: (filter) => through(store.listJobs(filter)),
     listPools: Effect.suspend(() => through(store.listPools)),
+    listRunEntries: (runId) => through(store.listRunEntries(runId)),
     listRuns: (filter) => through(store.listRuns(filter)),
     listSuspensions: (filter) => through(store.listSuspensions(filter)),
     watermark: Effect.suspend(() => through(store.watermark)),

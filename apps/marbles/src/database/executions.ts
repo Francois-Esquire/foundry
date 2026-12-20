@@ -1,19 +1,18 @@
 import type { JsonValue } from "@foundry/lib/json";
 import type { SqliteDatabase } from "@foundry/lib/sqlite";
-import type { Run } from "@foundry/queue";
-import { queueJobs, queueRuns } from "@foundry/queue/store/tables";
+import type { Run, RunId } from "@foundry/queue";
+import {
+  queueJobs,
+  queueRunEntries,
+  queueRuns,
+} from "@foundry/queue/store/tables";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { asBusy } from "~/database/busy";
 import { inList } from "~/database/lists";
-import {
-  marblesExecutionGaps,
-  marblesExecutionObservations,
-  marblesExecutions,
-} from "~/database/tables";
+import { marblesExecutionGaps, marblesExecutions } from "~/database/tables";
 import type { StoreDatabase } from "~/database/types";
 import { RecordsGate } from "~/lib/events/records-gate";
 import type {
-  ExecutionObservation,
   ExecutionRun,
   RetentionGap,
   StoredAnnex,
@@ -21,7 +20,6 @@ import type {
 import { annexOf, executionOf } from "~/lib/executions/record";
 import type { ExecutionStore, Removal } from "~/lib/executions/store";
 import {
-  storedObservation,
   storedProgress,
   storedRetentionGap,
   withRemovals,
@@ -61,44 +59,6 @@ export class DatabaseExecutionStore implements ExecutionStore {
 
   list(): Promise<readonly StoredAnnex[]> {
     return this.#call(() => annexesIn(this.#database, this.#scope));
-  }
-
-  observe(
-    id: string,
-    observation: ExecutionObservation,
-    updatedAt: string
-  ): Promise<void> {
-    return this.#owning(
-      () => storedObservation(id, observation),
-      (kept) =>
-        this.#database.transaction(async (transaction) => {
-          const [last] = await transaction
-            .select({
-              position: sql<number>`coalesce(max(${marblesExecutionObservations.position}), 0)`,
-            })
-            .from(marblesExecutionObservations)
-            .where(this.#observed(id));
-          const position = (last?.position ?? 0) + 1;
-          await transaction
-            .insert(marblesExecutionObservations)
-            .values({
-              observation: kept as unknown,
-              observationId: kept.id,
-              position,
-              runId: id,
-              scope: this.#scope,
-            })
-            .onConflictDoUpdate({
-              set: { observation: kept as unknown, position },
-              target: [
-                marblesExecutionObservations.scope,
-                marblesExecutionObservations.runId,
-                marblesExecutionObservations.observationId,
-              ],
-            });
-          await this.#touch(transaction, id, { updatedAt });
-        })
-    );
   }
 
   progress(id: string, progress: JsonValue, updatedAt: string): Promise<void> {
@@ -168,13 +128,6 @@ export class DatabaseExecutionStore implements ExecutionStore {
       });
   }
 
-  #observed(id: string) {
-    return and(
-      eq(marblesExecutionObservations.scope, this.#scope),
-      eq(marblesExecutionObservations.runId, id)
-    );
-  }
-
   #owning<V>(stored: () => V, write: (kept: V) => Promise<void>) {
     let kept: V;
     try {
@@ -215,14 +168,6 @@ export async function removeAnnexes(
     return;
   }
   await database
-    .delete(marblesExecutionObservations)
-    .where(
-      and(
-        eq(marblesExecutionObservations.scope, scope),
-        inList(marblesExecutionObservations.runId, ids)
-      )
-    );
-  await database
     .delete(marblesExecutions)
     .where(
       and(eq(marblesExecutions.scope, scope), inList(marblesExecutions.id, ids))
@@ -243,50 +188,12 @@ async function annexesIn(
         only === undefined ? undefined : inList(marblesExecutions.id, only)
       )
     );
-  const observed = await database
-    .select({
-      observation: marblesExecutionObservations.observation,
-      runId: marblesExecutionObservations.runId,
-    })
-    .from(marblesExecutionObservations)
-    .where(
-      and(
-        eq(marblesExecutionObservations.scope, scope),
-        only === undefined
-          ? undefined
-          : inList(marblesExecutionObservations.runId, only)
-      )
-    )
-    .orderBy(
-      asc(marblesExecutionObservations.runId),
-      asc(marblesExecutionObservations.position)
-    );
-  const byRun = new Map<string, unknown[]>();
-  for (const { observation, runId } of observed) {
-    const list = byRun.get(runId) ?? [];
-    list.push(observation);
-    byRun.set(runId, list);
-  }
-  const annexes = new Map<string, StoredAnnex>(
-    rows.map((row) => [
-      row.id,
-      {
-        id: row.id,
-        observations: byRun.get(row.id) ?? [],
-        ...(row.progress === null
-          ? {}
-          : { progress: fromJsonText(row.progress) }),
-        revision: row.revision,
-        updatedAt: row.updatedAt,
-      },
-    ])
-  );
-  for (const [id, observations] of byRun) {
-    if (!annexes.has(id)) {
-      annexes.set(id, { id, observations, revision: 0 });
-    }
-  }
-  return [...annexes.values()];
+  return rows.map((row) => ({
+    id: row.id,
+    ...(row.progress === null ? {} : { progress: fromJsonText(row.progress) }),
+    revision: row.revision,
+    updatedAt: row.updatedAt,
+  }));
 }
 
 function fromJsonText(text: string): unknown {
@@ -324,10 +231,23 @@ export async function readExecution(
   if (row === undefined) {
     return null;
   }
-  const [annex] = await annexesIn(database, row.scope, [id]);
-  return executionOf(
-    row.job,
-    row.run,
-    annex === undefined ? undefined : annexOf(annex)
-  );
+  const [[annex], entries] = await Promise.all([
+    annexesIn(database, row.scope, [id]),
+    database
+      .select({
+        body: queueRunEntries.body,
+        entryId: queueRunEntries.entryId,
+        position: queueRunEntries.position,
+        runId: queueRunEntries.runId,
+      })
+      .from(queueRunEntries)
+      .where(
+        and(
+          eq(queueRunEntries.scope, row.scope),
+          eq(queueRunEntries.runId, id as RunId)
+        )
+      )
+      .orderBy(asc(queueRunEntries.position), asc(queueRunEntries.entryId)),
+  ]);
+  return executionOf(row.job, row.run, annexOf(annex, entries));
 }

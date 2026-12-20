@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { DatabaseExecutionStore } from "~/database/executions";
 import { initializeDatabase } from "~/database/open";
 import { stateDatabase } from "~/layout";
-import type { ExecutionObservation } from "~/lib/executions/record";
 import {
   type ExecutionStore,
   MemoryExecutionStore,
@@ -18,17 +17,6 @@ interface ExecutionStoreFixture {
 
 const AT = "2026-11-01T09:00:01.000Z";
 const LATER = "2026-11-01T09:00:09.000Z";
-
-function effect(id: string, status: "running" | "complete" = "complete") {
-  return {
-    data: { bytes: 1 },
-    id,
-    kind: "effect",
-    startedAt: AT,
-    status,
-    type: "write",
-  } satisfies ExecutionObservation;
-}
 
 function describeExecutionStore(
   name: string,
@@ -52,18 +40,14 @@ function describeExecutionStore(
       fixture = undefined;
     });
 
-    it("keeps a run's observations in the order last written, and its latest progress", async () => {
+    it("keeps a run's latest progress", async () => {
       const executions = await store();
-      await executions.observe("rn-a", effect("one", "running"), AT);
-      await executions.observe("rn-a", effect("two"), AT);
-      await executions.observe("rn-a", effect("one"), LATER);
       await executions.progress("rn-a", { step: 1 }, AT);
       await executions.progress("rn-a", { step: 2 }, LATER);
       expect(await executions.get("rn-a")).toEqual({
         id: "rn-a",
-        observations: [effect("two"), effect("one")],
         progress: { step: 2 },
-        revision: 5,
+        revision: 2,
         updatedAt: LATER,
       });
       expect(await executions.get("rn-missing")).toBeUndefined();
@@ -72,7 +56,7 @@ function describeExecutionStore(
     it("removes runs and adds their removals to the retention gaps it holds", async () => {
       const executions = await store();
       await executions.progress("rn-a", { step: 1 }, AT);
-      await executions.observe("rn-b", effect("one"), AT);
+      await executions.progress("rn-b", { step: 1 }, AT);
       const removal = { scope: "save", through: AT };
       expect(await executions.remove(["rn-a"], [removal], LATER)).toMatchObject(
         [{ removed: 1, scope: "save" }]

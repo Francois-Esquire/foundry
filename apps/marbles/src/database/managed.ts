@@ -41,13 +41,9 @@ import type { WorkspaceRecords } from "~/lib/events/records";
 import { RecordsGate } from "~/lib/events/records-gate";
 import type { RawEvent } from "~/lib/events/source";
 import type { DeliveryStore } from "~/lib/events/store";
-import type {
-  ExecutionObservation,
-  RetentionGap,
-  StoredAnnex,
-} from "~/lib/executions/record";
+import type { RetentionGap, StoredAnnex } from "~/lib/executions/record";
 import type { ExecutionStore, Removal } from "~/lib/executions/store";
-import { storedObservation, storedProgress } from "~/lib/executions/store";
+import { storedProgress } from "~/lib/executions/store";
 import type { RecordedScope } from "~/lib/runs/scope";
 import type { RunStore, StoredScope } from "~/lib/runs/store";
 import type {
@@ -946,18 +942,6 @@ class ManagedExecutionStore implements ExecutionStore {
 
   list(): Promise<readonly StoredAnnex[]> {
     return this.#run((store) => store.list());
-  }
-
-  observe(
-    id: string,
-    observation: ExecutionObservation,
-    updatedAt: string
-  ): Promise<void> {
-    return this.#owning(
-      observation,
-      (value) => storedObservation(id, value),
-      (store, owned) => store.observe(id, owned, updatedAt)
-    );
   }
 
   progress(id: string, progress: JsonValue, updatedAt: string): Promise<void> {

@@ -1,17 +1,21 @@
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import type { JsonValue } from "@foundry/lib/json";
 import { thisProcess } from "@foundry/lib/node/process-identity";
+import type { RunId } from "@foundry/queue";
+import type { QueueStoreService } from "@foundry/queue/store";
+import { Effect } from "effect";
 import { expect, it, vi } from "vitest";
 import { step } from "~/authoring/builder";
 import { run } from "~/authoring/run";
-import { DatabaseExecutionStore } from "~/database/executions";
 import { readDatabase } from "~/database/open";
+import { DatabaseRunStore } from "~/database/runs";
 import { marblesExecutions } from "~/database/tables";
 import { stateDatabase } from "~/layout";
 import type { Engine } from "~/lib/engine";
 import type { ExecutionRun } from "~/lib/executions";
-import type { ExecutionStore } from "~/lib/executions/store";
 import { MemoryExecutionStore } from "~/lib/executions/store";
+import { MemoryRunStore, openRunStore, type RunStore } from "~/lib/runs/store";
 import type { TaskContext } from "~/lib/runs/tasks";
 import {
   blockingTask,
@@ -241,14 +245,26 @@ it("records a running run's observations one at a time, beside its record, and k
 });
 
 it("records an observation at the same cost however many its run has", async () => {
-  const store = new MemoryExecutionStore();
-  const written: unknown[] = [];
-  const observed: ExecutionStore["observe"] = store.observe.bind(store);
-  store.observe = (id, observation, at) => {
-    written.push(observation);
-    return observed(id, observation, at);
+  const inner = new MemoryRunStore();
+  const written: (readonly unknown[])[] = [];
+  const runs: RunStore = {
+    close: () => inner.close(),
+    durable: inner.durable,
+    open: async (recorded) => {
+      const store = await openRunStore(inner, recorded);
+      return {
+        ...store,
+        commit: (write) => {
+          if (write.runEntries && write.runEntries.length > 0) {
+            written.push(write.runEntries);
+          }
+          return store.commit(write);
+        },
+      } satisfies QueueStoreService;
+    },
+    recorded: (runId) => inner.recorded(runId),
   };
-  const engine = engineWith({ executionStore: store });
+  const engine = engineWith({ runs });
   engine.task({
     name: "long",
     run: async (_input, { observe }: TaskContext) => {
@@ -265,8 +281,11 @@ it("records an observation at the same cost however many its run has", async () 
   const launched = await engine.launch("long", {});
   await launched.result;
   expect(written).toHaveLength(50);
-  expect(written.every((item) => !Array.isArray(item))).toBe(true);
-  expect((await store.get(launched.id))?.observations).toHaveLength(50);
+  expect(written.every((batch) => batch.length === 1)).toBe(true);
+  const store = await openRunStore(inner, () => undefined);
+  expect(
+    await Effect.runPromise(store.listRunEntries(launched.id as RunId))
+  ).toHaveLength(50);
 });
 
 it("prunes only settled runs, records the gap first, and drops a workflow's Run and output", async () => {
@@ -390,24 +409,43 @@ it("skips observations that are not ones, without failing the start", async () =
       name: "save",
       status: "running",
     });
-    const store = new DatabaseExecutionStore(seeds);
-    const at = "x";
-    for (const observation of [
-      { id: "half" },
-      {
-        id: "good",
-        kind: "effect",
-        startedAt: "2026-01-01T00:00:00.000Z",
-        status: "complete",
-        type: "write",
-      },
-      { id: "tool", kind: "tool-call", startedAt: "s", status: "nope" },
-    ]) {
-      await store.observe(
-        "rn-bad",
-        observation as unknown as ExecutionRun["observations"][number],
-        at
+    const runStore = new DatabaseRunStore(seeds);
+    try {
+      const store = await runStore.open(() => undefined);
+      await Effect.runPromise(
+        store.commit({
+          runEntries: [
+            {
+              body: { id: "half" } as JsonValue,
+              entryId: "half",
+              runId: "rn-bad",
+            },
+            {
+              body: {
+                id: "good",
+                kind: "effect",
+                startedAt: "2026-01-01T00:00:00.000Z",
+                status: "complete",
+                type: "write",
+              } as JsonValue,
+              entryId: "good",
+              runId: "rn-bad",
+            },
+            {
+              body: {
+                id: "tool",
+                kind: "tool-call",
+                startedAt: "s",
+                status: "nope",
+              } as JsonValue,
+              entryId: "tool",
+              runId: "rn-bad",
+            },
+          ],
+        })
       );
+    } finally {
+      await runStore.close();
     }
   });
   const lines: string[] = [];

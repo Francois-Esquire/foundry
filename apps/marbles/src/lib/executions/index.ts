@@ -9,8 +9,10 @@ import type {
   JobId,
   QueueEvent,
   Run,
+  RunEntry,
   RunId,
 } from "@foundry/queue";
+import type { QueueStoreService } from "@foundry/queue/store";
 import type {
   ExecutionAnnex,
   ExecutionObservation,
@@ -20,6 +22,7 @@ import type {
   PoolConfig,
   PoolStats,
   RetentionGap,
+  StoredAnnex,
 } from "~/lib/executions/record";
 import {
   annexOf,
@@ -34,7 +37,7 @@ import { storedObservation, storedProgress } from "~/lib/executions/store";
 import { PORTABLE_OWNER_LIVENESS } from "~/lib/recovery/liveness";
 import { DURABLE_SOURCE } from "~/lib/runs/durable";
 import type { RunQueue } from "~/lib/runs/queue";
-import { runStoreEffect } from "~/lib/runs/records";
+import { isRunId, runStoreEffect } from "~/lib/runs/records";
 import { openRunStore, type RunStore } from "~/lib/runs/store";
 
 export type {
@@ -65,6 +68,8 @@ type QueueReads = Pick<
   | "listRuns"
   | "subscribe"
 >;
+
+type QueueEntryStore = Pick<QueueStoreService, "commit" | "listRunEntries">;
 
 interface Known {
   readonly job: Job;
@@ -111,6 +116,7 @@ export class Executions implements ExecutionRuns {
   readonly #settling = new Map<string, PromiseWithResolvers<ExecutionRun>>();
   readonly #awaiting = new Set<string>();
   #gaps = new Map<string, RetentionGap>();
+  #entryStore: QueueEntryStore | undefined;
   #queue: QueueReads | undefined;
   #unsubscribe: (() => void) | undefined;
   #writes: Promise<unknown> = Promise.resolve();
@@ -151,14 +157,16 @@ export class Executions implements ExecutionRuns {
     return this.#queue?.pools() ?? Promise.resolve([]);
   }
 
-  attach(queue: QueueReads): void {
+  attach(queue: QueueReads, entryStore?: QueueEntryStore): void {
     this.#queue = queue;
+    this.#entryStore = entryStore;
     this.#unsubscribe = queue.subscribe((event) => this.#learnEvent(event));
   }
 
   detach(): void {
     this.#unsubscribe?.();
     this.#unsubscribe = undefined;
+    this.#entryStore = undefined;
   }
 
   async load(): Promise<void> {
@@ -174,17 +182,32 @@ export class Executions implements ExecutionRuns {
       queue.listRuns(),
     ]);
     this.#gaps = gapsOf(gaps);
-    for (const stored of annexes) {
-      this.#annexes.set(stored.id, this.#parsed(stored));
-    }
+    const annexById = new Map(annexes.map((stored) => [stored.id, stored]));
     const byId = new Map(jobs.map((job) => [job.id, job]));
-    const seen = new Set<string>();
-    for (const run of runs) {
+    const paired = runs.flatMap((run) => {
       const job = byId.get(run.jobId);
-      if (job !== undefined) {
-        seen.add(run.id);
-        this.#learn(job, run);
+      return job === undefined ? [] : [{ job, run }];
+    });
+    const entryStore = this.#entryStore;
+    const entriesList = await Promise.all(
+      paired.map(({ run }) =>
+        entryStore === undefined
+          ? Promise.resolve<readonly RunEntry[]>([])
+          : runStoreEffect(entryStore.listRunEntries(run.id))
+      )
+    );
+    const seen = new Set<string>();
+    for (const [index, { job, run }] of paired.entries()) {
+      seen.add(run.id);
+      const parsed = this.#parsed(
+        run.id,
+        annexById.get(run.id),
+        entriesList[index] ?? []
+      );
+      if (parsed !== undefined) {
+        this.#annexes.set(run.id, parsed);
       }
+      this.#learn(job, run);
     }
     for (const id of existing) {
       if (!seen.has(id)) {
@@ -279,20 +302,25 @@ export class Executions implements ExecutionRuns {
     if (queue === undefined) {
       return;
     }
-    const [stored, run] = await Promise.all([
+    const entryStore = this.#entryStore;
+    const [stored, run, entries] = await Promise.all([
       this.#store.get(id),
       queue.getRun(id),
+      entryStore !== undefined && isRunId(id)
+        ? runStoreEffect(entryStore.listRunEntries(id))
+        : Promise.resolve<readonly RunEntry[]>([]),
     ]);
     const job = run && (await queue.getJob(run.jobId));
     if (run === undefined || job === undefined) {
       this.#forget(id);
       return;
     }
+    const parsed = this.#parsed(id, stored, entries);
     if (
-      stored !== undefined &&
-      stored.revision > (this.#annexes.get(id)?.revision ?? -1)
+      parsed !== undefined &&
+      parsed.revision > (this.#annexes.get(id)?.revision ?? -1)
     ) {
-      this.#annexes.set(id, this.#parsed(stored));
+      this.#annexes.set(id, parsed);
     }
     this.#learn(job, run);
   }
@@ -367,13 +395,28 @@ export class Executions implements ExecutionRuns {
       if (!this.#open(id)) {
         return false;
       }
+      const entryStore = this.#entryStore;
+      if (entryStore === undefined || !isRunId(id)) {
+        return false;
+      }
       const observations = withObservation(
         this.#annexes.get(id)?.observations ?? [],
         stored,
         options?.keepStart ?? false
       );
+      const written = observations.at(-1) ?? stored;
+      await runStoreEffect(
+        entryStore.commit({
+          runEntries: [
+            {
+              body: written as unknown as JsonValue,
+              entryId: written.id,
+              runId: id,
+            },
+          ],
+        })
+      );
       const at = now();
-      await this.#store.observe(id, observations.at(-1) ?? stored, at);
       this.#annex(id, (annex) => ({ ...annex, observations, updatedAt: at }));
       return true;
     }).catch((error: unknown) => {
@@ -437,10 +480,14 @@ export class Executions implements ExecutionRuns {
     return removed;
   }
 
-  #parsed(stored: Parameters<typeof annexOf>[0]): ExecutionAnnex {
-    return annexOf(stored, (count) =>
+  #parsed(
+    id: string,
+    stored: StoredAnnex | undefined,
+    entries: readonly RunEntry[]
+  ): ExecutionAnnex | undefined {
+    return annexOf(stored, entries, (count) =>
       this.#warn(
-        `[state] skipped ${String(count)} unreadable observation(s) in executions/${stored.id}`
+        `[state] skipped ${String(count)} unreadable observation(s) in executions/${id}`
       )
     );
   }
@@ -577,9 +624,12 @@ export async function readExecutionFromStores(
   id: string
 ): Promise<ExecutionRun | null> {
   const queue = await openRunStore(runStore, () => undefined);
-  const [run, stored] = await Promise.all([
+  const [run, stored, entries] = await Promise.all([
     runStoreEffect(queue.getRun(id as RunId)),
     executionStore.get(id),
+    isRunId(id)
+      ? runStoreEffect(queue.listRunEntries(id))
+      : Promise.resolve<readonly RunEntry[]>([]),
   ]);
   if (run === undefined) {
     return null;
@@ -588,9 +638,5 @@ export async function readExecutionFromStores(
   if (job === undefined) {
     return null;
   }
-  return executionOf(
-    job,
-    run,
-    stored === undefined ? undefined : annexOf(stored)
-  );
+  return executionOf(job, run, annexOf(stored, entries));
 }

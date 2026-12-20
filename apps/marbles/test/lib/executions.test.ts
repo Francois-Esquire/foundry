@@ -583,13 +583,14 @@ it("admits nothing on a cancelling stop while it waits on a dispatch in flight",
 });
 
 it("peek reloads progress and observations persisted by another instance", async () => {
-  const store = Layer.succeed(QueueStore, Effect.runSync(makeMemoryQueueStore));
+  const queueStore = Effect.runSync(makeMemoryQueueStore);
+  const store = Layer.succeed(QueueStore, queueStore);
   const queue = createQueueClient({ store });
   const annexes = new MemoryExecutionStore();
   const first = new Executions({ store: annexes, warn: () => undefined });
   const second = new Executions({ store: annexes, warn: () => undefined });
-  first.attach({ ...queue, instanceId: randomUUID() });
-  second.attach({ ...queue, instanceId: randomUUID() });
+  first.attach({ ...queue, instanceId: randomUUID() }, queueStore);
+  second.attach({ ...queue, instanceId: randomUUID() }, queueStore);
   try {
     await queue.register("held", () => ({ kind: "complete", output: null }));
     await queue.configurePool({ limit: 1, name: "held", state: "paused" });
