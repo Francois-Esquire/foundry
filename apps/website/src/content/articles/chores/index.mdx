@@ -1,0 +1,62 @@
+---
+title: Chores.
+subtitle: Write the routine down once.
+description: Turn the checks you run before a push into steps, so one command says whether the repository is healthy.
+chapter: 2
+stage: Machine
+exercise: Turn your list into steps
+practice: One command says whether the repository is healthy.
+topics: [Steps, Workflows]
+author: Mike Tobia
+published: 2026-12-12
+illustration: /art/notebook.svg
+---
+
+import Practice from "../../../components/notes/practice.astro";
+import MarginNote from "../../../components/notes/margin-note.astro";
+import Snippet from "../../../components/marbles-snippet.astro";
+import source from "./checks.txt?raw";
+
+Anything you do the same way twice should be code. A habit gets skipped on a busy day, and a paragraph pasted into a chat gets paraphrased. Code runs the same on Friday at six as it did on Monday at nine.
+
+This note takes the list you made in [the first one](/field-notes/the-ranch/#write-down-what-you-check-by-hand) and turns it into a file. When you finish, one command tells you whether the repository is healthy, and nothing in it calls a model.
+
+## What a chore is
+
+On the ranch a chore is a **[step](https://francois-esquire.github.io/foundry/marbles/core/workflows/steps)**, a named piece of work that Marbles can run, time and record. The simplest step runs one shell command and hands back its exit code and output.
+
+A **[workflow](https://francois-esquire.github.io/foundry/marbles/core/workflows/composition)** puts steps together, one after another or side by side. That is all the machinery this note needs.
+
+## Turn your list into steps
+
+Follow [Marbles setup](https://francois-esquire.github.io/foundry/marbles/get-started/installation) through **Create your workspace entry** in a repository you own. Then save this file as `.foundry/marbles/checks.ts`.
+
+<Snippet source={source} download="checks.ts" />
+
+Swap the three commands for the ones on your list. If you have a build, a dependency check or a dead-code scan, add a step for each.
+
+<MarginNote label="Why not throw" side="left">
+  With `throwOnError: false` a failing check is a result, not a crash. All three finish, and you see every failure in one run.
+</MarginNote>
+
+Marbles registers what a file exports. Run **`marbles list`** and you should see three steps and one workflow. Then run **`marbles trigger check`**.
+
+On a healthy repository it prints `"healthy": true` and an empty log. Break a test on purpose and run it again. Now `healthy` is `false`, and `log` holds the tail of the output from the check that failed, under its name.
+
+Each step also runs by itself. `marbles trigger tests` runs only the tests.
+
+<Practice title="One command says whether the repository is healthy.">
+  If "is it healthy?" takes four commands and a judgment call, nobody runs all four. People skip the slow one. Agents skip whichever one their prompt forgot to mention.
+
+  So make it one command with one answer that a program can read. Here that is `healthy`, true or false. The three checks run side by side, so the whole thing takes as long as the slowest one and nobody has a reason to skip it.
+
+  Then look at the second list from the last note, the things you check with your eyes. Each one you can turn into a static check is a kind of mistake that can no longer ship, whoever wrote the code. A type checker in strict mode, lint rules for your own conventions, a rule about which folders may import which, a scan for unused exports. Add them here as steps.
+</Practice>
+
+## Where to draw the line
+
+A routine earns a step when you do it the same way every time and can say what "passed" means. Both halves matter.
+
+If you can't say what passed means, it isn't a chore yet. It needs judgment, and [the next note](/field-notes/judgment/) is about that. Don't smuggle a model into this file to cover the gap. The value of `check` is that it gives the same answer twice.
+
+And don't write a step for something you do once a quarter by hand and enjoy. A ranch has a few chores done well. It doesn't have forty.

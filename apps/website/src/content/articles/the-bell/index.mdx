@@ -1,0 +1,71 @@
+---
+title: The bell.
+subtitle: Let work start without you.
+description: Start runs from a clock, a changed file or a new task, and refuse any task that doesn't say how it will be judged.
+chapter: 6
+stage: Change
+exercise: File a task with its criteria
+practice: Write the acceptance criteria before the work starts.
+topics: [Schedules, Monitors, Observers, Tasks]
+author: Mike Tobia
+published: 2026-12-12
+illustration: /art/bell.svg
+---
+
+import Practice from "../../../components/notes/practice.astro";
+import MarginNote from "../../../components/notes/margin-note.astro";
+import Snippet from "../../../components/marbles-snippet.astro";
+import Bell from "./bell.astro";
+import source from "./bell.txt?raw";
+
+A check that runs only when you remember it is a habit, and habits lapse. This note gives the ranch three ways to start work without you. It also sets one rule about what a piece of work has to say before anyone, or anything, picks it up.
+
+## Three bells
+
+A bell is whatever starts a run. Marbles has three kinds, and the skill is in matching the bell to the event.
+
+<Bell />
+
+A **[schedule](https://francois-esquire.github.io/foundry/marbles/core/triggers/schedules)** suits anything you want at a regular time, such as the morning check. A **[monitor](https://francois-esquire.github.io/foundry/marbles/core/triggers/monitors)** suits files and URLs that change on their own timetable. An **[observer](https://francois-esquire.github.io/foundry/marbles/core/triggers/observers)** suits events inside Marbles, such as a task being filed or a run finishing.
+
+The schedule here is the first of your rounds. Every morning at nine, `check` from [Chores](/field-notes/chores/) runs whether or not you are at your desk.
+
+## File a task with its criteria
+
+A run starts and ends. Work outlives it. Marbles keeps that longer-lived record in **[tasks](https://francois-esquire.github.io/foundry/marbles/core/tasks)**, and from here on a task is how work arrives on the ranch.
+
+Save this beside `checks.ts` as `.foundry/marbles/bell.ts`.
+
+<Snippet source={source} download="bell.ts" />
+
+Run **`marbles list`**. You should see a schedule at 09:00, a monitor on `src/**/*.ts` and an observer on tasks. Run **`marbles start`** so they can fire.
+
+Now file a task.
+
+```sh
+marbles trigger file-task --input '{"title":"Export drops the last row","criteria":["A 100 row export has 100 rows","An empty export still has the header"]}'
+```
+
+It returns a task ID. The description holds your two criteria as unchecked boxes, and the `ranch` tag marks it as work the ranch may pick up.
+
+<MarginNote label="Try it empty" side="left">
+  Run the same command with `"criteria":[]`. Marbles rejects the input before the step body runs.
+</MarginNote>
+
+The observer fires on that change and logs how many ranch tasks are ready. For now it only counts. [The herd](/field-notes/the-herd/) turns it into the dispatcher.
+
+<Practice title="Write the acceptance criteria before the work starts.">
+  Hand an agent "fix the export" and it will fix something. Whether it fixed the right thing is then a matter of opinion, and opinions are slow to check.
+
+  A criterion is a sentence a test can prove. "A 100 row export has 100 rows" is one. "Exports work properly" is not.
+
+  The input schema on `file-task` requires at least one. That is the cheapest check in this guide, and it runs before any model is called. Work that can't say how it will be judged does not get onto the ranch.
+</Practice>
+
+## Where to draw the line
+
+Match how often a bell rings to how often the thing changes. A monitor on a folder that changes twice a week should not poll every ten seconds.
+
+Keep models off the frequent bells. The monitor in this file runs `check`, which is plain code, so it can look every minute at no cost. Put an agent behind it and a busy afternoon of saving files becomes a busy afternoon of model calls.
+
+For the full pattern of tasks, observers and automatic dispatch, read [Make it automatic](https://francois-esquire.github.io/foundry/marbles/get-started/outer-loop) in the docs.

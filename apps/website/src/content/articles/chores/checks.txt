@@ -1,0 +1,24 @@
+import { step, workflow } from "@foundry.sh/marbles";
+
+export const lint = step("lint").exec("bun run lint", { throwOnError: false });
+export const types = step("types").exec("bun run typecheck", {
+  throwOnError: false,
+});
+export const tests = step("tests").exec("bun run test", {
+  throwOnError: false,
+});
+
+export const check = workflow("check")
+  .parallel({ lint, tests, types })
+  .do((results) => {
+    const failed = Object.entries(results).filter(
+      ([, result]) => result.exitCode !== 0
+    );
+    return {
+      healthy: failed.length === 0,
+      log: failed
+        .map(([name, result]) => `## ${name}\n${result.stdout}${result.stderr}`)
+        .join("\n")
+        .slice(-4000),
+    };
+  });

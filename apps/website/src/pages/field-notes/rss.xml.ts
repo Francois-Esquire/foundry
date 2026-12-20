@@ -22,7 +22,7 @@ export const GET: APIRoute = async ({ site }) => {
 <channel>
   <title>Foundry Field Notes</title>
   <link>${new URL("/field-notes/", site)}</link>
-  <description>A practical guide to personal automation and agent husbandry.</description>
+  <description>A handbook for running coding agents on your own machine without lowering your standards.</description>
   ${items.join("\n")}
 </channel>
 </rss>`,

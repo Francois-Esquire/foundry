@@ -1,0 +1,98 @@
+import {
+  type Agent,
+  agent,
+  prompt,
+  run,
+  skills,
+  step,
+  workflow,
+  worktree,
+} from "@foundry.sh/marbles";
+import { z } from "zod";
+import { trunk } from "./change";
+import { reviewRules } from "./rules";
+
+const checked = z.object({
+  commit: z.string(),
+  failed: z.string().default(""),
+  log: z.string().default(""),
+  passed: z.boolean().default(true),
+});
+const blocker = z.object({
+  file: z.string(),
+  line: z.number().int().positive(),
+  problem: z.string(),
+});
+const findings = z.object({ blockers: z.array(blocker) });
+
+const brief =
+  "Try to break this commit. Report only defects that should stop it from shipping, each with a file and a line. Do not edit files.";
+const rules = skills.none().add(reviewRules);
+
+const claude = agent({
+  name: "reviewer-claude",
+  prompt: brief,
+  provider: "claude-code",
+  skills: rules,
+});
+const codex = agent({
+  name: "reviewer-codex",
+  prompt: brief,
+  provider: "codex",
+  skills: rules,
+});
+
+const pass = (name: string, reviewer: Agent) =>
+  step(name)
+    .input(checked)
+    .config({ profile: "read-only" })
+    .do(async ({ commit, passed }) => {
+      if (!passed) {
+        return [];
+      }
+      const diff = await run.exec(["git", "diff", `${trunk}...${commit}`]);
+      await using wt = await worktree.create({ base: commit });
+      const session = await reviewer.session({ cwd: wt.root });
+      const reply = await session.generate(
+        prompt`${reviewRules} Review this diff.\n\n${diff.stdout}`,
+        { output: findings }
+      );
+      return reply.output.blockers;
+    });
+
+const combine = step("combine")
+  .input(checked.extend({ claude: z.array(blocker), codex: z.array(blocker) }))
+  .do(async ({ claude: first, codex: second, commit, failed, log, passed }) => {
+    if (!passed) {
+      return { clean: false, commit, findings: `${failed} failed.\n${log}` };
+    }
+    const diff = await run.exec([
+      "git",
+      "diff",
+      "--name-only",
+      `${trunk}...${commit}`,
+    ]);
+    const changed = diff.stdout.split("\n").filter(Boolean);
+    if (changed.length === 0) {
+      return { clean: false, commit, findings: "The commit changes no files." };
+    }
+    const touched = (reported: string) =>
+      changed.some(
+        (file) => reported === file || reported.endsWith(`/${file}`)
+      );
+    const blockers = [...first, ...second].filter((item) => touched(item.file));
+    return {
+      clean: blockers.length === 0,
+      commit,
+      findings: blockers
+        .map((item) => `- ${item.file}:${item.line} ${item.problem}`)
+        .join("\n"),
+    };
+  });
+
+export const secondOpinion = workflow("second-opinion")
+  .parallel({
+    claude: pass("review-claude", claude),
+    codex: pass("review-codex", codex),
+  })
+  .next(combine);

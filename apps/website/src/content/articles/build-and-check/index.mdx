@@ -1,0 +1,76 @@
+---
+title: Build and check.
+subtitle: The workflow decides what is done.
+description: Let an agent build one task in its own checkout, then run your checks on the commit in a fresh one and trust only the exit codes.
+chapter: 7
+stage: Change
+exercise: Run one change
+practice: The workflow decides what is done.
+topics: [Worktrees, Agents, Workflows]
+author: Mike Tobia
+published: 2026-12-19
+illustration: /art/blocks.svg
+---
+
+import Practice from "../../../components/notes/practice.astro";
+import MarginNote from "../../../components/notes/margin-note.astro";
+import Snippet from "../../../components/marbles-snippet.astro";
+import source from "./change.txt?raw";
+
+An agent finishes by telling you it has finished. It will tell you the tests pass, too. This note makes both sentences irrelevant. An agent builds the change, and then the workflow checks the commit itself and reports what it found.
+
+It is the first note where an agent writes code, so try it in a repository you can afford to make a mess of.
+
+## Build in a separate checkout
+
+The builder gets a task and a place to work.
+
+<Snippet passage source={source} start="export const build" end="  });" />
+
+`worktree.create` makes a separate checkout on a branch named after the task, cut from `trunk`. That is `main` in this file, so change it if your default branch has another name. The agent's session runs there, and your own working tree is never touched, whatever you happen to have checked out. The brief is the task's title and the criteria you wrote in [the last note](/field-notes/the-bell/). If an earlier attempt was sent back, the findings go in as well.
+
+Look at what happens after the session ends. The step reads the branch head again. If it hasn't moved forward, or if files are left uncommitted, the step throws. The agent's closing message is never read.
+
+<MarginNote label="Test first" side="left">
+  The builder's prompt asks for a failing test before the fix. Each criterion on the task ends up as a test that stays in the suite.
+</MarginNote>
+
+## Check the commit somewhere clean
+
+`verify` takes the commit and nothing else.
+
+<Snippet passage source={source} start="const commands" end="  });" />
+
+It makes a second, fresh checkout at exactly that commit and runs install, lint, type check and tests in order, stopping at the first failure. These are the same commands as `check` in [Chores](/field-notes/chores/). The agent ran them too, probably. It doesn't matter.
+
+A fresh checkout is the point. In the folder where the agent worked, a file it forgot to commit can make a test pass. In a clean checkout of the commit, only what was committed exists.
+
+## Run one change
+
+Save the whole file as `.foundry/marbles/change.ts`.
+
+<Snippet source={source} download="change.ts" />
+
+Use the task ID that `file-task` returned.
+
+```sh
+marbles trigger change --input '{"task":"<task id>"}'
+```
+
+The run can take a while, and the build step allows thirty minutes. When it ends you get the commit, a `passed` flag and, if a check failed, which command it was and the tail of its output.
+
+Nothing is pushed. The branch exists only in your local repository, and the next three notes decide what happens to it.
+
+<Practice title="The workflow decides what is done.">
+  "Done" has to mean something a machine can observe. Here it means three things. A new commit exists. The checkout is clean. Every check exits zero on a fresh copy of that commit.
+
+  None of those depends on what the agent says, and all of them are cheap. Put this kind of gate after every agent step you write. If a step's only evidence of success is the model's own report, the step isn't finished.
+
+  The same idea applies to the builder's prompt. "Write a failing test first" turns a criterion from a sentence into a check, and the check outlives the task.
+</Practice>
+
+## Where to draw the line
+
+Keep each task to one change a person could review in a sitting. The builder is asked to satisfy every criterion on the task, and the task is closed when that one change ships. A task with nine criteria is nine tasks.
+
+Be clear about what fences this builder. It has a checkout of its own, and it has a shell, because it has to run tests and commit. So the only thing between it and `git push` is the last sentence of its prompt, and [Fences](/field-notes/fences/) told you what a sentence is worth. Protect the branches that matter on the remote itself, where no agent on your machine can change the rule. And if `verify` fails, resist asking the same session to try again by hand. [The herd](/field-notes/the-herd/) sends failed work back with the findings attached and caps the attempts.

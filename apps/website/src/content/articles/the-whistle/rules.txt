@@ -1,0 +1,25 @@
+import { agent, prompt, skills, step } from "@foundry.sh/marbles";
+
+export const reviewRules = skills.define({
+  manifest: `---
+name: review-rules
+description: House rules for reviewing a diff in this repository.
+---
+Report defects only. Each one names a file and a line.
+Quote the code you object to.
+Leave formatting and naming to the linter.
+If a rule here could be a lint rule or a test, say so.`,
+});
+
+export const reviewer = agent({
+  name: "reviewer",
+  prompt: "Review a diff against this repository's rules. Do not edit files.",
+  skills: skills.none().add(reviewRules),
+});
+
+export const review = step("review").do(async () => {
+  const reply = await reviewer.generate(
+    prompt`${reviewRules} Review \`git diff HEAD\`.`
+  );
+  return reply.text;
+});

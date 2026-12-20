@@ -1,0 +1,67 @@
+---
+title: Judgment.
+subtitle: Ask an agent only where code runs out.
+description: Add one agent to explain a failed check, get its answer in a shape code can read, and verify the part that can be verified.
+chapter: 3
+stage: Machine
+exercise: Explain a failed check
+practice: Never ask a model what a tool can tell you.
+topics: [Agents, Structured output]
+author: Mike Tobia
+published: 2026-12-12
+illustration: /art/camera.svg
+---
+
+import InkCode from "../../../components/ink-code.astro";
+import Practice from "../../../components/notes/practice.astro";
+import MarginNote from "../../../components/notes/margin-note.astro";
+import Snippet from "../../../components/marbles-snippet.astro";
+import source from "./explain.txt?raw";
+
+Your checks can tell you that a test failed. They can't tell you, in a sentence, what broke. Reading two hundred lines of unfamiliar output and saying what matters is judgment, and that is the one job worth giving a model.
+
+This note adds a single agent to the ranch. It runs only when a check has failed, and plain code verifies its answer before anyone reads it.
+
+## An answer code can read
+
+An **[agent](https://francois-esquire.github.io/foundry/marbles/core/agents)** pairs a prompt with whichever coding harness you have configured. By default it replies in prose, and prose is a dead end for a workflow. The next step can't branch on a paragraph.
+
+So ask for a shape. Pass a `zod` schema as `output` and the reply comes back [validated and typed](https://francois-esquire.github.io/foundry/marbles/core/agents#structured-output).
+
+<Snippet passage source={source} start="const cause" end="});" />
+
+A schema checks the shape of an answer. It says nothing about whether the answer is true. A model can return a tidy object naming a file that had nothing to do with the failure, and `zod` will pass it.
+
+That is what the `quote` field is for. The agent has to quote the line of output that shows the problem, and a quote is something code can look up.
+
+## Explain a failed check
+
+Configure a [provider](https://francois-esquire.github.io/foundry/marbles/get-started/installation#install-a-provider-adapter), then save this beside `checks.ts` as `.foundry/marbles/explain.ts`.
+
+<Snippet source={source} download="explain.ts" />
+
+Run **`marbles trigger what-broke`** on a healthy repository. `check` passes, `explain` returns straight away, and no model is called.
+
+<MarginNote label="The order" side="left">
+  The workflow runs `check` first and feeds its result to `explain`. The agent never decides whether the repository is healthy. It is told.
+</MarginNote>
+
+Now break a test and run it again. This time the agent gets the failure log and returns a file, a quote and a one-sentence summary. Before the step returns, it searches the log for the quote. If the line isn't there, the step fails, and you know the explanation was made up. The schema also refuses a quote shorter than ten characters, because an empty string is found in every log.
+
+<Practice title="Never ask a model what a tool can tell you.">
+  Did the tests pass? Read the exit code. Which files changed? Ask Git. Does it compile? Ask the compiler. Each of those answers is exact and costs nothing.
+
+  A model asked the same questions will usually be right, and "usually" is the problem. You can't tell the wrong answers from the right ones.
+
+  Save the model for what is left over, such as why something failed or what a change puts at risk. When its answer contains something checkable, check it in code. A quote should appear in the source. A file it names should exist. A total should add up.
+</Practice>
+
+## Where to draw the line
+
+Give an agent a job you could do yourself, at least at first. If you can't tell a good explanation from a bad one, you can't tell whether the agent is helping.
+
+When an answer disappoints you, change one thing at a time. [`extend`](https://francois-esquire.github.io/foundry/marbles/core/agents#choose-or-change-the-route-with-extend) copies an agent onto another harness and keeps the prompt fixed, so you learn which change made the difference.
+
+<InkCode code={`const onCodex = reader.extend({ provider: "codex" });`} />
+
+Keep the prompt short and about the job. "Do not suggest a fix" is in this one because fixing is a second job, and it belongs in its own step with its own limits.

@@ -1,0 +1,69 @@
+---
+title: The whistle.
+subtitle: Say the rule once.
+description: Decide where each of your rules belongs, then write the ones only a reader can apply as a skill that works in any harness.
+chapter: 4
+stage: Machine
+exercise: Write the rule as a skill
+practice: Put each rule in the strongest place it fits.
+topics: [Skills, Prompts]
+author: Mike Tobia
+published: 2026-12-12
+illustration: /art/dog-whistle.svg
+---
+
+import Practice from "../../../components/notes/practice.astro";
+import MarginNote from "../../../components/notes/margin-note.astro";
+import Snippet from "../../../components/marbles-snippet.astro";
+import Saddle from "./saddle.astro";
+import source from "./rules.txt?raw";
+
+If you have typed the same instruction into a chat three times, the setup is wrong. The instruction should live somewhere an agent picks it up without being told.
+
+But a written instruction is the weakest kind of rule there is. Before you write one down, ask whether it should be a sentence at all.
+
+## Five places a rule can live
+
+Take the list of things you check by eye and sort each one into the first place that can hold it.
+
+1. **A type.** "A user ID is never a bare string." The compiler enforces it on every line, forever.
+2. **A lint or boundary rule.** "No default exports." "The billing folder never imports from the admin folder." A static check enforces it on every commit.
+3. **A test.** "A refund never exceeds the original charge." It holds for as long as the test does.
+4. **A skill.** "An error message tells the user what to do next." No tool can judge that, so a reader has to.
+5. **A prompt.** "For this run, ignore the legacy folder." One job, one time.
+
+The first three are facts. Nobody can ship past them, and that includes an agent that never read your instructions. The last two are requests. Most rules that people put in prompts belong higher up the list.
+
+## Write the rule as a skill
+
+What remains is a short set of rules that need a reader. On the ranch that is a whistle. With **[skills](https://francois-esquire.github.io/foundry/marbles/core/agents/prompts-and-skills)** you give those rules a name and a description. The description tells an agent when to load the skill, and the body tells it how to work.
+
+Save this as `.foundry/marbles/rules.ts`, and replace the body with rules from your own list.
+
+<Snippet source={source} download="rules.ts" />
+
+`skills.none().add(reviewRules)` starts the reviewer with no other skills, so you know which rule did the work. The agent and the skill are both exported, because later notes reuse them.
+
+Change a file in your working tree and run **`marbles trigger review`**. The reply should name a file and a line for every defect and quote the code. If it comments on formatting, the skill has failed at its third line and needs tightening.
+
+<MarginNote label="One rule, every harness" side="left">
+  Each harness has its own syntax for pointing at a skill or a file. A `prompt` template writes the right one for whichever harness runs it.
+</MarginNote>
+
+The request in that step is a **[prompt](https://francois-esquire.github.io/foundry/marbles/core/agents/prompts-and-skills)** template. Switch harness below and watch the same reference change form.
+
+<Saddle />
+
+<Practice title="Put each rule in the strongest place it fits.">
+  A rule in a prompt is a request. A rule in the linter is a fact. When the same comment turns up in review twice, from a person or a model, treat it as a rule in the wrong place and move it up the list.
+
+  The skill above asks for this directly. Its last line tells the reviewer to say when a rule could be a lint rule or a test. Take those suggestions seriously. Each one you act on is a comment nobody has to write again.
+
+  Conventions that apply to the whole repository belong in the instructions file your harness already reads, next to the code. Keep a skill for one job.
+</Practice>
+
+## Where to draw the line
+
+A skill changes how an agent reads. It does not limit what the agent can do. A reviewer told "do not edit files" can still edit files if it holds a tool that edits files. [The next note](/field-notes/fences/) deals with that.
+
+Keep skills few and short. To test one, ask the same agent for something unrelated, such as a summary of the README. If the answer arrives as a list of defects, the description is too broad and the skill is loading when it shouldn't.

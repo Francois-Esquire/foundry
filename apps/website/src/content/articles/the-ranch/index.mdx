@@ -2,60 +2,83 @@
 title: You don't need a software factory.
 subtitle: You need a ranch.
 panorama: /art/range.webp
-description: What needs looking after once the work starts doing itself?
+description: Why the same tools turn out slop in one repository and good work in another, and what this guide builds.
 chapter: 1
-stage: Independence
-exercise: Pick a chore
-topics: [Agent husbandry, Personal automation]
+stage: Machine
+exercise: Write down what you check by hand
+practice: Decide what good means before anything runs without you.
+topics: [Agent husbandry]
 author: Mike Tobia
 published: 2026-12-12
 illustration: /art/barn.webp
 ---
 
-import Snippet from "../../../components/marbles-snippet.astro";
+import Practice from "../../../components/notes/practice.astro";
 import MarginNote from "../../../components/notes/margin-note.astro";
-import source from "./notebook.txt?raw";
 
-Remember leaning over a fence to get a better look at an animal, only to realize it had walked over for a better look at you?
+A coding agent will write as much code as you ask for. That was never the hard part. The hard part is knowing whether any of it is good, and the agent can't tell you, because it says "done" either way.
 
-You get a flash of that same feeling the first time an agent asks a genuinely good question. You spent ten minutes explaining what needs doing, and it comes back with something you forgot to check.
+So the result depends on the repository it works in. Point several agents at a codebase with thin tests, loose types and rules that live in people's heads, and you get more of the same, faster. Point them at a codebase where a machine rejects bad work in seconds, and most of the bad work never reaches you. The tools are identical both times.
 
-## Out on the frontier
+## Why not a factory
 
-A software factory brings to mind an assembly line you turn on and walk away from. I want that for the mechanical parts of my day, the pieces I can specify down to the semicolon.
+A factory is the right picture when every unit is the same and the spec is complete. You start the line and count what comes off the end.
 
-<MarginNote label="The Ranch" side="left">
-  They are called frontier models, after all.
+Agents don't work like that. The same request comes back different on two runs, and the run worth keeping is often the one that stops to ask a question you hadn't thought of. That is closer to keeping animals than running a line. Nobody specifies a herd. You fence it, look in on it at set times, keep a count, and decide how many head the land can carry.
+
+<MarginNote label="The words" side="left">
+  Fence, gate, bell, herd. Each one names a single Marbles part, and the [Index](/field-notes/topics/#ranch-words) lists them all.
 </MarginNote>
 
-Most real work is not that clean. Somewhere in my Tuesday scratch notes, between two finished tickets, I wrote "Might need to migrate old tokens before Friday." Hand that line to a model and ask what I committed to ship. One run gives you a neat bullet list. The next asks whether anything in production still reads those old tokens.
+A ranch is judged by what you can look after. Output comes second. We call the daily work agent husbandry, and a laptop is enough land to start.
 
-I want to keep that second run.
+## Two sets of beliefs
 
-At Foundry we call the daily work of tending agents *agent husbandry*. You learn what each model is good at, give it room to surprise you, and take responsibility for where it can roam. The Ranch is wherever you practice that. A laptop on the kitchen table counts.
+Five beliefs describe how a ranch runs. Marbles has a part for each one.
 
-## Pick a chore
+- Code owns the routine, and agents own the judgment.
+- Limits come before freedom.
+- A person decides what ships.
+- Work starts without you and leaves a record.
+- Run only what you can look after.
 
-Think of the last time you opened three tabs to answer one simple question. Write that question down.
+Five more describe how the work stays good. These are engineering habits, and no tool supplies them.
 
-Mine was *What did I actually commit to finishing today?*
+- A machine checks before a model does. A model reviews only what passed, and a person reviews only what passed both.
+- Each rule lives in the strongest place it fits. A type beats a lint rule, a lint rule beats a test, and a test beats a sentence in a prompt.
+- The workflow decides what is done. An agent that says the tests pass has told you nothing. The exit code has.
+- Every mistake becomes a check, so it can't come back quietly.
+- Changes stay small and carry their evidence with them.
 
-<MarginNote label="Two kinds of work">
-  Mark the parts plain code can do with its eyes closed. Circle the parts that require judgment.
-</MarginNote>
+Marbles can run your type checker ahead of every agent call. It can't make you have one. That is why each note here carries two things, a working part and the habit that keeps the part honest.
 
-Every line in my scratch log starts with a day of the week. Pulling out Tuesday's lines is plain string matching. Deciding whether "might need to migrate" counts as a real task or an open question takes judgment.
+## What you will build
 
-Marbles gives you small TypeScript parts to wire those two halves together. A **[step](https://francois-esquire.github.io/foundry/marbles/core/workflows/steps)** names a piece of work so you can run it. An **[agent](https://francois-esquire.github.io/foundry/marbles/core/agents)** handles the lines where plain code runs out of road.
+Twelve notes, one part each. By the last one, the `.foundry/marbles` folder in your repository does this on an ordinary day.
 
-Follow [Marbles setup](https://francois-esquire.github.io/foundry/marbles/get-started/installation) through **Create your workspace entry** in an empty folder. Save this file beside `index.ts` as `.foundry/marbles/notebook.ts`.
+- Your lint, type check and tests run on a schedule as plain code.
+- A filed task starts work on its own.
+- An agent builds the change in a separate checkout, never in yours.
+- The same checks run on its commit. If they fail, no model is called.
+- Two reviewers from two vendors try to break what passed.
+- Failed work goes back with the findings, three attempts at most.
+- Passing work waits for your approval on one exact commit, then ships once.
+- No more than two builds run at a time and four changes are in flight, and each build checks the budget first.
 
-<Snippet source={source} download="notebook.ts" />
+Each note is about one decision you make on the way there.
 
-From the project root, run **`marbles trigger tuesday`**. It returns both Tuesday lines locally, with no model credentials required.
+## Write down what you check by hand
 
-Now configure a [provider](https://francois-esquire.github.io/foundry/marbles/get-started/installation#install-a-provider-adapter) and run **`marbles trigger commitments`**. That step sends Tuesday's lines to your configured model. You should see the webhook secret listed as a firm task and the token migration flagged as an open question.
+Do this before you install anything. Open a scratch file and list the commands you run before you push. Lint, type check, tests, a build, whatever is true for your repository. Next to each one, write how you know it passed. If the honest answer is "I skim the output", write that.
 
-Change `Might need to migrate` to `Migrate` and run both steps again. `tuesday` still returns two lines. `commitments` moves the migration onto the task list.
+Then make a second list of what you check with your eyes. No secrets in the diff. New endpoints have a test. The public API didn't change by accident. Nothing imports across a boundary it shouldn't.
 
-Here we hardcoded three lines inside the script. Next we will point a step at a real file on disk and turn a daily habit into a tiny tool built just for you.
+Keep both lists. The first becomes the steps in [the next note](/field-notes/chores/). The second is your backlog of rules that need a stronger home, and [The whistle](/field-notes/the-whistle/) comes back to it.
+
+<Practice title="Decide what good means before anything runs without you.">
+  An agent multiplies whatever your repository already tolerates. Before you automate anything, be able to answer three questions with a command.
+
+  Does it build? Do the tests pass? Does it follow the rules of this codebase?
+
+  Wherever the answer is "someone has to look", you have found the place slop gets in. Fix that first, or accept that a person stays in that spot.
+</Practice>
