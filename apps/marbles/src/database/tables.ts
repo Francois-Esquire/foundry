@@ -90,30 +90,6 @@ export const marblesUsageFacts = sqliteTable(
   ]
 );
 
-export const marblesAutomations = sqliteTable(
-  "marbles_automations",
-  {
-    agentId: text("agent_id").notNull(),
-    at: text({ mode: "json" }).$type<unknown>().notNull(),
-    createdAt: text("created_at").notNull(),
-    enabled: integer({ mode: "boolean" }).notNull(),
-    id: text().notNull(),
-    input: text(),
-    key: text().notNull(),
-    ownerDefinition: text("owner_definition").notNull(),
-    ownerPath: text("owner_path", { mode: "json" })
-      .$type<readonly string[]>()
-      .notNull(),
-    ownerRunId: text("owner_run_id").notNull(),
-    scope: text().notNull(),
-    sessionId: text("session_id").notNull(),
-    source: text({ mode: "json" }).$type<unknown>(),
-    version: integer().notNull(),
-    workflow: text().notNull(),
-  },
-  (table) => [primaryKey({ columns: [table.scope, table.id] })]
-);
-
 export const marblesProviderConfigurations = sqliteTable(
   "marbles_provider_configurations",
   {

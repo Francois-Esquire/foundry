@@ -8,7 +8,7 @@ import { ScheduleStore } from "@foundry/scheduling/store";
 import { Layer } from "effect";
 import type { OwnerLiveness } from "~/lib/recovery/liveness";
 import type { ScheduledEngine } from "~/lib/schedule";
-import { registration } from "~/lib/schedule";
+import { AUTOMATION_LINK_SOURCE, registration } from "~/lib/schedule";
 import { ScheduleDispatcher } from "~/lib/schedule/dispatch";
 import type { Schedule } from "~/lib/schedule/triggers";
 
@@ -114,17 +114,28 @@ async function reconcile(
     );
   }
   const keys = new Set(wanted.map(([schedule]) => schedule.key));
-  for (const id of stored.keys()) {
+  for (const [id, entry] of stored) {
     if (signal.aborted) {
       return;
     }
-    if (!keys.has(id)) {
-      await client
-        .unregister(id)
-        .catch((error: unknown) =>
-          print(`[schedule] removing ${id} failed: ${String(error)}`)
-        );
+    if (keys.has(id)) {
+      continue;
     }
+    if (entry.links?.source === AUTOMATION_LINK_SOURCE) {
+      if (entry.state !== "paused") {
+        await client
+          .pause(id)
+          .catch((error: unknown) =>
+            print(`[schedule] pausing ${id} failed: ${String(error)}`)
+          );
+      }
+      continue;
+    }
+    await client
+      .unregister(id)
+      .catch((error: unknown) =>
+        print(`[schedule] removing ${id} failed: ${String(error)}`)
+      );
   }
 }
 
@@ -135,6 +146,14 @@ async function keep(
   stored: StoredSchedule | undefined,
   now: number
 ): Promise<void> {
+  if (stored?.links?.source === AUTOMATION_LINK_SOURCE) {
+    if (stored.state !== state) {
+      await (state === "paused"
+        ? client.pause(schedule.key)
+        : client.resume(schedule.key));
+    }
+    return;
+  }
   const input = registration(schedule, stored, now);
   if (input !== undefined) {
     await client.register({ ...input, state });

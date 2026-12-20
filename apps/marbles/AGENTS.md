@@ -313,9 +313,10 @@ Source responsibilities and dependency boundaries:
   run's progress is held in memory by the engine running it, and deleting a
   job deletes its runs' entries.
   The run store's `onCommit` hook deletes a removed job's rows in the
-  commit that records `job.removed`. `automations.ts` is the triggers agents created, one
-  row of `marbles_automations` each, an edit a transaction that reads
-  first; `usage.ts` is each agent turn's usage fact, a row of
+  commit that records `job.removed`. `automations.ts` stores the triggers agents
+  created as ordinary rows of `@foundry/scheduling`'s `scheduling_schedules`
+  with `links` carrying the owning agent, session, and run, an edit a
+  transaction that reads first; `usage.ts` is each agent turn's usage fact, a row of
   `marbles_usage_facts` by turn. Workspace authorization state (grants,
   restrictions, pending approvals, and invocation claims) lives in
   `@foundry/authorization`'s `SqliteAuthorizationStore` (`stores.ts` /

@@ -33,9 +33,9 @@ workspace this machine has run, and says which of them the process hosts.
                           every workspace's tasks, by workspace id, with each
                           change they committed and which observers completed it;
                           and, by workspace id, its workflow Runs, Execution Runs
-                          and their observations (as queue run entries), each schedule's
-                          cursor and occurrences, each monitor's state, the
-                          triggers agents created, each agent turn's usage, its
+                          and their observations (as queue run entries), each schedule
+                          (including agent-created automations), cursor, and occurrence,
+                          each monitor's state, each agent turn's usage, its
                           artifact and sandbox records, its agent grants, the
                           approvals waiting in the feed, and which engine
                           delivers its task changes; and the

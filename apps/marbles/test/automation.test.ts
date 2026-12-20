@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { schedulingSchedules } from "@foundry/scheduling/store/tables";
 import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { step } from "~/authoring/builder";
@@ -9,7 +10,6 @@ import { monitor } from "~/authoring/triggers";
 import { DatabaseAutomationStore } from "~/database/automations";
 import type { MarblesDatabase } from "~/database/open";
 import { initializeDatabase } from "~/database/open";
-import { marblesAutomations } from "~/database/tables";
 import { stateDatabase } from "~/layout";
 import { type AutomationOwner, AutomationService } from "~/lib/automation";
 import type { AutomationStore } from "~/lib/automation/store";
@@ -315,22 +315,43 @@ it("fails closed on invalid persisted records while exposing a host-readable err
   const service = await serviceAt(state, [target]);
   await databases
     .get(state)
-    ?.database.insert(marblesAutomations)
+    ?.database.insert(schedulingSchedules)
     .values({
-      agentId: owner.agentId,
-      at: "1h",
-      createdAt: new Date().toISOString(),
-      enabled: true,
+      body: {
+        cadence: { afterSettleMs: 3_600_000, kind: "delay" },
+        createdAt: Date.now(),
+        id: "broken",
+        links: {
+          agentId: owner.agentId,
+          runId: "run",
+          sessionId: owner.sessionId,
+          source: "automation",
+          tags: {
+            definition: "work",
+            key: "broken",
+            path: JSON.stringify(["work"]),
+          },
+        },
+        misfire: "run-once",
+        overlap: "skip",
+        state: "active",
+        target: {
+          handler: { name: "target" },
+          input: {
+            automation: {
+              at: "1h",
+              input: "bad JSON",
+              version: 1,
+              workflow: "target",
+            },
+            input: "bad JSON",
+            kind: "schedule",
+            label: "broken",
+          },
+        },
+      },
       id: "broken",
-      input: "bad JSON",
-      key: "broken",
-      ownerDefinition: "work",
-      ownerPath: ["work"],
-      ownerRunId: "run",
       scope: "test",
-      sessionId: owner.sessionId,
-      version: 1,
-      workflow: "target",
     });
   expect((await service.errors()).broken).toContain("input");
   expect(await service.schedules()).toHaveLength(0);
