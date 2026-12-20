@@ -5,7 +5,7 @@ import { anotherStart } from "@foundry/lib/testing";
 import type { RunId } from "@foundry/queue";
 import { makeSqliteQueueStore } from "@foundry/queue/store/sqlite";
 import { expect, it } from "vitest";
-import { readLastRecovery, writeDatabase } from "~/database/open";
+import { writeDatabase } from "~/database/open";
 import { stateDatabase } from "~/layout";
 import { runStoreEffect } from "~/lib/runs/records";
 import { type SpawnRecord, startedAt } from "~/process/spawned";
@@ -214,14 +214,7 @@ async function expectRecovered(
     owner: null,
     status: "failed",
   });
-  expect(report.activities).toEqual([
-    expect.objectContaining({
-      actions: [],
-      revision: 2,
-      status: "failed",
-      summary: "its process exited while it was running",
-    }),
-  ]);
+  expect(report.activities).toEqual([]);
 }
 
 it(
@@ -237,7 +230,6 @@ it(
         "[recovery] processes: done, 1 process(es) stopped",
         `[run] hold ${runId} closed out: owner gone`,
         "[recovery] runs: done, 1 run(s) closed out",
-        "[recovery] activities: done, 1 harness activity(ies) closed out",
       ])
     );
 
@@ -256,16 +248,13 @@ it(
         { outcome: "skipped", step: "containers" },
         { detail: "1 run(s) closed out", outcome: "done", step: "runs" },
         {
-          detail: "1 harness activity(ies) closed out",
+          detail: "0 harness activity(ies) closed out",
           outcome: "done",
           step: "activities",
         },
         { outcome: "done", step: "artifacts" },
       ],
     });
-    expect(await readLastRecovery(join(home.path, "state"), "test")).toEqual(
-      again.recovery
-    );
   },
   TEST_TIMEOUT
 );

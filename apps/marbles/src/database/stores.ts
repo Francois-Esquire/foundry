@@ -6,12 +6,10 @@ import type { ContainerStore } from "@foundry/sandbox/store";
 import { SqliteContainerStore } from "@foundry/sandbox/store/sqlite";
 import type { WorkspaceStore } from "@foundry/workspaces/store";
 import { SqliteWorkspaceStore } from "@foundry/workspaces/store/sqlite";
-import { DatabaseActivityStore } from "~/database/activities";
 import { DatabaseAutomationStore } from "~/database/automations";
 import { surfacingBusy } from "~/database/busy";
 import { ChangeRecorder } from "~/database/changes";
 import { DatabaseProviderStore } from "~/database/providers";
-import { DatabaseRecoveryLog } from "~/database/recoveries";
 import {
   recordResourceChanges,
   withCommitEffects,
@@ -144,7 +142,6 @@ export interface SqliteWorkspaceStoresOptions {
 }
 
 export interface SqliteWorkspaceStores {
-  readonly activities: DatabaseActivityStore;
   readonly artifactStore: SqliteArtifactStore;
   readonly artifacts: Artifacts;
   readonly authorization: SqliteAuthorizationStore;
@@ -153,7 +150,6 @@ export interface SqliteWorkspaceStores {
   readonly containers: ContainerStore;
   readonly providers: DatabaseProviderStore;
   readonly records: DatabaseWorkspaceRecords;
-  readonly recoveryLog: DatabaseRecoveryLog;
   readonly runs: DatabaseRunStore;
   readonly sessions: DatabaseSessionStore;
   readonly triggers: DatabaseTriggerStore;
@@ -179,7 +175,6 @@ export function assembleSqliteWorkspaceStores(
     ...(location === undefined ? {} : { location }),
   });
   return {
-    activities: new DatabaseActivityStore({ database, scope }),
     artifactStore: stores.artifacts,
     artifacts: new Artifacts({
       ...(blobs ? { files: blobs } : {}),
@@ -193,7 +188,6 @@ export function assembleSqliteWorkspaceStores(
     containers: stores.containers,
     providers: new DatabaseProviderStore({ database }),
     records,
-    recoveryLog: new DatabaseRecoveryLog({ database, scope }),
     runs: new DatabaseRunStore({ changes, database, scope }),
     sessions: new DatabaseSessionStore({ changes, database, scope }),
     triggers: new DatabaseTriggerStore({ database, scope }),

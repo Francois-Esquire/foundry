@@ -11,13 +11,11 @@ import { readObserverStatus } from "~/database/changes";
 import { readDatabase } from "~/database/open";
 import type { RunResource, Shown, StoredResource } from "~/database/resources";
 import { ResourceView } from "~/database/resources";
-import { marblesRecoveries, marblesWorkspaces } from "~/database/tables";
+import { marblesWorkspaces } from "~/database/tables";
 import { type ScheduleSnapshot, storedSchedules } from "~/database/triggers";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { SOCKET_FILE, stateDatabase } from "~/layout";
 import type { FailedDelivery, ObserverSummary } from "~/lib/events/store";
-import type { RecoveryReport } from "~/lib/recovery";
-import { recoveryReportSchema } from "~/lib/recovery/report";
 import { TERMINAL_RUN_STATUSES } from "~/lib/runs/store";
 import { runSteps } from "~/lib/runs/trace";
 import type { MonitorFailure } from "~/lib/schedule/store";
@@ -61,7 +59,6 @@ export interface WorkspaceStatus {
   readonly lastSeen: string | null;
   readonly observers: readonly ObserverSummary[];
   readonly pid: number | null;
-  readonly recovery: RecoveryReport | null;
   readonly root: string;
   readonly runs: RunsStatus;
   readonly schedules: readonly ScheduleStatus[];
@@ -96,7 +93,6 @@ interface RunSummary {
 interface Shows {
   readonly artifacts: number;
   readonly delivery: Awaited<ReturnType<typeof readObserverStatus>>;
-  readonly recovery: RecoveryReport | null;
   readonly runs: readonly Shown<RunResource>[];
   readonly schedules: readonly ScheduleSnapshot[];
   readonly sessions: number;
@@ -110,7 +106,6 @@ interface LiveStewardInfo {
 const NOTHING_SHOWN: Shows = {
   artifacts: 0,
   delivery: { failedDeliveries: [], observers: [] },
-  recovery: null,
   runs: [],
   schedules: [],
   sessions: 0,
@@ -237,17 +232,6 @@ export async function readStatus(stateRoot: string): Promise<StatusReport> {
         const hostedById = new Map(
           hostedRows.map((row) => [row.id, row.hosted])
         );
-        const recoveryRows = await database.select().from(marblesRecoveries);
-        const recoveryById = new Map<string, RecoveryReport>();
-        for (const row of recoveryRows) {
-          const parsed = recoveryReportSchema.safeParse({
-            at: row.at,
-            steps: row.steps,
-          });
-          if (parsed.success) {
-            recoveryById.set(row.scope, parsed.data);
-          }
-        }
         const shows = new Map<string, Shows>();
         for (const { ref } of listed) {
           const view = new ResourceView({
@@ -257,7 +241,6 @@ export async function readStatus(stateRoot: string): Promise<StatusReport> {
           shows.set(ref.id, {
             artifacts: await view.count("artifact"),
             delivery: await readObserverStatus(database, ref.id),
-            recovery: recoveryById.get(ref.id) ?? null,
             runs: await view.runs(),
             schedules: await storedSchedules(
               database,
@@ -373,7 +356,6 @@ function readWorkspaceStatus(
     lastSeen: record.lastSeen,
     observers: shows.delivery.observers,
     pid: alive ? readyPid : null,
-    recovery: shows.recovery,
     root: record.root,
     runs: runsStatus(shows.runs),
     schedules: shows.schedules.map(scheduleStatus),

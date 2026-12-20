@@ -112,8 +112,8 @@ Source responsibilities and dependency boundaries:
   kept in an `AutomationStore` (`lib/automation/store.ts`) and usage facts
   in a `UsageStore` (`lib/usage/store.ts`). Agent grants, restrictions, and
   pending approvals live in `@foundry/authorization` (`SqliteAuthorizationStore`
-  in `database/stores.ts`), and harness activities in an `ActivityStore`
-  (`lib/sandbox/activities.ts`), each in memory without one. Which engine
+  in `database/stores.ts`), and harness activities stay in memory in
+  `HarnessActivities` (`lib/sandbox/activities.ts`). Which engine
   delivers a workspace's events is a claim its `records` grant (`claimDelivery`,
   the `DeliveryLease` seam); `lib/events/index.ts` (`Delivery`) runs each
   observer independently over an async generator backed by a `DeliveryStore`
@@ -322,8 +322,9 @@ Source responsibilities and dependency boundaries:
   `marbles_usage_facts` by turn. Workspace authorization state (grants,
   restrictions, pending approvals, and invocation claims) lives in
   `@foundry/authorization`'s `SqliteAuthorizationStore` (`stores.ts` /
-  `managed.ts`), and `activities.ts` keeps harness activities (a row each,
-  replaced only by a higher revision); the
+  `managed.ts`). Harness activities stay in memory only, and startup crash
+  recovery logs its report through the engine's `print` channel rather than a
+  table. The
   workspace's records (`tasks.ts`) keep who delivers its changes in
   `marbles_delivery_claims`, a claim a transaction on that row. `providers.ts` is the machine's provider configuration, a row
   per scope with a revision the configuration's watcher polls, and the
@@ -373,11 +374,11 @@ Source responsibilities and dependency boundaries:
   builds the instances, constructs the engine, and copies the catalog in.
   Given the host's `database`, it keeps the tasks, sessions, workflow
   runs, trigger state, automations, usage, authorization
-  state, activities, provider configuration, artifacts,
+  state, provider configuration, artifacts,
   sandbox containers and workspace catalogue there;
   given only a state dir, the engine opens one handle of its own for its
   tasks, sessions, runs, trigger state, automations,
-  usage, authorization state and activities
+  usage and authorization state
   (`openWorkspaceDatabase` in `database/managed.ts`), reads and writes its
   provider configuration per call (`DatabaseProviderStore.forState`),
   keeps its artifacts, containers and catalogue in memory, and closes the handle after

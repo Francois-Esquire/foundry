@@ -182,9 +182,8 @@ stale frames from earlier runs are rejected and a finished task whose prior
 execution order is unknown is never reopened by a later ordered progress or
 snapshot frame. Missing contact for session-scoped activity displays `unknown`,
 never an inferred successful completion. Activity history is recorded in agent
-sessions and persisted in workspace state, and the dashboard displays bounded
-live activities from retiring engine generations alongside read-only activities
-from other workspaces.
+sessions and held in memory by the running engine, and the dashboard displays
+bounded live activities from retiring engine generations.
 
 On crash recovery, session-scoped activities whose owning run ended are closed
 out as failed through the session recorder. Durable `lifetime: "sandbox"`

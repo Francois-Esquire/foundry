@@ -381,7 +381,6 @@ function recordsFor(
   | "authorizationStore"
   | "automationStore"
   | "records"
-  | "recoveryLog"
   | "runs"
   | "sessions"
   | "triggers"
@@ -392,11 +391,9 @@ function recordsFor(
   const overrides = injected === undefined ? {} : injectedRecords(injected);
   if (assembled !== undefined) {
     return {
-      activityStore: assembled.activities,
       authorizationStore: assembled.authorization,
       automationStore: assembled.automations,
       records: assembled.records,
-      recoveryLog: assembled.recoveryLog,
       runs: assembled.runs,
       sessions: assembled.sessions,
       triggers: assembled.triggers,
@@ -412,12 +409,10 @@ function recordsFor(
   }
   const own = defaultWorkspaceDatabase(state, root, workspaceId);
   return {
-    activityStore: own.activityStore,
     authorizationStore: own.authorizationStore,
     automationStore: own.automations,
     own,
     records: own.records,
-    recoveryLog: own.recoveryLog,
     runs: own.runs,
     sessions: own.sessions,
     triggers: own.triggers,

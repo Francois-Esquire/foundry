@@ -12,13 +12,11 @@ import { ownedWrite } from "@foundry/lib/plain-json";
 import type { QueueStoreService } from "@foundry/queue/store";
 import type { ScheduleStoreService } from "@foundry/scheduling/store";
 import type { TaskStore, TaskStoreWrite } from "@foundry/tasks";
-import { DatabaseActivityStore } from "~/database/activities";
 import { DatabaseAutomationStore } from "~/database/automations";
 import { surfacingBusy } from "~/database/busy";
 import { ChangeRecorder, watchScope } from "~/database/changes";
 import type { HostDatabaseOptions, MarblesDatabase } from "~/database/open";
 import { openHostDatabase } from "~/database/open";
-import { DatabaseRecoveryLog } from "~/database/recoveries";
 import { DatabaseRunStore } from "~/database/runs";
 import { DatabaseSessionStore } from "~/database/sessions";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
@@ -195,9 +193,7 @@ export function defaultWorkspaceTriggers(
   return new ManagedTriggerStore(database, workspaceId, () => database.close());
 }
 
-type SideStores = Required<
-  Pick<EngineOptions, "activityStore" | "authorizationStore" | "recoveryLog">
->;
+type SideStores = Required<Pick<EngineOptions, "authorizationStore">>;
 
 function sideStores(
   database: LazyDatabase,
@@ -213,11 +209,9 @@ function sideStores(
     database: opened,
     scope: workspaceId,
   });
-  const activities = over((opened) => new DatabaseActivityStore(kept(opened)));
   const authorization = over((opened) =>
     surfacingBusy(new SqliteAuthorizationStore(kept(opened)))
   );
-  const recoveries = over((opened) => new DatabaseRecoveryLog(kept(opened)));
   const authorizationStore: AuthorizationStore = {
     commit: (write) => authorization((store) => store.commit(write)),
     durability: "commit",
@@ -231,14 +225,7 @@ function sideStores(
     transaction: (work) => authorization((store) => store.transaction(work)),
   };
   return {
-    activityStore: {
-      load: (query) => activities((store) => store.load(query)),
-      put: (key, record) => activities((store) => store.put(key, record)),
-    },
     authorizationStore,
-    recoveryLog: {
-      record: (report) => recoveries((store) => store.record(report)),
-    },
   };
 }
 
@@ -304,13 +291,11 @@ export function withWorkspaceDatabase(
     options: {
       ...options,
       ...Object.fromEntries(missing.map((key) => [key, make[key](claim())])),
-      activityStore: options.activityStore ?? sides.activityStore,
       authorizationStore:
         options.authorizationStore ?? sides.authorizationStore,
       parentScope:
         options.parentScope ??
         (() => side.run(async () => (await resolveParent.get())())),
-      recoveryLog: options.recoveryLog ?? sides.recoveryLog,
     },
     release: claim(),
   };

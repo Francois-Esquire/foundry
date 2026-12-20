@@ -80,7 +80,6 @@ import type { ProviderConfiguration } from "~/lib/providers";
 import {
   CrashRecovery,
   type CrashRecoveryOptions,
-  type RecoveryLog,
   type RecoveryReport,
 } from "~/lib/recovery";
 import type { OwnerLiveness } from "~/lib/recovery/liveness";
@@ -165,7 +164,6 @@ export interface EngineOptions {
   readonly providerUsage?: Usage;
   readonly readFeedMedia?: (path: string) => Promise<Uint8Array>;
   readonly records?: WorkspaceRecords;
-  readonly recoveryLog?: RecoveryLog;
   readonly resolveFeedMedia?: (path: string, root: string) => string;
   readonly root: string;
   readonly runs?: RunStore;
@@ -226,7 +224,6 @@ export class Engine {
   readonly #scopes: RunScopes;
   readonly #executions: Executions;
   readonly #crashRecovery: CrashRecovery;
-  readonly #recoveryLog: RecoveryLog | undefined;
   #lastRecovery: RecoveryReport | undefined;
   readonly #launcher: Launcher;
   readonly #records: WorkspaceRecords;
@@ -433,7 +430,6 @@ export class Engine {
       sessions: this.sessions,
       ...(options.activityStore ? { store: options.activityStore } : {}),
     });
-    this.#recoveryLog = options.recoveryLog;
     this.#crashRecovery = this.#recoveryOf(options, print);
     this.automations = new AutomationService({
       allowHttp: configuredMonitorUrl(this.#definitions.registry),
@@ -740,11 +736,6 @@ export class Engine {
       }
       await running.queue.resume();
       this.#lastRecovery = recovery.report;
-      await this.#recoveryLog
-        ?.record(recovery.report)
-        .catch((error: unknown) =>
-          print(`[recovery] its report was not kept: ${String(error)}`)
-        );
       this.#delivery.wake();
     } catch (error) {
       this.#phase = "failed";
