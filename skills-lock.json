@@ -1,5 +1,12 @@
 {
   "skills": {
+    "catch-up": {
+      "commit": "b4260d887cf22bd26617cdf86847138577d46414",
+      "computedHash": "d5e7b97f1280345739aa97b840cdbbaa0c49386b3b1ad0e0975f584bbcdb68c2",
+      "skillPath": "skills/catch-up/SKILL.md",
+      "source": "t3dotgg/tstack",
+      "sourceType": "github"
+    },
     "clean-code": {
       "computedHash": "0196526a5d699e7f35ccdf7741a10a0b34c86553fd8ac6e34a8719f46a705d38",
       "skillPath": "skills/clean-code/SKILL.md",
