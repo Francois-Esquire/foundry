@@ -9,6 +9,23 @@ const maxAttempts = 3;
 const maxInFlight = 4;
 const ours = { all: ["ranch"] };
 
+async function sendBack(task: string, findings: string) {
+  const current = await tasks.get(task);
+  if (current?.status !== "active") {
+    return;
+  }
+  const attempts = Number(current.metadata.attempts ?? 0) + 1;
+  await tasks.update(
+    task,
+    attempts >= maxAttempts
+      ? {
+          metadata: { attempts, findings },
+          tags: [...new Set([...current.tags, "needs-owner"])],
+        }
+      : { metadata: { attempts, findings }, status: "open" }
+  );
+}
+
 const verdict = step("verdict")
   .input(
     work.extend({
@@ -18,25 +35,16 @@ const verdict = step("verdict")
     })
   )
   .do(async ({ clean, commit, findings, task }) => {
-    const current = await tasks.get(task);
     if (clean) {
+      const current = await tasks.get(task);
       await run.enqueue(
         deliver,
         { branch: branchOf(task), commit, task, title: current?.title ?? task },
         { key: `deliver:${commit}` }
       );
-      return { clean };
+    } else {
+      await sendBack(task, findings);
     }
-    const attempts = Number(current?.metadata.attempts ?? 0) + 1;
-    await tasks.update(
-      task,
-      attempts >= maxAttempts
-        ? {
-            metadata: { attempts, findings },
-            tags: [...new Set([...(current?.tags ?? []), "needs-owner"])],
-          }
-        : { metadata: { attempts, findings }, status: "open" }
-    );
     return { clean };
   });
 
@@ -45,6 +53,21 @@ export const ranch = workflow("ranch")
   .next(change)
   .next(secondOpinion)
   .next(verdict);
+
+export const onFailure = observe(
+  run,
+  async (event) => {
+    const failed = await run.get(event.data.runId);
+    const input = work.safeParse(failed?.input);
+    if (failed?.name === "ranch" && input.success) {
+      await sendBack(
+        input.data.task,
+        `The run failed before a verdict. ${failed.error ?? ""}`.trim()
+      );
+    }
+  },
+  { types: ["run.failed"] }
+);
 
 async function claim(id: string, revision: number) {
   try {

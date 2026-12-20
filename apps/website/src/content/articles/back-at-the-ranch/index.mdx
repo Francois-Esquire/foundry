@@ -53,7 +53,7 @@ marbles trigger in-flight
 ```
 
 <MarginNote label="Stuck work" side="left">
-  A run that fails outright leaves its task active. The morning post is where you'll see it. Reopen the task or cancel it, and the dispatcher gets the slot back.
+  A failed run sends its task back, but a run you cancel does not. Its task stays active. The morning post is where you'll see it. Reopen the task or cancel it, and the dispatcher gets the slot back.
 </MarginNote>
 
 The morning post is also the record. Open the dashboard after a day away and the Feed tells you what ran, what is waiting on you and what broke, in order. If you need more, **`marbles runs get <id>`** lists a run's steps and the state of each. Run transcripts are kept on disk under the Foundry root, in `marbles/output/`.
