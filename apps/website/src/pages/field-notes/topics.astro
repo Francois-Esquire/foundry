@@ -6,20 +6,48 @@ const notes = await publishedNotes();
 const topics = Array.from(
   new Set(notes.flatMap((entry) => entry.data.topics))
 ).sort();
+const words = [
+  [
+    "Chore",
+    "A routine written down as a step, so code runs it the same way every time.",
+  ],
+  ["Whistle", "A skill. One rule an agent loads when the job calls for it."],
+  [
+    "Fence",
+    "What an agent can touch. Its tools, its checkout and its sandbox.",
+  ],
+  ["Bell", "What starts a run. A clock, a changed file or a new task."],
+  [
+    "Rounds",
+    "The checks that run on a schedule, whether or not you are there.",
+  ],
+  ["Gate", "An approval. Only a person opens it."],
+  ["Herd", "Several agents working at the same time."],
+  ["Trough", "The budget. How much model use is left before you stop."],
+];
 ---
 <Guide>
-  <section id="in-the-margins" class="margin-index">
-    <h2>In the margins</h2>
-    <p>Under-the-hood Marbles notes, tucked into the chapters where you’ll use them.</p>
+  <section id="the-practice" class="margin-index">
+    <h2>The practice</h2>
+    <p>Each note carries one engineering habit that keeps the work good. Read these twelve on their own and you have the whole argument.</p>
     <ol>
-      {notes.filter(note=>note.data.margin).map(note=>(
-        <li><a href={`${noteUrl(note)}#in-the-margins`}>
+      {notes.map(note=>(
+        <li><a href={`${noteUrl(note)}#the-practice`}>
           <span class="folio">{numberOf(note)}</span>
-          <span>{note.data.margin}</span>
+          <span>{note.data.practice}</span>
         </a></li>
       ))}
     </ol>
   </section>
+  <h2 id="ranch-words">Ranch words</h2>
+  <dl class="topics">
+    {words.map(([word, meaning])=>(
+      <div>
+        <dt>{word}</dt>
+        <dd>{meaning}</dd>
+      </div>
+    ))}
+  </dl>
   <h2>By topic</h2>
   <dl class="topics">
     {topics.map(topic=>(

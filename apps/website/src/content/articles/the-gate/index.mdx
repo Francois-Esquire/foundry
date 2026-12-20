@@ -1,0 +1,80 @@
+---
+title: The gate.
+subtitle: Somebody still has to say yes.
+description: Pause a run for a person's decision, name the exact commit being approved, and push that commit and no other.
+chapter: 9
+stage: Change
+exercise: Approve one commit
+practice: Checking is not approving.
+topics: [Approvals, Tasks, Review]
+author: Mike Tobia
+published: 2026-12-12
+illustration: /art/rubber-stamp.svg
+---
+
+import Practice from "../../../components/notes/practice.astro";
+import MarginNote from "../../../components/notes/margin-note.astro";
+import Snippet from "../../../components/marbles-snippet.astro";
+import source from "./deliver.txt?raw";
+
+So far the commit has been built, checked and reviewed, and it has not left your machine. Every step up to here could run unattended because none of them was allowed to publish anything.
+
+Pushing is different. Other people see it, and you can't quietly take it back. This note puts a gate in front of the push and gives the key to one person.
+
+## Ask one question
+
+The gate is a step that does nothing except ask.
+
+<Snippet passage source={source} start="const approve" end="  });" />
+
+**[`run.ask.approval`](https://francois-esquire.github.io/foundry/marbles/core/runtime/approvals)** suspends the run until someone answers. The suspended run is saved to disk, so you can quit the dashboard or restart the machine and the question will still be waiting.
+
+Read the title the step builds. It names the task and the first eight characters of the commit. A request that says "Ship this?" can be approved by someone thinking of last night's version. A request that names the commit can't.
+
+<MarginNote label="Its own step" side="left">
+  When the answer arrives, Marbles runs the asking step again from the top and hands back your recorded answer. Keep anything slow or unrepeatable out of that step.
+</MarginNote>
+
+## Push exactly what was approved
+
+`ship` takes the decision and the same commit.
+
+<Snippet passage source={source} start="const ship" end="  });" />
+
+First it looks at the task. If the task was cancelled or completed while the question sat in the Feed, nothing is pushed and nothing is reopened, whatever the answer was. Then it asks git where the branch points now. If the branch has moved since the request was made, the step throws. You approved one commit, and a newer one doesn't inherit that approval.
+
+The push itself names the commit, not the branch. Even if something changed the branch in the half second between the check and the push, what goes to the remote is the commit in the request.
+
+A rejection is handled as carefully as an approval. The task goes back to open, with your note saved as the findings for the next attempt.
+
+## Approve one commit
+
+Save the file as `.foundry/marbles/deliver.ts`.
+
+<Snippet source={source} download="deliver.ts" />
+
+Use the task and commit from the last two notes. The branch is `ranch/` followed by the task ID, and the input schema refuses any branch that doesn't start with `ranch/`. The title goes in with the request so the question reads the same every time the step runs.
+
+```sh
+marbles trigger deliver --async --input '{"task":"<task id>","title":"Export drops the last row","commit":"<commit>","branch":"ranch/<task id>"}'
+```
+
+`--async` hands the run to the background, since it is about to wait for you. Now run **`marbles`** to open the dashboard. The request is in the Feed. Reject it first, with a note, and look at the task afterwards. Then trigger `deliver` again and approve.
+
+This step pushes a branch to `origin`. Try it in a repository where that is fine. To look at a change before you answer, use `git show <commit>`. Don't check the `ranch/` branch out in your own folder, because git won't let a second checkout use it and the next attempt would fail.
+
+<Practice title="Checking is not approving.">
+  A check answers "is this correct?" An approval answers "do we want this, now, with my name on it?" The first question has a right answer that a machine or a model can look for. The second is a decision, and it belongs to whoever answers for the outcome.
+
+  Teams blur the two all the time. A green checkmark gets read as permission. An agent sees passing tests and concludes it may ship. Keep them apart in the code. Checks produce evidence. The gate names the commit that evidence belongs to and waits for a person.
+
+  Three things make an approval worth having. It names the exact thing approved. It expires when that thing changes. And a "no" goes somewhere useful, which here means back onto the task as a finding.
+</Practice>
+
+## Where to draw the line
+
+Put a gate wherever the next step is seen by other people or is hard to undo. A push, a release, a deploy, a migration, a message sent to a customer.
+
+Don't put gates everywhere else. A person asked to approve twenty things a day stops reading them, and an approval nobody reads is worse than none because it looks like a decision. If a step can be undone with one command and nobody outside sees it, let it run and keep the record.
+
+One gate per change is about right for the ranch. If you find yourself wanting a second, ask whether the first one is telling you enough. The request body is one line here. Put the criteria or a diff summary in it if that is what you need to decide.

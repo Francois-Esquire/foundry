@@ -13,17 +13,77 @@
     },
     {
       "source": "/blog/teaching-a-kite-to-fly",
-      "destination": "/field-notes/how-many-kites-can-you-fly/",
-      "permanent": true
-    },
-    {
-      "source": "/field-notes/teaching-a-kite-to-fly",
-      "destination": "/field-notes/how-many-kites-can-you-fly/",
+      "destination": "/field-notes/the-herd/",
       "permanent": true
     },
     {
       "source": "/blog/the-ranch",
       "destination": "/field-notes/the-ranch/",
+      "permanent": true
+    },
+    {
+      "source": "/field-notes/the-software-you-never-ship",
+      "destination": "/field-notes/chores/",
+      "permanent": true
+    },
+    {
+      "source": "/field-notes/eager-to-help",
+      "destination": "/field-notes/judgment/",
+      "permanent": true
+    },
+    {
+      "source": "/field-notes/what-did-you-mean-by-probably",
+      "destination": "/field-notes/judgment/",
+      "permanent": true
+    },
+    {
+      "source": "/field-notes/a-whistle-it-already-knows",
+      "destination": "/field-notes/the-whistle/",
+      "permanent": true
+    },
+    {
+      "source": "/field-notes/the-gate-was-open",
+      "destination": "/field-notes/fences/",
+      "permanent": true
+    },
+    {
+      "source": "/field-notes/the-dinner-bell",
+      "destination": "/field-notes/the-bell/",
+      "permanent": true
+    },
+    {
+      "source": "/field-notes/while-you-were-sleeping",
+      "destination": "/field-notes/the-bell/",
+      "permanent": true
+    },
+    {
+      "source": "/field-notes/the-same-mistake-twice",
+      "destination": "/field-notes/a-second-opinion/",
+      "permanent": true
+    },
+    {
+      "source": "/field-notes/somebody-still-has-to-say-yes",
+      "destination": "/field-notes/the-gate/",
+      "permanent": true
+    },
+    {
+      "source": "/field-notes/the-things-that-happen-twice",
+      "destination": "/field-notes/the-gate/",
+      "permanent": true
+    },
+    {
+      "source": "/field-notes/how-many-kites-can-you-fly",
+      "destination": "/field-notes/the-herd/",
+      "permanent": true
+    },
+    {
+      "source": "/field-notes/teaching-a-kite-to-fly",
+      "destination": "/field-notes/the-herd/",
+      "permanent": true
+    },
+    {
+      "source": "/field-notes/the-well-runs-dry",
+      "destination": "/field-notes/the-trough/",
       "permanent": true
     }
   ],

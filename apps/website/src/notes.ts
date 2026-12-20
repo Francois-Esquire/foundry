@@ -12,6 +12,12 @@ export const chapterName = (note: Note) =>
 export const numberOf = (note: Note) =>
   String(note.data.chapter).padStart(2, "0");
 
+export const stageNames: Record<Note["data"]["stage"], string> = {
+  Change: "One change",
+  Herd: "The herd",
+  Machine: "Your own machine",
+};
+
 export const noteUrl = (note: Note) => `/field-notes/${note.id}/`;
 export const headline = ({ data }: Note) =>
   [data.title, data.subtitle].filter(Boolean).join(" ");

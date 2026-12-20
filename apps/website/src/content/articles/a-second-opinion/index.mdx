@@ -1,0 +1,98 @@
+---
+title: A second opinion.
+subtitle: Review where being wrong is expensive.
+description: Put two reviewers from different vendors behind your checks, keep only the findings about files the commit changed, and decide where a review is worth its cost.
+chapter: 8
+stage: Change
+exercise: Review one commit
+practice: Review in order. A machine, then a model from another vendor, then a person.
+topics: [Review, Agents, Skills]
+author: Mike Tobia
+published: 2026-12-12
+illustration: /art/cards.svg
+---
+
+import Practice from "../../../components/notes/practice.astro";
+import MarginNote from "../../../components/notes/margin-note.astro";
+import Snippet from "../../../components/marbles-snippet.astro";
+import source from "./review.txt?raw";
+
+Passing checks tell you the commit does what the tests ask. They can't tell you the tests ask the right thing. That gap is where a reviewer earns its keep, and it is the only place one does.
+
+A review is also the most expensive step so far. It is a second model call per reviewer on every change. So this note is as much about where to leave reviews out as where to put them.
+
+## Checks first, then reviewers
+
+Each reviewer starts by reading the result of `verify` from [the last note](/field-notes/build-and-check/).
+
+<Snippet passage source={source} start="const pass" end="    });" />
+
+If the checks failed, the step returns an empty list and no model is called. A failing test already says what is wrong, and it says so for free. A reviewer reading a broken commit would spend its attention on the same failure.
+
+When the checks pass, the step runs `git diff` and hands the reviewer the text, along with a fresh checkout of the commit to read around in. The reviewer works under the `read-only` profile from [Fences](/field-notes/fences/). It can read and search. It can't edit, and it can't run a shell.
+
+## Two vendors, one brief
+
+The file defines two reviewers that differ in one line.
+
+<Snippet passage source={source} start="const claude" end="});" />
+
+<Snippet passage source={source} start="const codex" end="});" />
+
+They share a brief and the `review-rules` skill from [The whistle](/field-notes/the-whistle/). Only the provider changes. Two models trained by different companies are less likely to miss the same thing than one model asked twice. That is a bet, not a measurement, and you can test it on your own repository by counting which reviewer's findings you end up fixing.
+
+<MarginNote label="One vendor" side="left">
+  If you have one provider installed, delete the other reviewer and its branch of `parallel`. One fresh reader is still better than the builder reviewing itself.
+</MarginNote>
+
+The brief says "try to break this commit," and asks only for defects that should stop it from shipping. A reviewer asked whether a change looks good tends to answer yes. A reviewer asked to break it has to produce a file and a line.
+
+## Keep only what you can check
+
+Both reviewers answer in the same shape, a list of blockers that each carry a file, a line and a problem. Then plain code decides which ones count.
+
+<Snippet passage source={source} start="const combine" end="  });" />
+
+`combine` asks git which files the branch changed since `trunk` and drops every finding about a file that isn't on the list. Reviewers sometimes report a path with a folder in front, so a finding counts when its path ends with a changed file. A reviewer that wanders off to criticize code the commit never touched gets no say here. What survives is short, and each item names a changed file and a line to open.
+
+One case is handled the other way round. If git reports no changed files at all, the step returns `clean: false`. An empty list would otherwise throw out every finding and wave the commit through.
+
+The step returns `clean` and the findings as text. Nothing reads the reviewers' prose.
+
+## Review one commit
+
+Save the file as `.foundry/marbles/review.ts`.
+
+<Snippet source={source} download="review.ts" />
+
+Use the commit that `change` returned.
+
+```sh
+marbles trigger second-opinion --input '{"commit":"<commit>"}'
+```
+
+Read the findings and sort them yourself into three piles. Real defects. Things a lint rule or a test should have caught. Noise. The second pile is the useful one, and the practice below is about what to do with it.
+
+<Practice title="Review in order. A machine, then a model from another vendor, then a person.">
+  Each reader in that order costs more than the one before, so each should see only what the cheaper ones let through. The linter never gets tired of reading. A model does not get tired either, but it charges by the word. You are the scarcest of the three.
+
+  The order also tells you what to do with a finding. If a reviewer catches the same kind of defect twice, stop paying a model to catch it. Write the lint rule or the test, and let the first reader in the line handle it from then on. A review step that keeps finding the same thing is a missing check.
+
+  The reverse holds too. If a person keeps catching something the reviewers miss, add it to the `review-rules` skill.
+</Practice>
+
+## Where a review is worth it
+
+This file places one review, on the diff, after the checks pass. That is the safest default and it is not the only good spot. Here are the others, in the order a change meets them.
+
+- **The criteria, before the build.** A second reader asks what the task forgot. Fixing a sentence is cheaper than fixing a branch.
+- **The tests, before the code.** Did the builder write a test that can fail, or one that passes whatever the code does?
+- **The diff, after the checks.** This note.
+- **Anything hard to undo.** Migrations, deletes, auth, money, a public API. Review these every time, whatever the size.
+- **The last failed attempt.** Before a task goes back to its owner, a reader can say whether the builder was close or lost.
+
+And here is where to leave it out. Skip review on formatting, renames and anything a tool already decides. Skip it on work in progress. Skip it on a change small enough that reading it yourself is faster than reading the findings.
+
+Pick the spots by asking what a mistake there would cost and who else would catch it. If the answer is "the type checker, in two seconds," you don't need a second opinion.
+
+To score a skill against saved cases instead of live commits, read [Skill evaluations](https://francois-esquire.github.io/foundry/marbles/use-cases/evaluations/skills) in the docs.
