@@ -5,10 +5,12 @@ const changes = step("changes").exec("git log -5 --oneline");
 
 export const askFirst = workflow("ask-first")
   .parallel({ build, changes })
-  .do(async ({ changes }) => {
-    const decision = await run.ask.approval({
-      body: `The build passed. Recent commits:\n\n${changes.stdout}`,
-      title: "Ready to release?",
-    });
-    return { approved: decision.approved, note: decision.note ?? "" };
-  });
+  .next(
+    step("Ask to release", async ({ changes }) => {
+      const decision = await run.ask.approval({
+        body: `The build passed. Recent commits:\n\n${changes.stdout}`,
+        title: "Ready to release?",
+      });
+      return { approved: decision.approved, note: decision.note ?? "" };
+    })
+  );

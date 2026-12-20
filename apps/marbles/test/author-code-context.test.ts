@@ -9,6 +9,7 @@ import { step } from "~/authoring/builder";
 import { Catalog } from "~/authoring/catalog";
 import { observe } from "~/authoring/observe";
 import { agent } from "~/authoring/resources";
+import { run } from "~/authoring/run";
 import { dispose, setHost } from "~/authoring/runtime";
 import { tasks } from "~/authoring/tasks";
 import type { StepRecord } from "~/lib/definitions";
@@ -193,8 +194,9 @@ it("runs every author function as its engine's work, through every public entry"
 
     entry = "outside a run";
     await generate(ANSWER);
-    await direct.run();
-    await engine.workspaces.current.git.withWorktree(
+    await run.invoke(direct);
+    await engine.workspaces.inWorktree(
+      engine.workspaces.current.git,
       { base: "main" },
       async () => {
         probe("worktree callback");

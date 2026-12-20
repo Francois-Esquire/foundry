@@ -32,12 +32,8 @@ import type { TestMachine } from "./helpers/records";
 import { testMachine } from "./helpers/records";
 import { temporaryDirectory } from "./helpers/temporary";
 
-const BLANK = /give it the name of a (step|workflow) the workspace declares/;
+const BLANK = /give it the name of a step or workflow the workspace declares/;
 const UNDECLARED = /declares no step or workflow named "missing"/;
-const NOT_A_WORKFLOW =
-  /"by-name-leaf" is a step, not a workflow; use step\.enqueue\("by-name-leaf"\)/;
-const NOT_A_STEP =
-  /"by-name-flow" is a workflow, not a step; use workflow\.enqueue\("by-name-flow"\)/;
 const RETIRING = /this engine is retiring/;
 const DISPOSED = /host that held these runs was disposed; nothing was enqueued/;
 const RELEASED = /no longer hosted in this process/;
@@ -112,45 +108,40 @@ async function answerOpen(engine: Engine): Promise<void> {
   await engine.answer(question?.id ?? "", "yes");
 }
 
-describe("step.enqueue(name) and workflow.enqueue(name)", () => {
+describe("run.enqueue(name)", () => {
   it("launches the step or workflow the workspace declares by that name, with the input it is given", async () => {
     const build = step("by-name-build")
       .input(z.object({ ref: z.string() }))
       .do((input) => `built ${input.ref}`);
     const leaf = step("by-name-leaf").do(() => "leaf");
-    const flow = workflow("by-name-flow", () => leaf());
+    const flow = workflow("by-name-flow").next(leaf);
     const engine = host({ collect: { build, flow, leaf } });
     await engine.start();
 
-    const built = await step.enqueue<string>("by-name-build", { ref: "main" });
+    const built = await run.enqueue<string>("by-name-build", { ref: "main" });
     await expect(built.result).resolves.toBe("built main");
     expect((await run.get(built.id))?.name).toBe("by-name-build");
-    const flowed = await workflow.enqueue("by-name-flow");
+    const flowed = await run.enqueue("by-name-flow");
     await expect(flowed.result).resolves.toBe("leaf");
     expect((await run.get(flowed.id))?.name).toBe("by-name-flow");
   });
 
-  it("refuses a blank name, a name the workspace does not declare, a monitor's key, and the other kind", async () => {
+  it("refuses a blank name, a name the workspace does not declare, and a monitor's key", async () => {
     const leaf = step("by-name-leaf").do(() => "leaf");
-    const flow = workflow("by-name-flow", () => leaf());
+    const flow = workflow("by-name-flow").next(leaf);
     const notes = monitor("notes/*.md").do(() => undefined);
     const engine = host({ collect: { flow, leaf, notes } });
     await engine.start();
 
-    await expect(step.enqueue("")).rejects.toThrow(BLANK);
-    await expect(workflow.enqueue("   ")).rejects.toThrow(BLANK);
+    await expect(run.enqueue("")).rejects.toThrow(BLANK);
+    await expect(run.enqueue("   ")).rejects.toThrow(BLANK);
     await expect(
-      step.enqueue(undefined as unknown as string)
+      run.enqueue(undefined as unknown as string)
     ).rejects.toBeInstanceOf(TypeError);
-    await expect(step.enqueue("missing")).rejects.toThrow(UNDECLARED);
-    await expect(workflow.enqueue("missing")).rejects.toThrow(UNDECLARED);
-    await expect(step.enqueue(notes.key)).rejects.toThrow(
+    await expect(run.enqueue("missing")).rejects.toThrow(UNDECLARED);
+    await expect(run.enqueue(notes.key)).rejects.toThrow(
       "declares no step or workflow"
     );
-    await expect(workflow.enqueue("by-name-leaf")).rejects.toThrow(
-      NOT_A_WORKFLOW
-    );
-    await expect(step.enqueue("by-name-flow")).rejects.toThrow(NOT_A_STEP);
     expect(engine.executions.list()).toHaveLength(0);
   });
 
@@ -166,12 +157,12 @@ describe("step.enqueue(name) and workflow.enqueue(name)", () => {
       bodies += 1;
       return "leaf";
     });
-    const flow = workflow("by-name-keyed-flow", () => leaf());
+    const flow = workflow("by-name-keyed-flow").next(leaf);
     const engine = host({ collect: { build, flow, leaf } });
     await engine.start();
 
-    const direct = await build.enqueue({ ref: "a" }, { key: "one" });
-    const named = await step.enqueue(
+    const direct = await run.enqueue(build, { ref: "a" }, { key: "one" });
+    const named = await run.enqueue(
       "by-name-keyed",
       { ref: "b" },
       { key: "one" }
@@ -179,27 +170,23 @@ describe("step.enqueue(name) and workflow.enqueue(name)", () => {
     expect(named.id).toBe(direct.id);
     await expect(named.result).resolves.toBe("built a");
 
-    const first = await step.enqueue(
+    const first = await run.enqueue(
       "by-name-keyed",
       { ref: "c" },
       { key: "two" }
     );
-    const then = await build.enqueue({ ref: "d" }, { key: "two" });
+    const then = await run.enqueue(build, { ref: "d" }, { key: "two" });
     expect(then.id).toBe(first.id);
     await expect(then.result).resolves.toBe("built c");
 
-    const flowed = await workflow.enqueue(
-      "by-name-keyed-flow",
-      {},
-      { key: "f" }
-    );
-    const again = await flow.enqueue({}, { key: "f" });
+    const flowed = await run.enqueue("by-name-keyed-flow", {}, { key: "f" });
+    const again = await run.enqueue(flow, {}, { key: "f" });
     expect(again.id).toBe(flowed.id);
     await expect(again.result).resolves.toBe("leaf");
 
     expect(bodies).toBe(3);
     await expect(
-      step.enqueue("by-name-keyed", { ref: "e" }, { key: " " })
+      run.enqueue("by-name-keyed", { ref: "e" }, { key: " " })
     ).rejects.toThrow("a key must be a non-blank string");
   });
 
@@ -221,7 +208,7 @@ describe("step.enqueue(name) and workflow.enqueue(name)", () => {
             continue;
           }
           deliveries += 1;
-          const { id } = await step.enqueue(
+          const { id } = await run.enqueue(
             "by-name-review",
             { title: delta.after.title },
             { key: `review:${delta.after.id}` }
@@ -263,7 +250,7 @@ describe("step.enqueue(name) and workflow.enqueue(name)", () => {
     });
     const parent = step("by-name-parent").do(async () => {
       bodies += 1;
-      const launched = await step.enqueue<string>("by-name-child");
+      const launched = await run.enqueue<string>("by-name-child");
       await run.ask.question({ title: "Continue?" });
       return { id: launched.id, value: await launched.result };
     });
@@ -285,10 +272,10 @@ describe("step.enqueue(name) and workflow.enqueue(name)", () => {
   it("awaits named children in a separate pool while holding the parent pool", async () => {
     const childDefinition = step("by-name-awaited").do(() => "child");
     const leaf = step("by-name-awaited-leaf").do(() => "flow");
-    const flowDefinition = workflow("by-name-awaited-flow", () => leaf());
+    const flowDefinition = workflow("by-name-awaited-flow").next(leaf);
     const parent = step("by-name-awaiting").do(async () => {
-      const child = await step.enqueue<string>("by-name-awaited");
-      const flow = await workflow.enqueue<string>("by-name-awaited-flow");
+      const child = await run.enqueue<string>("by-name-awaited");
+      const flow = await run.enqueue<string>("by-name-awaited-flow");
       return `${await child.result} and ${await flow.result}`;
     });
     const engine = unhosted({ limit: 1 });
@@ -310,7 +297,7 @@ describe("step.enqueue(name) and workflow.enqueue(name)", () => {
     const results: string[] = [];
     const onChange = step("by-name-on-change").do(() => "noticed");
     const watchMd = monitor("**/*.md").do(async () => {
-      const launched = await step.enqueue<string>("by-name-on-change");
+      const launched = await run.enqueue<string>("by-name-on-change");
       results.push(await launched.result);
     });
     const engine = testEngine({
@@ -329,7 +316,7 @@ describe("step.enqueue(name) and workflow.enqueue(name)", () => {
   });
 
   it("from a step body refuses a name its engine does not declare, failing the step", async () => {
-    const parent = step("by-name-lost").do(() => step.enqueue("missing"));
+    const parent = step("by-name-lost").do(() => run.enqueue("missing"));
     const engine = unhosted();
     await engine.start();
 
@@ -341,13 +328,13 @@ describe("step.enqueue(name) and workflow.enqueue(name)", () => {
       throw new Error("child failed");
     });
     const parent = step("by-name-fire-and-forget").do(async () => {
-      await step.enqueue("by-name-failing");
+      await run.enqueue("by-name-failing");
       return "launched";
     });
     const engine = host({ collect: { failing, parent } });
     await engine.start();
 
-    await step.enqueue("by-name-failing");
+    await run.enqueue("by-name-failing");
     await expect(engine.execute(parent, {})).resolves.toBe("launched");
     await vi.waitFor(() => {
       const children = engine.executions
@@ -363,13 +350,13 @@ describe("step.enqueue(name) and workflow.enqueue(name)", () => {
     const engine = host({ collect: { refused } });
     await engine.start();
     await engine.retire({ pid: thisProcess().pid + 1, started: null });
-    await expect(step.enqueue("by-name-refused")).rejects.toThrow(RETIRING);
+    await expect(run.enqueue("by-name-refused")).rejects.toThrow(RETIRING);
     await engine.dispose();
-    await expect(step.enqueue("by-name-refused")).rejects.toThrow(DISPOSED);
+    await expect(run.enqueue("by-name-refused")).rejects.toThrow(DISPOSED);
   });
 });
 
-describe("step.enqueue(name) across multiple hosted workspaces", () => {
+describe("run.enqueue(name) across multiple hosted workspaces", () => {
   it("routes each workspace's runs and captured scope to its own host, and refuses once disposed", async () => {
     const setup = async (workspaceId: string, value: string) => {
       const shared = step("shared-name").do(() => value);
@@ -389,21 +376,21 @@ describe("step.enqueue(name) across multiple hosted workspaces", () => {
     const a = await setup("by-name-a", "from a");
     const b = await setup("by-name-b", "from b");
 
-    const fromA = await a.scope(() => step.enqueue<string>("shared-name"));
+    const fromA = await a.scope(() => run.enqueue<string>("shared-name"));
     await expect(fromA.result).resolves.toBe("from a");
     expect(a.engine.executions.get(fromA.id)).toBeDefined();
     expect(b.engine.executions.get(fromA.id)).toBeUndefined();
-    const fromB = await b.scope(() => step.enqueue<string>("shared-name"));
+    const fromB = await b.scope(() => run.enqueue<string>("shared-name"));
     await expect(fromB.result).resolves.toBe("from b");
 
-    await expect(step.enqueue("shared-name")).rejects.toThrow(AMBIGUOUS);
+    await expect(run.enqueue("shared-name")).rejects.toThrow(AMBIGUOUS);
 
     await a.engine.dispose();
     releaseEngine(a.engine);
-    await expect(a.scope(() => step.enqueue("shared-name"))).rejects.toThrow(
+    await expect(a.scope(() => run.enqueue("shared-name"))).rejects.toThrow(
       RELEASED
     );
-    const stillB = await b.scope(() => step.enqueue<string>("shared-name"));
+    const stillB = await b.scope(() => run.enqueue<string>("shared-name"));
     await expect(stillB.result).resolves.toBe("from b");
   });
 });

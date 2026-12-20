@@ -9,7 +9,7 @@ Marbles domain in the workspace. It is the reactive glue that powers the
 
 ## Observable sources
 
-Pass any of the seven observable exports directly to `observe(...)`:
+Pass any of the eight observable exports directly to `observe(...)`:
 
 | Source | Event types |
 | --- | --- |
@@ -19,6 +19,7 @@ Pass any of the seven observable exports directly to `observe(...)`:
 | `artifact` | `artifact.created`, `artifact.written`, `artifact.shared`, `artifact.unshared`, and other artifact mutations |
 | `sandbox` | `sandbox.created`, `sandbox.started`, `sandbox.stopped`, `sandbox.failed`, `sandbox.destroyed` |
 | `workspace` | `workspace.created`, `workspace.updated`, `workspace.entries.changed`, `workspace.removed` |
+| `worktree` | `worktree.created`, `worktree.connected`, `worktree.removed` |
 
 Every `MarblesEvent` has one uniform shape: `{ id, type, timestamp, scope, data }`,
 where `scope` is the workspace ID where the event happened and `event.data`
@@ -56,10 +57,43 @@ export const auditFailures = observe(
   identity, while renaming or adding a new observer only receives events
   recorded after it was added.
 - **`types`**: optional array narrowing which event types invoke the handler.
+- **`tags`**: `tasks` only. An array of tags. See
+  [React when a task gains a tag](#react-when-a-task-gains-a-tag).
 - **`timeout`**: optional per-invocation timeout in milliseconds (defaults to 5
   minutes; aborts `event.signal`).
 - **`retries`**: retry count on throw or timeout (integer >= 0, default `1`).
 - **`concurrency`**: max concurrent calls per observer (integer >= 1, default `1`).
+
+## React when a task gains a tag
+
+Pass `tags` to an observer of `tasks` to run only when a task gains one of them:
+
+```ts
+import { observe, run, tasks } from "@foundry.sh/marbles";
+import { review } from "./review";
+
+export const startReview = observe(
+  tasks,
+  async (event) => {
+    for (const { id } of event.data.tasks) {
+      await run.enqueue(review, { task: id }, { key: `review:${id}` });
+    }
+  },
+  { tags: ["review"] }
+);
+```
+
+- A task gains a tag when the tag is in `after.tags` and `before` is `null` or
+  `before.tags` does not have it. A task created with the tag counts.
+- `event.data.tasks` holds only the tasks that gained the tag. The rest of the
+  event is unchanged.
+- With several tags, a task matches when it gains any one of them.
+- A change where no task gains the tag never calls the handler. It does not
+  fail and is not retried.
+- `tags` is accepted only for `tasks`. Any other source is a type error and
+  throws a `TypeError` when the observer is declared.
+- There is no filter for a removed tag. Compare `before.tags` and `after.tags`
+  in the handler for that.
 
 ## Delivery guarantees
 
@@ -98,31 +132,11 @@ Observer handlers run **outside any run** (`run.active === false`,
 `run.id === null`) so fast reactions stay cheap. Keep handlers quick and hand
 long or multi-step work off using one of three patterns:
 
-1. **Keyed enqueue (recommended for long work):**
-
-   ```ts
-   import { observe, run, tasks } from "@foundry.sh/marbles";
-   import { review } from "./review";
-
-   export const dispatch = observe(tasks, async () => {
-     const ready = await tasks.ready({ tags: { all: ["review"] } });
-     for (const task of ready.items) {
-       await run.enqueue(
-         review,
-         { task: task.id },
-         { key: `review:${task.id}` }
-       );
-       await tasks.start(task.id, { expectedRevision: task.revision });
-     }
-   });
-   ```
-
-   If a handler enqueues and then throws before returning, a retry sees the
-   same event again. Passing `{ key }` ensures the retry gets the existing run
-   back instead of starting a duplicate. You can also enqueue by name without
-   importing the workflow via
-   `workflow.enqueue("review", { task: task.id }, { key: ... })`.
-
+1. **Keyed enqueue (recommended for long work):** call
+   `run.enqueue(target, input, { key })`. If a handler enqueues and then
+   throws before returning, a retry sees the same event again, and the key
+   returns the existing run instead of starting a duplicate. See
+   [Tasks](/marbles/core/tasks) for a worked example.
 2. **Durable block inside the handler:** wrap a repeatable JSON call in
    [`durable(...)`](/marbles/core/runtime/durability) so a retried delivery
    reuses the retained result.

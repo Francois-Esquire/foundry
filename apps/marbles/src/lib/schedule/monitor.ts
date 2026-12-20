@@ -2,14 +2,13 @@ import { globToRegExp } from "@foundry/lib/glob";
 import { canonicalizeJson } from "@foundry/lib/json";
 import { isSuspendSignal } from "@foundry/workflows/executable";
 import { z } from "zod";
-import type { StepFn } from "~/lib/definitions";
-import { isLockedNode } from "~/lib/definitions";
+import type { AnyDefinition, BoundDefinition, StepFn } from "~/lib/definitions";
 import type { HostBindings } from "~/lib/definitions/bindings";
 import { activeRunSignal, writeRunLog } from "~/lib/definitions/context";
 import { withinDurableContext } from "~/lib/durable";
 import type { WorkspaceCatalogue } from "~/lib/managers/workspaces";
 import type { Launch } from "~/lib/runs/launch";
-import { launchTarget } from "~/lib/runs/launch";
+import { isLaunch, isLaunchTarget, launchTarget } from "~/lib/runs/launch";
 import { current } from "~/lib/runs/scope";
 import type {
   MonitorFailure,
@@ -59,6 +58,8 @@ export interface MonitorContext {
 }
 
 export type MonitorHandler = (context: MonitorContext) => unknown;
+
+export type MonitorTarget = AnyDefinition | BoundDefinition;
 
 export type MonitorResponse = (
   context: MonitorContext
@@ -166,17 +167,60 @@ function hostOf(key: string, options: DetectorOptions): MonitorHost {
   return { ...store.scope.host, root: store.scope.cwd };
 }
 
+class HandlerLaunchError extends TypeError {
+  constructor(key: string) {
+    super(
+      `monitor "${key}": a handler cannot return or await a step or workflow; pass it to .do(...) directly, or launch it from the handler with run.enqueue(...) (run.invoke(...) runs it inline)`
+    );
+  }
+}
+
+function handle(
+  key: string,
+  handler: MonitorHandler,
+  context: MonitorContext
+): Promise<unknown> {
+  const store = current.getStore();
+  const guarded = async () => await handler(context);
+  if (store === undefined) {
+    return guarded();
+  }
+  return current.run(
+    {
+      ...store,
+      get cwd() {
+        return store.cwd;
+      },
+      onAwaitStep: () => {
+        throw new HandlerLaunchError(key);
+      },
+    },
+    guarded
+  );
+}
+
 export function handlerResponse(
   key: string,
-  handler: MonitorHandler
+  handler: MonitorHandler | MonitorTarget | Launch
 ): MonitorResponse {
+  if (typeof handler !== "function") {
+    if (!(isLaunchTarget(handler) || isLaunch(handler))) {
+      throw new TypeError(
+        `monitor "${key}": expected a step, a workflow, or a handler`
+      );
+    }
+    const launch = isLaunchTarget(handler)
+      ? launchTarget(handler, `monitor "${key}"`)
+      : handler;
+    return () => launch;
+  }
   return async (context) => {
     const handled = await withinDurableContext(["monitor", key], () =>
-      handler(context)
+      handle(key, handler, context)
     );
-    return isLockedNode(handled)
-      ? launchTarget(handled, `monitor "${key}"`)
-      : undefined;
+    if (isLaunchTarget(handled)) {
+      throw new HandlerLaunchError(key);
+    }
   };
 }
 
@@ -267,7 +311,13 @@ async function runHandler(
   if (change === undefined) {
     return undefined;
   }
+  const counters = current.getStore()?.frame.counters ?? new Map();
+  const claimed = [...counters];
   for (let attempt = 0; ; attempt += 1) {
+    counters.clear();
+    for (const [kind, count] of claimed) {
+      counters.set(kind, count);
+    }
     try {
       return await respond({
         change,
@@ -279,7 +329,7 @@ async function runHandler(
         throw error;
       }
       signal?.throwIfAborted();
-      if (attempt >= retries) {
+      if (attempt >= retries || error instanceof HandlerLaunchError) {
         await onError(error);
         throw error;
       }

@@ -3,69 +3,146 @@ title: Composition
 description: Compose Marbles steps in sequence or in parallel, nest workflows, share execution environments, and read workflow state inside a step.
 ---
 
-`workflow` names a tree of locked steps (and nested workflows), validates its
+`workflow` names a set of steps (and nested workflows), validates its
 launch input, optionally provisions a shared execution environment, and exposes
 ambient access to results, sessions, and stats across the run.
 
-## Pipeline composition
+## Two ways to write a workflow
 
-Compose workflows declaratively by passing step (or sub-workflow) definitions
-directly into `.parallel(...)` and `.next(...)` — without invoking them:
+There are two ways to write a workflow: a chain of stages or one body. Both
+forms register the same kind of definition. A step or a workflow is a plain
+object and cannot be called.
+
+### A chain of stages
+
+Pass steps (or workflows) into `.next(...)` and `.parallel(...)` without
+invoking them:
 
 ```ts
-import { step, workflow } from "@foundry.sh/marbles";
+import { run, step, workflow } from "@foundry.sh/marbles";
 import { z } from "zod";
 
-const exit = z.object({ exitCode: z.number() });
-const lint = step("lint").exec("bun run lint", { throwOnError: false });
-const tests = step("tests").exec("bun test", { throwOnError: false });
-
-const verdict = step("verdict")
-  .input(z.object({ lint: exit, tests: exit }))
-  .do(({ lint, tests }) => lint.exitCode === 0 && tests.exitCode === 0);
+export const prComment = workflow("pr-comment")
+  .input(z.object({ pr: z.number().int() }))
+  .next(
+    step("Read diff", ({ pr }) => run.exec(["gh", "pr", "diff", String(pr)]))
+  )
+  .next(
+    step("Post comment", (diff) => ({
+      body: `Diff is ${diff.stdout.length} characters.`,
+    }))
+  );
 
 export const checks = workflow("checks")
-  .parallel({ lint, tests })
-  .next(verdict);
+  .parallel({
+    lint: step("Lint", () => run.exec(["bun", "run", "lint"])),
+    tests: step("Tests")
+      .config({ retry: { maxAttempts: 2 } })
+      .do(() => run.exec(["bun", "run", "test"])),
+  })
+  .next(
+    step("Verdict", ({ lint, tests }) => ({
+      passed: lint.exitCode + tests.exitCode === 0,
+    }))
+  );
 ```
 
-- **Keyed or tuple `.parallel(...)`.** Pass an object
-  `.parallel({ lint, tests })` to produce a keyed result
-  `{ lint: LintOut; tests: TestsOut }`, or pass an array
-  `.parallel([lint, tests])` to infer an exact tuple `[LintOut, TestsOut]`. If
-  one parallel branch fails, Marbles aborts its siblings and waits for them to
+- **`.next(target)`.** Takes one argument: a step, a workflow, or a
+  `.with(...)` binding. Call `.next(...)` once per stage. You can start a
+  workflow with either `.next(...)` or `.parallel(...)` and chain multiple
+  stages.
+- **`.parallel({ key: target })`.** Takes a record of steps or workflows and
+  produces a keyed result such as `{ lint: LintOut; tests: TestsOut }`. If one
+  parallel branch fails, Marbles aborts its siblings and waits for them to
   settle before reporting the failure. A branch that suspends on `run.ask`
   suspends the parent while siblings finish.
-- **Chaining with `.next(step, mapper?)` or `.next([a, b, ...])`.** Without a
-  mapper, `.next(step)` feeds the previous stage's output (plus any unbound
-  workflow input keys) directly into `step`. Pass a mapper
-  `(results, input) => nextInput` when you want to reshape results or keep
-  previous stage `results` and original workflow `input` as two separate
-  parameters. Pass an array `.next([stepA, stepB, stepC])` to run steps in
-  series in order, threading each step's output into the next and returning the
-  last step's output. You can start a workflow with either `.parallel(...)` or
-  `.next(...)` and chain multiple stages.
+- **`.parallel(a, b)`.** Takes the branches as arguments and keys the result
+  by each branch's own name. Pass arguments when the step names are the keys
+  you want, and use the record form to choose keys.
+
+  ```ts
+  workflow("checks")
+    .parallel(
+      step("Lint", () => run.exec(["bun", "run", "lint"])),
+      step("Run tests", () => run.exec(["bun", "run", "test"]))
+    )
+    .next(
+      step("Verdict", (results) => ({
+        passed: results.Lint.exitCode + results["Run tests"].exitCode === 0,
+      }))
+    );
+  ```
 - **Binding arguments with `step.with(...)`.** Pre-bind static arguments
   (`buildPkg.with({ name: "core" })`) or derive them from workflow input
   (`runTests.with((input: { headSha: string }) => ({ commit: input.headSha }))`)
   without executing the step, then pass the bound step into `.parallel(...)` or
   `.next(...)`.
+
+### What each stage receives
+
+- **A step with no `.input(schema)`** receives the previous stage's result as
+  its argument, typed with no annotation. For the first stage that is the
+  workflow input. After `.parallel({ ... })` it is the record of branch
+  results.
+- **A step with `.input(schema)`** receives the keys its schema names, taken
+  from the previous stage's output and from workflow input.
+- **The original input.** A step with no schema after the first stage sees only
+  the previous result. Read the launch input from `workflow.input` inside the
+  step, or write the workflow as one body.
 - **Bottom-up input inference.** Any input keys required by composed steps that
   are not already satisfied by a previous stage's output or `.with(...)` bubble
   up into the workflow's inferred input type and runtime schema automatically
   (exposed in `marbles trigger`, TUI forms, and MCP tool schemas). If two steps
   require the same key with incompatible types, TypeScript reports a compile-time
   error.
-- **Inline durable step bodies with `.do(...)`.** Call
-  `workflow("name").do(async (input) => ...)` to run a durable step body directly
-  as a workflow (and optionally chain `.next(...)` / `.parallel(...)` / `.do(...)`
-  after it), or chain `.do(async (results, input) => ...)` after `.parallel(...)`
-  or `.next(...)` to run inline durable logic once all preceding stages finish.
-- **Static tree and dynamic DAG builder.** The resulting pipeline is a
-  standard `WorkflowDefinition` (discoverable by the catalog, runnable via
-  `.run()` / `.enqueue()`, lockable, and inspectable as a static DAG). Use
-  `workflow("name").build((input) => ...)` or `workflow("name", tree)`
-  when you need dynamic branching or manual `LockedNode` construction.
+
+### One body
+
+`workflow("name").input(schema).do(body)` runs the whole workflow as one body.
+Inside a running workflow body or step body, awaiting a step runs it as a child
+step, so branches and loops are ordinary TypeScript:
+
+```ts
+import { run, step, workflow } from "@foundry.sh/marbles";
+import { z } from "zod";
+
+export const prCommentBody = workflow("pr-comment-body")
+  .input(z.object({ dryRun: z.boolean().default(false), pr: z.number().int() }))
+  .do(async ({ dryRun, pr }) => {
+    const diff = await step("Read diff", () =>
+      run.exec(["gh", "pr", "diff", String(pr)])
+    );
+    const body = `Diff is ${diff.stdout.length} characters.`;
+    if (dryRun) {
+      return { posted: false };
+    }
+    await step("Post comment", () =>
+      run.exec(["gh", "pr", "comment", String(pr), "--body", body])
+    );
+    return { posted: true };
+  });
+```
+
+An awaited step runs with no input, so it reads what it needs from the
+enclosing body. To run a step or workflow that takes input from a body, use
+`await run.invoke(target, input)`.
+
+A workflow with no input has a short form, as `step("Name", fn)` does for a
+step. `workflow("name", body)` is the same as `workflow("name").do(body)`:
+
+```ts
+import { run, step, workflow } from "@foundry.sh/marbles";
+
+export const lintThenTest = workflow("lint-then-test", async () => {
+  const lint = await step("Lint", () => run.exec(["bun", "run", "lint"]));
+  const tests = await step("Tests", () => run.exec(["bun", "run", "test"]));
+  return { passed: lint.exitCode + tests.exitCode === 0 };
+});
+```
+
+A chain or a body is a standard `WorkflowDefinition`: discoverable by the
+catalog, runnable via `run.invoke(...)` / `run.enqueue(...)`, and usable
+inside another workflow.
 
 ## Parameterized workflows and shared environments
 
@@ -91,20 +168,17 @@ export const deploy = workflow("deploy")
     sandbox: box,
   })
   .input(z.object({ env: z.enum(["staging", "prod"]) }))
-  .build((input) => build({}, { env: input.env }));
+  .next(build);
 ```
 
 `.config({ workspace?, worktree?, sandbox? })` sets the shared environment for
 every step and nested workflow in the run; see
 [Environments](/marbles/core/environments).
 
-**Keep `.build()` setup pure.** Workflow tree setup runs again whenever Marbles
-rebuilds a suspended run after a restart or hot reload. Do no side effects
-inside `workflow().build()`; put all work inside steps or `.do(...)` bodies.
-
 ## Nest a workflow
 
-A workflow locks inside another tree the same way a step does. Save this module
+In a chain, pass a workflow to `.next(...)` or `.parallel({ ... })` the same
+way as a step. In a body, `await run.invoke(child, input)`. Save this module
 as `.foundry/marbles/changed-checks.ts`:
 
 <include>/_shared/marbles/core/workflows/changed-checks.ts</include>
@@ -113,15 +187,15 @@ Run `marbles trigger check-changed` in a Git repository with at least two
 commits. The inner `checks-in` workflow still runs on its own with
 `marbles trigger checks-in --input '{"dir":"."}'`.
 
-1. **TypeScript checks the lock.** A child whose output does not fit the key it
-   fills is a type error at the lock site.
-2. **Children run first.** Their outputs and any literal input are validated
-   against the nested workflow's `.input()` schema.
-3. **Setup runs next.** Marbles builds the inner tree under the reserved path
+1. **TypeScript checks the stage.** A previous stage whose output does not fit
+   the key it fills is a type error at the `.next(...)` call.
+2. **Earlier stages run first.** Their output is validated against the nested
+   workflow's `.input()` schema.
+3. **The nested workflow runs next.** Its steps run under the reserved path
    segment `$workflow` (e.g. `check-changed.$workflow.lint`).
 
 Nested steps belong to the outer run: approvals, pause/resume, adoption after
-restart, and cancellation reach them automatically. A cycle (locking a workflow
+restart, and cancellation reach them automatically. A cycle (nesting a workflow
 inside itself directly or indirectly) fails with the cycle chain; use
 `run.invoke(...)` for bounded recursion.
 
@@ -135,9 +209,6 @@ workflow state (each returns `null` or an empty collection outside a workflow):
 | `workflow.id` | Active workflow run ID (`string \| null`). |
 | `workflow.name` | Registered workflow name (`string \| null`). |
 | `workflow.input` | Validated launch input (`Record<string, unknown> \| null`). |
-| `workflow.workspace` | Active `WorkspaceHandle \| null` for the workflow. |
-| `workflow.worktree` | Active `WorkspaceWorktree \| null` when running in a worktree. |
-| `await workflow.sandbox()` | Shared `SandboxHandle \| null` (lazily started on first access). |
 | `workflow.results` | Typed durable outputs of completed steps in this workflow. |
 | `workflow.sessions` | Live durable registry of agent sessions opened in this workflow. |
 | `workflow.stats` | Live rollup of sessions, agents, turns, tokens, cost, and duration. |

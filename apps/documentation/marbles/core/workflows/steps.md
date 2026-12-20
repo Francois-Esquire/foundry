@@ -1,15 +1,24 @@
 ---
 title: Steps
-description: Declare typed, durable units of work in Marbles with step().do() and one-command step().exec(), including schemas, retries, and timeouts.
+description: Declare typed, durable units of work in Marbles with step("name", fn), .do(), and one-command .exec(), including schemas, retries, and timeouts.
 ---
 
 A `step` is the smallest unit of durable work in Marbles. Every exported step
-registers in the catalog and can be triggered directly, scheduled, or locked
-into a `workflow` tree.
+registers in the catalog and can be triggered directly, scheduled, or composed
+into a `workflow`.
 
 ## Declare a step
 
-Build a step with chained methods and finish with `.do(fn)` or `.exec(cmd)`:
+A step is a name plus a function:
+
+```ts
+import { run, step } from "@foundry.sh/marbles";
+
+export const lint = step("lint", () => run.exec(["bun", "run", "lint"]));
+```
+
+`step("name", fn)` is the same as `step("name").do(fn)`. To add settings, chain
+builder methods after the name and finish with `.do(fn)` or `.exec(cmd)`:
 
 ```ts
 import { step } from "@foundry.sh/marbles";
@@ -31,17 +40,39 @@ export const summarize = step("summarize")
   }));
 ```
 
+A step with no schema can state its input and output types as type arguments,
+in either form:
+
+```ts
+import { step } from "@foundry.sh/marbles";
+
+export const total = step<{ items: number[] }, number>(
+  "total",
+  ({ items }) => items.length
+);
+
+export const longest = step<{ items: number[] }, number>("longest").do(
+  ({ items }) => Math.max(...items)
+);
+```
+
+The type arguments are checked at compile time only: nothing validates the
+input when the step runs, and they add nothing to a workflow's input schema.
+Use `.input(schema)` to validate; a schema's types replace the type arguments.
+
+- **Name every step.** `step` requires a name as its first argument.
 - **Export to register.** Export every launchable step (`export const ...`).
-  If you omit the string name (`step().do(...)`), Marbles infers the name from
-  the export identifier. Internal helper steps locked inside an exported
-  workflow do not need to be exported.
+  Internal helper steps used inside an exported workflow do not need to be
+  exported.
 - **Data-only callback.** `.do((input) => ...)` receives only validated input
-  (including completed child results). Use ambient [`run`](/marbles/core/runtime/execution),
+  (including earlier results the schema names). Use ambient [`run`](/marbles/core/runtime/execution),
   [`feed`](/marbles/core/runtime/feed), and resources directly inside the body
   or any helper function it calls.
 - **Schemas.** `.input(schema)` and `.output(schema)` accept Zod or any
   Standard Schema library. Declare `.input()` before `.do()` so `input` is
-  typed.
+  typed. A step with no `.input()` that sits in a workflow chain receives the
+  previous stage's result instead; see
+  [Composition](/marbles/core/workflows/composition#what-each-stage-receives).
 - **Plain JSON outputs.** Step results must be plain JSON so Marbles can
   persist and replay them. Return ISO strings instead of `Date`, and durable
   IDs (`session.ref`, artifact version ID, commit SHA) instead of live handles.
@@ -85,7 +116,7 @@ to opt out).
 
 ## Hand a result to the next step
 
-A parent step declares the child results it consumes in its `.input()` schema:
+A step declares the earlier results it consumes in its `.input()` schema:
 
 ```ts
 import { step, workflow, workspace } from "@foundry.sh/marbles";
@@ -93,10 +124,12 @@ import { z } from "zod";
 
 const count = step("count-matching")
   .input(z.object({ extension: z.string() }))
-  .output(z.number())
+  .output(z.object({ count: z.number() }))
   .do(async ({ extension }) => {
-    const files = await workspace.current.files();
-    return files.filter((file) => file.path.endsWith(extension)).length;
+    const files = await workspace.files();
+    return {
+      count: files.filter((file) => file.path.endsWith(extension)).length,
+    };
   });
 
 const summarize = step("summarize-count")
@@ -106,16 +139,15 @@ const summarize = step("summarize-count")
 
 export const fileSummary = workflow("file-summary")
   .input(z.object({ extension: z.string() }))
-  .build((input) =>
-    summarize({ count: count({}, { extension: input.extension }) }, input)
-  );
+  .next(count)
+  .next(summarize);
 ```
 
 Run `marbles trigger file-summary --input '{"extension":".ts"}'`.
 
-`summarize(children, literalInput)` always takes **children first, literal
-input second**. Here `count` supplies `count`, and the literal supplies
-`extension`. Putting the same key in both, or supplying a child key omitted
-from the parent's `.input()` schema, fails at load time.
+A step with an `.input()` schema receives the keys it names from the previous
+stage's output and from workflow input. Here `count-matching` returns
+`{ count }`, which supplies `count`, and the workflow input supplies
+`extension`.
 
 Next: [Composition](/marbles/core/workflows/composition).

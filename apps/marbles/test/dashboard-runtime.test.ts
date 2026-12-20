@@ -51,7 +51,7 @@ it("projects real nested runs, logs and trigger provenance, including restored h
       feed.log(`heard ${input.text}`);
       return input.text.toUpperCase();
     });
-  const bang = step()
+  const bang = step("bang")
     .input(z.object({ first: z.string() }))
     .do((input) => {
       feed.log(`heard ${input.first}!`);
@@ -59,9 +59,10 @@ it("projects real nested runs, logs and trigger provenance, including restored h
     });
   const twice = workflow("twice")
     .input(text)
-    .build((input) => bang({ first: shout({}, input) }));
-  const s1 = schedule(twice({}, { text: "hi" })).every("1h");
-  const s2 = schedule(twice({}, { text: "other" })).every("1d");
+    .parallel({ first: shout })
+    .next(bang);
+  const s1 = schedule(twice.with({ text: "hi" })).every("1h");
+  const s2 = schedule(twice.with({ text: "other" })).every("1d");
   const collected = Catalog.collect({
     declarations: [shout, twice, s1, s2],
     source: import.meta.filename,
@@ -190,9 +191,9 @@ it("shows a suspended step as cancelled and keeps its completed prerequisite", a
   const askForReview = step("ask-review")
     .input(z.object({ draft: z.string() }))
     .do((input) => run.ask.question({ title: `Keep ${input.draft}?` }));
-  const review = workflow("review").build(() =>
-    askForReview({ draft: prepare({}) })
-  );
+  const review = workflow("review")
+    .parallel({ draft: prepare })
+    .next(askForReview);
 
   const engine = await startEngine({
     askable: true,

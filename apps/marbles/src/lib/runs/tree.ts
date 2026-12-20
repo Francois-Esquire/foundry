@@ -10,7 +10,7 @@ import type {
   StepRecord,
   WorkflowRecord,
 } from "~/lib/definitions";
-import { isLockedNode, rootLock } from "~/lib/definitions";
+import { rootLock } from "~/lib/definitions";
 import type { Bindings } from "~/lib/definitions/bindings";
 import { DEFINITION_SOURCE } from "~/lib/definitions/handles";
 import { notJson, validate } from "~/lib/definitions/schema";
@@ -24,7 +24,6 @@ import {
   current,
   PAUSE_KIND,
   raceAbort,
-  setupCounters,
   workingDirectory,
 } from "~/lib/runs/scope";
 import {
@@ -273,12 +272,10 @@ async function runBody(
   try {
     outcome = await settle(frame, ctx, scope, () =>
       current.run(store, () =>
-        setupCounters.exit(() =>
-          Promise.resolve(
-            workflowScope === undefined
-              ? invokeStep()
-              : ambient.currentWorkflow.run(workflowScope, invokeStep)
-          )
+        Promise.resolve(
+          workflowScope === undefined
+            ? invokeStep()
+            : ambient.currentWorkflow.run(workflowScope, invokeStep)
         )
       )
     );
@@ -362,7 +359,7 @@ async function runNested(
       .map((each) => `"${nameOfNested(each, key)}"`)
       .join(" → ");
     throw new Error(
-      `${describe(definition, key)}: a workflow cannot be locked inside itself (${chain}); to recurse, call it with .run() from a step`
+      `${describe(definition, key)}: a workflow cannot contain itself (${chain}); to recurse, use run.invoke() from a step`
     );
   }
   const existing = ctx.children
@@ -752,20 +749,9 @@ async function setupTree(
     parentSessions: scope.sessions,
     path,
   });
-  let tree: unknown;
+  let tree: LockedNode;
   try {
-    tree = await current.exit(() =>
-      setupCounters.run(new Map(), () =>
-        ambient.currentWorkflow.run(workflowScope, () =>
-          withinDurableContext(["workflow", ...scope.durablePath(path)], () =>
-            definition.setup(input)
-          )
-        )
-      )
-    );
-    if (!isLockedNode(tree)) {
-      throw new Error(`"${name}": setup must return a locked node`);
-    }
+    tree = definition.setup(input);
   } catch (error) {
     await environment?.dispose("failed");
     throw error;

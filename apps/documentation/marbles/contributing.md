@@ -109,7 +109,7 @@ routes. Keep contributor setup outside the product quickstart.
 
 Start with what the reader will do or understand. Use one term for each
 concept: a definition describes work, a run executes it, a session keeps a
-conversation, and an artifact version keeps output files.
+conversation, and an artifact keeps output files.
 
 Introduce an operation with its input and result, then explain the rules
 needed to use it correctly. Keep setup, failure cases, resource lifetime,

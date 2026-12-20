@@ -1,14 +1,15 @@
 import { canonicalizeJson } from "@foundry/lib/json";
 import { trackCreatedDeclaration } from "~/authoring/runtime";
-import type { AnyDefinition, LockedNode, StepFn } from "~/lib/definitions";
-import { isLockedNode } from "~/lib/definitions";
+import type { AnyDefinition, BoundDefinition, StepFn } from "~/lib/definitions";
 import { MONITOR_META, SCHEDULE_META } from "~/lib/definitions/handles";
 import type { MonitorRecord } from "~/lib/definitions/registry";
+import { isLaunchTarget, launchValues } from "~/lib/runs/launch";
 import { DEFAULT_EVERY, parseAt } from "~/lib/schedule/cadence";
 import type {
   MonitorHandler,
   MonitorRequest,
   MonitorSpec,
+  MonitorTarget,
 } from "~/lib/schedule/monitor";
 import type { CalendarSlot, Schedule, Trigger } from "~/lib/schedule/triggers";
 import { sha256HexSync } from "~/lib/shared/hash";
@@ -63,14 +64,17 @@ export interface CallbackScheduleBuilder {
 
 export function schedule(name: string): CallbackScheduleBuilder;
 export function schedule(
-  target: AnyDefinition | LockedNode | StepFn<Record<string, never>, unknown>
+  target:
+    | AnyDefinition
+    | BoundDefinition<unknown, unknown>
+    | StepFn<Record<string, never>, unknown>
 ): ScheduleBuilder;
 export function schedule(
   target:
     | string
     | StepFn<Record<string, never>, unknown>
     | AnyDefinition
-    | LockedNode
+    | BoundDefinition<unknown, unknown>
 ): ScheduleBuilder | CallbackScheduleBuilder {
   if (typeof target === "string") {
     if (target.trim() === "") {
@@ -87,11 +91,7 @@ export function schedule(
       }),
     };
   }
-  if (
-    typeof target === "function" &&
-    Reflect.get(target, "kind") !== "step" &&
-    Reflect.get(target, "kind") !== "workflow"
-  ) {
+  if (typeof target === "function") {
     const name = `schedule-${sha256HexSync(target.toString()).slice(0, 16)}`;
     const definition = step(name).do(target);
     return {
@@ -99,30 +99,10 @@ export function schedule(
       every: (interval) => scheduled(definition, null, parseAt(interval), true),
     };
   }
-  const node = isLockedNode(target) ? target : undefined;
-  if (node && node.children.length > 0) {
-    throw new Error(
-      "schedule(): a locked tree has children; wrap it in a named workflow first"
-    );
+  if (!isLaunchTarget(target)) {
+    throw new TypeError("schedule(): expected a step or a workflow");
   }
-  const candidate: unknown = node ? node.definition : target;
-  if (
-    candidate === null ||
-    candidate === undefined ||
-    (typeof candidate !== "object" && typeof candidate !== "function")
-  ) {
-    throw new TypeError(
-      "schedule(): expected a step, workflow, or locked node"
-    );
-  }
-  const definition = candidate as AnyDefinition;
-  if (definition.kind !== "step" && definition.kind !== "workflow") {
-    throw new TypeError(
-      "schedule(): expected a step, workflow, or locked node"
-    );
-  }
-  const literal = node?.literal ?? {};
-  const input = Object.keys(literal).length === 0 ? null : literal;
+  const { definition, input } = launchValues(target, "schedule()");
   const create = (trigger: Trigger) => scheduled(definition, input, trigger);
   return {
     at: (slot) => create(parseAt(slot)),
@@ -162,7 +142,7 @@ function scheduled(
 }
 
 export interface MonitorBuilder {
-  do(handler: MonitorHandler): MonitorRecord;
+  do(target: MonitorResponder): MonitorRecord;
   every(interval: string): MonitorBuilder;
   name(key: string): MonitorBuilder;
   request(init: MonitorRequest): MonitorBuilder;
@@ -178,6 +158,27 @@ interface MonitorFields {
   readonly strict?: boolean;
 }
 
+type MonitorResponder =
+  | MonitorHandler
+  | AnyDefinition
+  | BoundDefinition<unknown, unknown>;
+
+function monitorHandler(
+  source: string,
+  given: MonitorResponder
+): MonitorHandler | MonitorTarget {
+  if (typeof given === "function") {
+    return given;
+  }
+  if (!isLaunchTarget(given)) {
+    throw new TypeError(
+      `monitor("${source}").do(): expected a step, a workflow, or a handler`
+    );
+  }
+  launchValues(given, `monitor("${source}").do()`);
+  return given;
+}
+
 export function monitor(source: string): MonitorBuilder {
   if (!source.trim()) {
     throw new Error("monitor(): a source is required");
@@ -186,7 +187,8 @@ export function monitor(source: string): MonitorBuilder {
     ? { kind: "http", url: source }
     : { glob: source, kind: "files" };
   const build = (fields: MonitorFields): MonitorBuilder => ({
-    do(handler) {
+    do(given: MonitorResponder) {
+      const handler = monitorHandler(source, given);
       const trigger = parseAt(fields.every);
       const key =
         fields.key ??

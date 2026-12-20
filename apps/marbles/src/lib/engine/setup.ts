@@ -250,6 +250,7 @@ export function bindingsOf(
       : { emitWorktreeEvent: parts.emitWorktreeEvent }),
     environment: (request) =>
       createRunEnvironment({
+        ...(request.adopt === undefined ? {} : { adopt: request.adopt }),
         ...(request.config === undefined ? {} : { config: request.config }),
         ...(options.defaults === undefined
           ? {}

@@ -3,10 +3,10 @@ import type {
   StandardSchemaV1,
 } from "@standard-schema/spec";
 import type { AnyDefinition } from "~/lib/definitions";
+import { isBoundDefinition } from "~/lib/definitions";
 import { inputKeysOf, jsonSchemaOf } from "~/lib/definitions/schema";
 import { isRecord } from "~/lib/shared/json-data";
 import {
-  isBoundDefinition,
   type PipelineStage,
   type PipelineTarget,
   unwrapTarget,
@@ -266,37 +266,24 @@ function collectPipelineSchemaSources(stages: readonly PipelineStage[]): {
   let forbidsAdditional = false;
 
   for (const [stageIndex, stage] of stages.entries()) {
-    if (stage.kind === "do") {
-      prevProduced = "unknown";
-      prevClosed = false;
-      continue;
-    }
     if (stage.kind === "next") {
-      if (stage.mapper === undefined) {
-        const collected = collectTargetSchemaSource(
-          stage.target,
-          prevProduced,
-          prevClosed,
-          String(stageIndex)
-        );
-        allowAdditional ||= collected.allowAdditional;
-        forbidsAdditional ||= collected.forbidsAdditional;
-        if (collected.source !== undefined) {
-          sources.push(collected.source);
-        }
-      } else {
-        allowAdditional = true;
+      const collected = collectTargetSchemaSource(
+        stage.target,
+        prevProduced,
+        prevClosed,
+        String(stageIndex)
+      );
+      allowAdditional ||= collected.allowAdditional;
+      forbidsAdditional ||= collected.forbidsAdditional;
+      if (collected.source !== undefined) {
+        sources.push(collected.source);
       }
       const nextOutput = outputSchemaInfoOf(unwrapTarget(stage.target));
       prevProduced = nextOutput?.keys ?? "unknown";
       prevClosed = nextOutput?.closed ?? false;
       continue;
     }
-    const entries: readonly (readonly [string, PipelineTarget])[] =
-      stage.kind === "parallel-array"
-        ? stage.branches.map((branch, index) => [String(index), branch])
-        : Object.entries(stage.branches);
-    for (const [key, branch] of entries) {
+    for (const [key, branch] of Object.entries(stage.branches)) {
       const collected = collectTargetSchemaSource(
         branch,
         prevProduced,
@@ -309,10 +296,7 @@ function collectPipelineSchemaSources(stages: readonly PipelineStage[]): {
         sources.push(collected.source);
       }
     }
-    prevProduced =
-      stage.kind === "parallel-record"
-        ? new Set(Object.keys(stage.branches))
-        : new Set<string>();
+    prevProduced = new Set(Object.keys(stage.branches));
     prevClosed = true;
   }
 
@@ -657,7 +641,7 @@ async function validateCompositeInput(
     new Set(explicitKeys ?? [])
   );
   PARSED_SLOT_VALUES.set(merged, parsedSlotValues);
-  RAW_PIPELINE_INPUT.set(merged, base);
+  RAW_PIPELINE_INPUT.set(merged, { ...value, ...base });
   return { value: merged };
 }
 

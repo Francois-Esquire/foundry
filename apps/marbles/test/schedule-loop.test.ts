@@ -4,15 +4,11 @@ import {
   ScheduleDispatch,
   type Schedule as StoredSchedule,
 } from "@foundry/scheduling";
-import {
-  workflow as defineWorkflow,
-  monitor,
-  run,
-  step,
-} from "@foundry.sh/marbles";
+import { monitor, run, step } from "@foundry.sh/marbles";
 import { Catalog } from "@foundry.sh/marbles/lib";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import type { CollectInput } from "~/authoring/catalog";
 import type { Engine } from "~/lib/engine";
 import { runStoreEffect } from "~/lib/runs/records";
@@ -563,9 +559,7 @@ describe("the schedule loop", { timeout: 20_000 }, () => {
       shipped.push(Date.now());
       await new Promise((resolve) => setTimeout(resolve, 3000));
     });
-    const watched = monitor("**/*.md")
-      .every("1s")
-      .do(() => ship({}));
+    const watched = monitor("**/*.md").every("1s").do(ship);
     const collected = Catalog.collect([ship, watched]);
     const engine = await startEngine({
       catalog: collected,
@@ -620,22 +614,22 @@ describe("the schedule loop", { timeout: 20_000 }, () => {
 
     const root = temporaryDirectory("marbles-disp-monitor-");
     writeFileSync(join(root, "guide.md"), "one\n");
-    let flakySetups = 0;
+    let flakyChecks = 0;
     let shipRuns = 0;
     const ship = step("ship").do(() => {
       shipRuns += 1;
       return "shipped";
     });
-    const flaky = defineWorkflow("flaky").build(() => {
-      flakySetups += 1;
-      throw new Error("launch boom");
-    });
-    const watchFlaky = monitor("**/*.md")
-      .name("watch-flaky")
-      .do(() => flaky({}));
-    const watchBusy = monitor("**/*.md")
-      .name("watch-busy")
-      .do(() => ship({}));
+    const flaky = step("flaky")
+      .input(
+        z.object({}).refine(() => {
+          flakyChecks += 1;
+          return false;
+        }, "launch boom")
+      )
+      .do(() => "launched");
+    const watchFlaky = monitor("**/*.md").name("watch-flaky").do(flaky);
+    const watchBusy = monitor("**/*.md").name("watch-busy").do(ship);
     const engine = await startEngine({
       catalog: Catalog.collect([ship, flaky, watchFlaky, watchBusy]),
       print: () => undefined,
@@ -667,12 +661,16 @@ describe("the schedule loop", { timeout: 20_000 }, () => {
       "watch-flaky:1"
     );
     expect(flakyOutcome).toMatchObject({ kind: "settled", outcome: "failed" });
-    expect(flakySetups, "flaky workflow setup called once per tick").toBe(1);
+    expect(flakyChecks, "flaky target input checked once per tick").toBe(1);
     expect(
       await engine.triggers.monitorState("watch-flaky"),
       "launch failure counted once, pending kept for next tick"
     ).toMatchObject({
-      failure: { count: 1, error: "launch boom", stage: "launch" },
+      failure: {
+        count: 1,
+        error: '"flaky" input: launch boom',
+        stage: "launch",
+      },
       pending: { workflow: "flaky" },
     });
 

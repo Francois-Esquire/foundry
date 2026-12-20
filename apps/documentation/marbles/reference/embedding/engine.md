@@ -41,7 +41,7 @@ const engine = new Engine({
 
 engine.define(
   step("inventory").do(
-    async () => (await workspace.current.files()).length
+    async () => (await workspace.files()).length
   )
 );
 
@@ -81,7 +81,7 @@ const count = await launched.result;
 `run(name, input)` and `execute(definition, input)` wait for the result
 instead. Register a definition with `define` to launch it by name.
 `launch(name, input, { idempotencyKey })` (or `{ source }`) starts at most one run per key.
-An authored `enqueue(input, { key })`, `step.enqueue(name, input, { key })`,
+An authored `run.enqueue(target, input, { key })`
 and `marbles trigger <name> --async --key <k>` derive a shared `idempotencyKey` from the definition
 name and key (without setting `source`). This entry's `LaunchOptions` is not
 `@foundry.sh/marbles`' `EnqueueOptions`, which holds only `key`. The
@@ -110,13 +110,13 @@ const repo = await engine.workspaces.load({ path: "/path/to/repo" });
 const session = await engine.agents.session(reviewer, { cwd: repo.root });
 const reply = await session.generate("Review this.");
 const box = await engine.sandboxes.start({ image: "oven/bun:1-slim" });
-const version = await engine.artifacts.write(report, {
+await engine.artifacts.write(report, {
   "report.md": reply.text,
 });
 ```
 
 Inside a step these calls are tied to the step: they replay to the same
-session, sandbox, or version, stop when the step is cancelled, and close when
+session, sandbox, or write, stop when the step is cancelled, and close when
 the run settles. On the engine there is no step, so each call is new, a
 sandbox is yours to close, and whatever is still open closes on `dispose()`.
 `engine.sandboxes.containerOf(box)` returns the container behind a sandbox
@@ -130,11 +130,12 @@ The engine owns its registry:
   words return exactly that, so `engine.define(step("x").do(...))` works.
 - `engine.schedule(record)` registers a schedule; it does not start a clock.
 - `engine.monitor({ key, source, trigger, handler })` registers a monitor
-  for a host to drive.
+  for a host to drive. `handler` is a function, or the step, workflow, or
+  `target.with({ ...input })` to launch on each change.
 - `engine.definition(name)` returns the named step or workflow the engine
   registered, or `undefined`. It leaves out monitors, whose handlers are
-  registered as definitions too. `step.enqueue(name)` and
-  `workflow.enqueue(name)` look names up through it.
+  registered as definitions too. `run.enqueue(name)` and
+  `run.invoke(name)` look names up through it.
 - `engine.definitions()` and `engine.monitors()` read it back;
   `await engine.schedules()` reads the schedules with the triggers agents
   created, read afresh, so one another process created or removed is in or

@@ -6,6 +6,7 @@ import type { AgentDeclaration, DefineAgent } from "~/authoring/instances";
 import {
   agentInstance,
   artifactInstance,
+  lazySandboxHandle,
   promptFields,
   recipeInstance,
   sandboxInstance,
@@ -21,6 +22,7 @@ import { ambient } from "~/lib/async-context";
 import type { ManagerArgs } from "~/lib/definitions/bindings";
 import {
   activeRunArtifact,
+  activeRunEnvironment,
   requireRunArtifact,
 } from "~/lib/definitions/context";
 import { normalizeSettings } from "~/lib/definitions/output";
@@ -37,6 +39,7 @@ import type {
   ArtifactRef,
   ArtifactVersion,
   ArtifactWriteOptions,
+  CurrentSandbox,
   DeferredAgent,
   LatestArtifact,
   LoadedWorkspace,
@@ -69,6 +72,7 @@ import {
   AMBIENT_ARTIFACT_RESOURCE,
   isArtifactDefinition,
 } from "~/lib/runs/artifact";
+import type { RunEnvironment } from "~/lib/runs/environment";
 import { sha256HexSync } from "~/lib/shared/hash";
 import { jsonData } from "~/lib/shared/json-data";
 
@@ -285,7 +289,9 @@ export const agent: AgentResource = Object.assign(
   }
 );
 
-export interface WorkspaceResource extends ScopedWorkspaces, WorkspaceHandle {
+export interface WorkspaceResource
+  extends ScopedWorkspaces,
+    Omit<WorkspaceHandle, "git"> {
   (spec: { readonly path: string }): WorkspaceInstance;
 }
 
@@ -347,12 +353,6 @@ Object.defineProperties(createWorkspace, {
     enumerable: true,
     get: currentWorkspaceHandle,
   },
-  git: {
-    enumerable: true,
-    get() {
-      return currentWorkspaceHandle().git;
-    },
-  },
   load: {
     enumerable: true,
     value(
@@ -377,6 +377,7 @@ export const workspace: WorkspaceResource =
   createWorkspace as WorkspaceResource;
 
 export interface SandboxResource extends Sandboxes {
+  readonly current: CurrentSandbox | null;
   (spec: SandboxSpec): SandboxInstance;
 }
 
@@ -420,6 +421,37 @@ export const sandbox: SandboxResource = Object.assign(
     },
   }
 );
+
+const currentSandboxes = new WeakMap<RunEnvironment, CurrentSandbox>();
+
+function currentSandbox(): CurrentSandbox | null {
+  const environment = activeRunEnvironment();
+  const spec = environment?.sandboxSpec ?? null;
+  if (environment === undefined || spec === null) {
+    return null;
+  }
+  let handle = currentSandboxes.get(environment);
+  if (handle === undefined) {
+    handle = lazySandboxHandle(
+      spec,
+      async () => {
+        const started = await environment.sandbox();
+        if (started === null) {
+          throw new Error("sandbox.current: no sandbox is active for this run");
+        }
+        return started;
+      },
+      () => environment.sandboxState
+    );
+    currentSandboxes.set(environment, handle);
+  }
+  return handle;
+}
+
+Object.defineProperty(sandbox, "current", {
+  enumerable: true,
+  get: currentSandbox,
+});
 
 export interface ArtifactResource
   extends Omit<ScopedArtifacts, "get" | "latest" | "write"> {

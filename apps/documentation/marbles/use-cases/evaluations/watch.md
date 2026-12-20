@@ -8,7 +8,7 @@ replace `.foundry/marbles/skill-evals.ts` with this module. It watches the skill
 file and launches the named evaluation step when its contents change.
 
 ```ts
-import { feed, monitor } from "@foundry.sh/marbles";
+import { feed, monitor, run } from "@foundry.sh/marbles";
 import { evaluateSkill } from "./_eval/evaluate";
 
 export { evaluateSkill };
@@ -16,17 +16,19 @@ export { evaluateSkill };
 export const skillWatch = monitor("skills/review/SKILL.md")
   .name("skill-watch")
   .every("1m")
-  .do(({ files }) => {
+  .do(async ({ files }) => {
     if (files?.removed.length) {
       feed.log.warn("Review skill removed; evaluation needs a skill.");
       return;
     }
-    return evaluateSkill({}, { variant: "candidate", provider: "codex" });
+    await run.enqueue(evaluateSkill, {
+      variant: "candidate",
+      provider: "codex",
+    });
   });
 ```
 
-The handler returns a childless lock of a named step. A bare definition would
-not launch anything. Run `marbles list`, test the monitor with
+The handler enqueues a named step with its input. Run `marbles list`, test the monitor with
 `marbles trigger skill-watch`, then run `marbles start` (or open `marbles`) to
 poll continuously. The first observation includes an existing file,
 so it can launch the first check without an edit.
@@ -49,7 +51,7 @@ modules themselves starts the Marbles process's next engine generation on its ow
 ## Add recurrence deliberately
 
 A scheduled trial can catch provider changes even when files stay the same.
-Export `export const dailyEval = schedule(evaluateSkill({}, { variant: "candidate", provider: "codex" })).every("1d")`
+Export `export const dailyEval = schedule(evaluateSkill.with({ variant: "candidate", provider: "codex" })).every("1d")`
 to the module and import `schedule` when that recurring cost is useful. Rerun
 the baseline under the same conditions before attributing a score change to
 the skill.
@@ -57,7 +59,7 @@ the skill.
 Cap cases, per-step timeout, and improvement attempts. A monitor's polling
 interval does not limit all manually or independently launched trials. Use
 one dispatch path or coordinate claims before adding several producers.
-Pending launches can be redelivered; a failed trial is not automatically
+A launch can be delivered twice; a failed trial is not automatically
 relaunched just because its files are unchanged. See [Monitors](/marbles/core/triggers/monitors#launch-work-from-a-change).
 
 This loop reports evidence. It does not rewrite the watched skill or adopt

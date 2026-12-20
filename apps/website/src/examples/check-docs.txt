@@ -15,9 +15,9 @@ export const checkDocs = step("check-docs").do(async () => {
     "Compare `git diff HEAD` with the README and docs/.",
     { output: z.object({ findings: z.array(finding) }) }
   );
-  const version = await report.write({
+  await report.write({
     "docs.json": JSON.stringify(output, null, 2),
   });
-  await feed.post({ artifact: version, title: "Docs review" });
+  await feed.post({ artifact: report, title: "Docs review" });
   return output.findings;
 });

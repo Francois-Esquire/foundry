@@ -86,14 +86,15 @@ const verdict = step("factory-verdict")
           (blocker) => `- ${blocker.file}: ${blocker.problem}`
         ),
       ].join("\n");
-      const version = await feed.artifact(
-        evidence,
-        { "tests.txt": testResult.output, "verdict.md": body },
-        {
-          body,
-          title: `${task} ${passed ? "verified" : "needs changes"} at ${commit.slice(0, 8)}`,
-        }
-      );
+      const version = await artifact.write(evidence, {
+        "tests.txt": testResult.output,
+        "verdict.md": body,
+      });
+      await feed.post({
+        artifact: evidence,
+        caption: body,
+        title: `${task} ${passed ? "verified" : "needs changes"} at ${commit.slice(0, 8)}`,
+      });
       if (passed) {
         await run.enqueue(
           deliver,

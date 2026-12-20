@@ -327,15 +327,13 @@ describe("PR 2: permissions, approvals, and skill isolation", () => {
         return reply.text;
       });
 
+    const child = step("child-read").do(async () => {
+      const reply = await reader.generate("Inherited read");
+      return reply.text;
+    });
     const inheritedWorkflow = workflow("inherited-workflow")
       .config({ profile: "read-only" })
-      .build(async () => {
-        const child = step("child-read").do(async () => {
-          const reply = await reader.generate("Inherited read");
-          return reply.text;
-        });
-        return await child();
-      });
+      .next(child);
 
     // 1. Read tool allowed by step .config({ profile: "read-only" }) in agent.generate() and workflow inheritance
     const readRun = createFakeLocalDriverEngine({

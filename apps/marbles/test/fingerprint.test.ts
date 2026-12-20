@@ -336,7 +336,7 @@ describe("canonical json", () => {
     const shout = step("shout")
       .input(z.record(z.string(), z.unknown()))
       .do(() => 1);
-    const scheduled = schedule(shout({}, literal)).every("1h");
+    const scheduled = schedule(shout.with(literal)).every("1h");
     const collected = Catalog.collect([shout, scheduled]);
     expect([...collected.schedules.keys()]).toEqual(["shout-09e13586"]);
   });

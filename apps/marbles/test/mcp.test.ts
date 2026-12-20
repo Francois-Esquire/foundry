@@ -91,7 +91,7 @@ export const greet = step("greet").input(z.object({ name: z.string() })).do((inp
   console.error("workflow diagnostic");
   return { greeting: "Hello " + input.name };
 });
-export const greeting = workflow("greeting").input(z.object({ name: z.string() })).build((input) => greet({}, input));`
+export const greeting = workflow("greeting").input(z.object({ name: z.string() })).next(greet);`
   );
   const transport = new RecordedStdioTransport({
     args: ["--no-env-file", resolve("test/fixtures/mcp-host.ts"), source],
@@ -389,7 +389,7 @@ it("starts no daemon and creates no DB when offline, returns daemon_not_running,
     `import { step, workflow } from "@foundry.sh/marbles";
 import { z } from ${JSON.stringify(schemaLibrary)};
 export const greet = step("greet").input(z.object({ name: z.string() })).do((input) => ({ greeting: "Hello " + input.name }));
-export const greeting = workflow("greeting").input(z.object({ name: z.string() })).build((input) => greet({}, input));`
+export const greeting = workflow("greeting").input(z.object({ name: z.string() })).next(greet);`
   );
   const transport = new RecordedStdioTransport({
     args: ["--no-env-file", resolve("src/cli.ts"), "mcp", "--source", source],
@@ -590,7 +590,7 @@ it("serves a workspace the Marbles process hosts, by default and by id", async (
     `import { step, workflow } from "@foundry.sh/marbles";
 import { z } from ${JSON.stringify(schemaLibrary)};
 export const greet = step("greet").input(z.object({ name: z.string() })).do((input) => ({ greeting: "Hello " + input.name }));
-export const greeting = workflow("greeting").input(z.object({ name: z.string() })).build((input) => greet({}, input));`
+export const greeting = workflow("greeting").input(z.object({ name: z.string() })).next(greet);`
   );
   const transport = new RecordedStdioTransport({
     args: ["--no-env-file", resolve("src/cli.ts"), "mcp", "--source", source],

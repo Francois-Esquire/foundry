@@ -32,7 +32,7 @@ async function load(source: string, name = "marbles.config") {
   const file = join(dir, `${name}-${String(counter)}.ts`);
   writeFileSync(
     file,
-    `import { agent, step } from ${JSON.stringify(LIB)};\n${source}`
+    `import { agent, step, workflow } from ${JSON.stringify(LIB)};\n${source}`
   );
   const exports = (await import(pathToFileURL(file).href)) as Record<
     string,
@@ -41,7 +41,7 @@ async function load(source: string, name = "marbles.config") {
   return { exports, file };
 }
 
-it("names steps and agents from their exports cleanly without source maps or typescript", async () => {
+it("names workflows and agents from their exports cleanly without source maps or typescript", async () => {
   const loaded = await load(`
 interface Padding {
   readonly label: string;
@@ -55,7 +55,7 @@ export const beta = agent({ prompt: "Beta." } satisfies { prompt: string });
 
 type Count = { readonly n: number };
 
-export const gamma = step()
+export const gamma = workflow()
   .describe("after a type")
   .do((): Count => ({ n: padding.weight }));
 export const writer = agent({ name: "docs-writer", prompt: "Write." });

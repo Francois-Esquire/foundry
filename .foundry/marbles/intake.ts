@@ -174,20 +174,20 @@ async function dispatchRoute(
   const key = `intake:${task.id}:${String(task.metadata.attempt ?? 1)}`;
   switch (route) {
     case "repo-health":
-      return (await repoHealth.enqueue({}, { key })).id;
+      return (await run.enqueue(repoHealth, {}, { key })).id;
     case "dependency-hygiene":
-      return (await dependencyHygiene.enqueue({}, { key })).id;
+      return (await run.enqueue(dependencyHygiene, {}, { key })).id;
     case "worktree-hygiene":
-      return (await worktreeHygiene.enqueue({ prune: false }, { key })).id;
+      return (await run.enqueue(worktreeHygiene, { prune: false }, { key })).id;
     case "pr-stack":
-      return (await prStack.enqueue({ createTasks: false }, { key })).id;
+      return (await run.enqueue(prStack, { createTasks: false }, { key })).id;
     case "package-audit": {
       const scope = sanitizeScope(task.metadata.scope);
       if (!scope) {
         return null;
       }
       return (
-        await packageAudit.enqueue({ createTasks: false, scope }, { key })
+        await run.enqueue(packageAudit, { createTasks: false, scope }, { key })
       ).id;
     }
     default:
@@ -201,21 +201,13 @@ export const githubIssueIntake = workflow("github-issue-intake")
   )
   .config({ pool: "checks" })
   .do(async () => {
-    const listed = await run.exec(
-      [
-        "gh",
-        "api",
-        "--paginate",
-        "--slurp",
-        `repos/{owner}/{repo}/issues?labels=${encodeURIComponent(INTAKE_LABEL)}&state=open&per_page=100`,
-      ],
-      { throwOnError: false }
-    );
-    if (listed.exitCode !== 0) {
-      throw new Error(
-        `Failed to query GitHub issues: ${listed.stderr.trim() || listed.stdout.trim()}`
-      );
-    }
+    const listed = await run.exec([
+      "gh",
+      "api",
+      "--paginate",
+      "--slurp",
+      `repos/{owner}/{repo}/issues?labels=${encodeURIComponent(INTAKE_LABEL)}&state=open&per_page=100`,
+    ]);
 
     const pages = JSON.parse(listed.stdout) as GitHubRestIssue[][];
     const issues = pages
@@ -281,12 +273,12 @@ export const githubIssueIntake = workflow("github-issue-intake")
 
     const summary = { created, inspected: issues.length, skipped };
     if (created.length > 0) {
-      const version = await artifact.write(
+      await artifact.write(
         "github-issue-intake.json",
         JSON.stringify(summary, null, 2)
       );
       await feed.post({
-        artifact: version,
+        artifact,
         caption: `Queued ${created.length} intake task(s): ${created.map((n) => `#${n}`).join(", ")}`,
         title: `Intake queued ${created.length} task(s)`,
       });
@@ -325,7 +317,6 @@ async function handleQueued(task: Task): Promise<void> {
   await promote(task, "running", { metadata: { runId }, status: "active" });
   feed.log(`Intake routed ${task.id} → ${route} (run ${runId})`);
 
-  // Guard against fast runs that settled before metadata.runId was persisted.
   const current = await run.get(runId);
   if (
     current &&

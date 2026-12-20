@@ -6,6 +6,7 @@ import type {
 import { ambient } from "~/lib/async-context";
 import type {
   ConnectedWorktreePolicy,
+  CurrentSandboxState,
   CutWorktreePolicy,
   ExecutionConfig,
   PermissionProfile,
@@ -23,6 +24,7 @@ import { persistentMetaOf } from "~/lib/managers/sandbox-policy";
 import type { SandboxesManager } from "~/lib/managers/sandboxes";
 import type { WorkspacesManager } from "~/lib/managers/workspaces";
 import type { Ledger } from "~/lib/runs/ledger";
+import { resolvePath } from "~/lib/shared/paths";
 
 export type EnvironmentOutcome =
   | "complete"
@@ -58,43 +60,6 @@ function isConnectedPolicy(
   return "connect" in policy && policy.connect !== undefined;
 }
 
-const WINDOWS_ABSOLUTE = /^[a-zA-Z]:[\\/]/;
-
-function isAbsolutePath(path: string): boolean {
-  return (
-    path.startsWith("/") || path.startsWith("\\") || WINDOWS_ABSOLUTE.test(path)
-  );
-}
-
-function normalizePosix(path: string): string {
-  const absolute = path.startsWith("/");
-  const segments: string[] = [];
-  for (const segment of path.split("/")) {
-    if (segment === "" || segment === ".") {
-      continue;
-    }
-    if (segment === "..") {
-      if (segments.length > 0 && segments.at(-1) !== "..") {
-        segments.pop();
-      } else if (!absolute) {
-        segments.push("..");
-      }
-    } else {
-      segments.push(segment);
-    }
-  }
-  const joined = segments.join("/");
-  if (absolute) {
-    return `/${joined}`;
-  }
-  return joined || ".";
-}
-
-function resolvePath(root: string, target: string): string {
-  const raw = isAbsolutePath(target) ? target : `${root}/${target}`;
-  return normalizePosix(raw.replaceAll("\\", "/"));
-}
-
 function normalizeWorktree(
   value: boolean | WorktreePolicy | undefined
 ): WorktreePolicy | null {
@@ -121,7 +86,23 @@ function sandboxIdOf(
     : undefined;
 }
 
+function sandboxStateOf(own: {
+  readonly handle: SandboxHandle | undefined;
+  readonly inheritedFrom: RunEnvironment | undefined;
+  readonly spec: SandboxDefinition | SandboxSpec | null;
+  readonly starting: boolean;
+}): CurrentSandboxState | null {
+  if (own.spec === null) {
+    return own.inheritedFrom?.sandboxState ?? null;
+  }
+  if (own.handle !== undefined) {
+    return { id: own.handle.id, status: "running" };
+  }
+  return { id: null, status: own.starting ? "starting" : "configured" };
+}
+
 export interface RunEnvironmentDeps {
+  readonly adopt?: WorkspaceWorktree;
   readonly config?: ExecutionConfig;
   readonly defaults?: ExecutionDefaults;
   readonly input?: Readonly<Record<string, unknown>>;
@@ -153,9 +134,11 @@ export interface RunEnvironment {
   readonly sandboxActive: boolean;
   readonly sandboxConfigured: boolean;
   readonly sandboxSpec: SandboxDefinition | SandboxSpec | null;
+  readonly sandboxState: CurrentSandboxState | null;
   sharedInstance(definition: SandboxDefinition): Promise<SandboxHandle>;
   readonly workspace: WorkspaceHandle;
   readonly workspaceRoot: string;
+  readonly workspaces: WorkspacesManager;
   readonly worktree: WorkspaceWorktree | null;
   readonly worktreeOwned: boolean;
 }
@@ -198,10 +181,8 @@ interface ResolvedPolicy {
   readonly workspaceRoot: string;
 }
 
-function resolveEnvironmentPolicy(
-  deps: Pick<RunEnvironmentDeps, "config" | "defaults" | "parent" | "root">
-): ResolvedPolicy {
-  const { config, defaults, parent, root } = deps;
+function resolveEnvironmentPolicy(deps: RunEnvironmentDeps): ResolvedPolicy {
+  const { adopt, config, defaults, parent, root } = deps;
   const sandboxGloballyDisabled = defaults?.sandbox === false;
   const hasOwnWorkspace = config?.workspace !== undefined;
   const workspaceRoot =
@@ -209,17 +190,19 @@ function resolveEnvironmentPolicy(
       ? (parent?.workspaceRoot ?? root)
       : resolvePath(root, config.workspace.path);
   const inheritsWorktree =
-    parent !== undefined && !hasOwnWorkspace && config?.worktree === undefined;
-  const ownWorktreePolicy = inheritsWorktree
-    ? null
-    : normalizeWorktree(
-        config?.worktree === undefined ? defaults?.worktree : config.worktree
-      );
-  const inheritsSandbox =
-    !sandboxGloballyDisabled &&
     parent !== undefined &&
     !hasOwnWorkspace &&
-    config?.worktree === undefined &&
+    adopt === undefined &&
+    config?.worktree === undefined;
+  const ownWorktreePolicy =
+    inheritsWorktree || adopt !== undefined
+      ? null
+      : normalizeWorktree(
+          config?.worktree === undefined ? defaults?.worktree : config.worktree
+        );
+  const inheritsSandbox =
+    !sandboxGloballyDisabled &&
+    inheritsWorktree &&
     config?.sandbox === undefined;
   const ownSandboxSpec =
     sandboxGloballyDisabled || inheritsSandbox
@@ -453,7 +436,7 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
       sameWorkspaceMount(spec, root, workspaceRoot)
     ) {
       throw new Error(
-        `persistent sandbox cannot bind-mount an ephemeral per-run worktree; set worktree: false on "${name}" or pass a non-persistent sandbox template`
+        `persistent sandbox cannot bind-mount an ephemeral per-run worktree; ${deps.adopt === undefined ? `set worktree: false on "${name}"` : "start it outside the worktree.create body"} or pass a non-persistent sandbox template`
       );
     }
   };
@@ -652,6 +635,13 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
   };
 
   const doPrepare = async (): Promise<void> => {
+    if (deps.adopt !== undefined) {
+      activeWorktree = deps.adopt;
+      effectiveCwd = deps.adopt.root;
+      ownsWorktree = true;
+      await trustMountRoot?.(deps.adopt.root);
+      return;
+    }
     if (inheritsWorktree) {
       await parent?.prepare();
       await restoreRecordedCheckout({ connectedOnly: true });
@@ -922,9 +912,10 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
       await preparePromise.catch(() => undefined);
     }
 
-    if (!ownsWorktree) {
+    if (!ownsWorktree || deps.adopt !== undefined) {
       if (activeWorktree !== null && outcome !== "suspended") {
         activeWorktree = null;
+        ownsWorktree = false;
         ledger.set(worktreeLedgerKey, undefined);
       }
       return;
@@ -979,11 +970,20 @@ export function createRunEnvironment(deps: RunEnvironmentDeps): RunEnvironment {
       }
       return inheritsSandbox ? (parent?.sandboxSpec ?? null) : ownSandboxSpec;
     },
+    get sandboxState() {
+      return sandboxStateOf({
+        handle: ownSandboxHandle,
+        inheritedFrom: inheritsSandbox ? parent : undefined,
+        spec: ownSandboxSpec,
+        starting: ownSandboxPromise !== undefined,
+      });
+    },
     sharedInstance,
     get workspace() {
       return workspaces.handleFor(currentCwd(), currentWorktree() ?? undefined);
     },
     workspaceRoot,
+    workspaces,
     get worktree() {
       return currentWorktree();
     },

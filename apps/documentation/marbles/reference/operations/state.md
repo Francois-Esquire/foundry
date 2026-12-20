@@ -64,7 +64,7 @@ stops what an engine that is gone left behind.
                           claim none, since two are alive at once during a switch
   locks/process.break     transient: the process taking over a dead holder's lock
   process.json            what that program is: pid, host "worker", source, start time
-  worktrees/              temporary worktrees cut by `withWorktree`
+  worktrees/              temporary worktrees cut by `worktree.create`
 ```
 
 Files an earlier Marbles kept here and the database now holds
@@ -289,7 +289,7 @@ What Marbles keeps beside each Run (`marbles_workflow_runs`) contains:
   session a step's first `agent.session` returned, the sandbox its first
   `sandboxes.start` returned, and so on. On replay the same call at the same
   position returns the recorded thing.
-- **literals**: the input each node was locked with when the run started.
+- **literals**: the input recorded for each node when the run started.
   A recovered run executes against these, whatever a rebuilt tree or an
   edited module would give.
 - **session**: the run's own session id. Agent sessions opened in the run
@@ -386,9 +386,9 @@ loads.
 
 A launch with a `source` looks for a run of the same name and source and
 records a new one in one database transaction, so two engines sharing the
-database start it once. `.enqueue(input, { key })` on a step or workflow,
-`step.enqueue(name, input, { key })` and `workflow.enqueue(...)`, and
-`marbles trigger <name> --async --key <key>` launch with the key as the `source`.
+database start it once. `run.enqueue(target, input, { key })` with a step, a
+workflow or a name, and `marbles trigger <name> --async --key <key>` launch
+with the key as the `source`.
 
 `get`, `list` and `gaps` on `engine.executions` answer from the engine at
 once: what it changed, and what it last read of other processes' runs, at

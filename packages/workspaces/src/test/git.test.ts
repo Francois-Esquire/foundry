@@ -424,18 +424,11 @@ describe("Git worktrees", () => {
     );
     await createdWithReuse.remove();
 
-    const seen = await repo.withWorktree({ base: "main", home }, (tree) =>
-      Promise.resolve(tree.root)
-    );
-    expect(seen.startsWith(home), "withWorktree body ran in home").toBe(true);
-    await expect(
-      repo.withWorktree({ base: "main", home }, () =>
-        Promise.reject(new Error("body failed"))
-      ),
-      "withWorktree body throws"
-    ).rejects.toThrow("body failed");
-    expect(await repo.worktrees(), "after withWorktree").toEqual([]);
-    expect(await readdir(home), "home after withWorktree").toEqual([]);
+    const homed = await repo.worktree({ base: "main", home });
+    expect(homed.root.startsWith(home), "worktree cut under home").toBe(true);
+    await homed.remove();
+    expect(await repo.worktrees(), "after remove").toEqual([]);
+    expect(await readdir(home), "home after remove").toEqual([]);
   });
 
   it.each([
@@ -544,9 +537,9 @@ describe("Git worktrees", () => {
     expectTypeOf(branched).toExtend<WorkspaceWorktree>();
     await branched.remove();
     const home = await tempDirectory("worktree-home");
-    const seen = await repo.withWorktree({ base: "HEAD", home }, (tree) =>
-      Promise.resolve(tree.root)
-    );
+    const detached = await repo.worktree({ base: "HEAD", home });
+    const seen = detached.root;
+    await detached.remove();
 
     expect(runner.calls, "runner calls").toEqual([
       `${repository}: git show-ref --verify --quiet refs/heads/b`,
@@ -594,7 +587,7 @@ describe("Git worktrees", () => {
     expect(removeAttempts, "only two remove attempts total").toBe(2);
   });
 
-  it("hardens hasBranch, disables repo fsmonitor, protects dirty unmanaged worktrees, and preserves primary body error in withWorktree", async () => {
+  it("hardens hasBranch, disables repo fsmonitor, and protects dirty unmanaged worktrees", async () => {
     const repository = await makeRepository({ "README.md": "hello" });
     const repo = Git.at(repository);
 
@@ -655,23 +648,6 @@ describe("Git worktrees", () => {
       (await repo.worktrees()).map((wt) => wt.root),
       "explicit force removes owned listed worktree"
     ).not.toContain(resolvedUnmanaged);
-
-    const runner = recordingRunner();
-    const failRemoveRepo = Git.at(repository, {
-      run: (cwd, args) => {
-        if (args[0] === "worktree" && args[1] === "remove") {
-          return Promise.reject(new Error("remove failed"));
-        }
-        return runner.run(cwd, args);
-      },
-    });
-    const home = await tempDirectory("with-wt-err");
-    await expect(
-      failRemoveRepo.withWorktree({ home }, () =>
-        Promise.reject(new Error("primary body error"))
-      ),
-      "withWorktree preserves primary body error when remove also fails"
-    ).rejects.toThrow("primary body error");
 
     const oldGitCalls: string[][] = [];
     const oldGitRepo = Git.at("/repo", {

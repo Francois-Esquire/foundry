@@ -52,7 +52,7 @@ marbles list
 marbles trigger leave-work
 ```
 
-`leave-work` saves the current instant in a versioned artifact. If you forgot
+`leave-work` saves the current instant in an artifact. If you forgot
 to mark it, supply the time with an explicit UTC offset:
 
 ```sh
@@ -101,15 +101,16 @@ for different purposes:
 
 - `departures.write(...)` keeps the departure time for the next run without
   posting a Feed entry.
-- `feed.artifact(briefings, files, { body })` saves `briefing.md` and
-  `evidence.json`, then posts the readable report as the Feed entry's body.
-  The entry also records which artifact version it refers to.
+- `artifact.write(briefings, files)` saves `briefing.md` and
+  `evidence.json`. `feed.post({ artifact: briefings, caption, title })` then
+  posts the readable report as the Feed entry's caption and links the
+  briefing just written.
 - The returned `{ incomplete, version }` is the workflow result for callers.
   It does not create another Feed entry.
 
 The evidence file includes the window, profile, source coverage, observations,
-and collector session IDs. Later automations can read that artifact version
-directly. The Feed lets you read the briefing without parsing the evidence JSON.
+and collector session IDs. Later automations can read it by the returned
+version ID. The Feed lets you read the briefing without parsing the evidence JSON.
 
 The Feed report puts requests and blockers first, followed by other changes,
 project context, and coverage. Each observation links to its source. Unknown
@@ -124,7 +125,7 @@ completed stages. A retry can repeat a source read or artifact write. The
 example configures a collection timeout and no automatic retries.
 
 Rerunning the report does not move your departure or mean you have read it.
-It creates another report version. For a fixed replay window or a missed
+It writes another report. For a fixed replay window or a missed
 departure, use explicit inputs:
 
 ```sh

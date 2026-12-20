@@ -48,13 +48,11 @@ afterEach(async () => {
 describe("ambient run, feed, workflow.results, and collapsed domain resources", () => {
   it("exposes failsafe empty-context defaults outside a run and live ambient state inside steps, durable blocks, schedules, and lightweight observers", async () => {
     expect(run.active).toBe(false);
-    expect(run.artifact).toBeNull();
     expect(run.id).toBeNull();
     expect(run.path).toBeNull();
     expect(run.signal).toBeNull();
     expect(run.session).toBeNull();
     expect(run.cwd).toBeNull();
-    expect(workflow.artifact).toBeNull();
     expect(workflow.id).toBeNull();
     expect(workflow.name).toBeNull();
     expect(workflow.input).toBeNull();
@@ -281,12 +279,6 @@ describe("ambient run, feed, workflow.results, and collapsed domain resources", 
 
   it("tracks typed workflow.results durably across DAG steps, repeated invocations, nested workflows, and ask suspensions", async () => {
     const root = temporaryDirectory("marbles-wf-results-");
-    const setupSeen: {
-      readonly id: string | null;
-      readonly input: Readonly<Record<string, unknown>> | null;
-      readonly name: string | null;
-    }[] = [];
-
     const build = step("build")
       .input(z.object({ sha: z.string() }))
       .do(({ sha }) => ({
@@ -299,17 +291,17 @@ describe("ambient run, feed, workflow.results, and collapsed domain resources", 
       .input(z.object({ target: z.string() }))
       .do(({ target }) => `checked:${target}`);
 
-    const makeAnonymousStep = (label: string) => step().do(() => label);
+    const makeLocalStep = (label: string) => step(label).do(() => label);
 
     const workerA = step("worker-a").do(async () => {
-      const local = makeAnonymousStep("from-a");
+      const local = makeLocalStep("from-a");
       await run.invoke(local);
       await run.invoke(local);
       return [...workflow.results.all(local)];
     });
 
     const workerB = step("worker-b").do(async () => {
-      const local = makeAnonymousStep("from-b");
+      const local = makeLocalStep("from-b");
       await run.invoke(local);
       return [...workflow.results.all(local)];
     });
@@ -319,11 +311,11 @@ describe("ambient run, feed, workflow.results, and collapsed domain resources", 
       value: 42,
     }));
 
-    const innerWorkflow = workflow("inner-wf").build(() => innerStep());
+    const innerWorkflow = workflow("inner-wf").next(innerStep);
 
     const sameNameStep = step("shared-label").do(() => "from-step");
-    const sameNameWorkflow = workflow("shared-label").build(() =>
-      step().do(() => "from-workflow")()
+    const sameNameWorkflow = workflow("shared-label").next(
+      step("shared-inner").do(() => "from-workflow")
     );
 
     const finalize = step("finalize")
@@ -379,19 +371,8 @@ describe("ambient run, feed, workflow.results, and collapsed domain resources", 
 
     const release = workflow("release")
       .input(z.object({ sha: z.string() }))
-      .build((input) => {
-        setupSeen.push({
-          id: workflow.id,
-          input: workflow.input,
-          name: workflow.name,
-        });
-        feed.log(`setting up release ${input.sha}`);
-        return finalize({
-          a: workerA(),
-          b: workerB(),
-          built: build({}, { sha: input.sha }),
-        });
-      });
+      .parallel({ a: workerA, b: workerB, built: build })
+      .next(finalize);
 
     const catalog = Catalog.collect([
       build,
@@ -437,11 +418,6 @@ describe("ambient run, feed, workflow.results, and collapsed domain resources", 
     await engine.answer(open.id, "approve");
 
     const output = (await launched.result) as Record<string, unknown>;
-    expect(setupSeen[0]).toMatchObject({
-      input: { sha: "deadbeef" },
-      name: "release",
-    });
-    expect(setupSeen[0]?.id).toMatch(RUN_ID_RE);
     expect(output).toMatchObject({
       allChecks: ["checked:lint", "checked:typecheck"],
       approved: true,
@@ -466,7 +442,9 @@ describe("ambient run, feed, workflow.results, and collapsed domain resources", 
       workerAResults: ["from-a", "from-a"],
       workerBResults: ["from-b"],
     });
-    expect(output.invalidTargetError).toContain("anonymous step target");
+    expect(output.invalidTargetError).toContain(
+      "a target with no name must be a workflow definition"
+    );
     expect(output.wfId).toBe(launched.id);
   });
 });

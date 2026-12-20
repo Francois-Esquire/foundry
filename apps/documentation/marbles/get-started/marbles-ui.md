@@ -31,7 +31,7 @@ Switch top-level views with `Shift` plus the view letter:
   workflow spend and invocation rankings, upcoming triggers, and run history.
 - **Catalog (`Shift+C`).** Every exported step, workflow, and trigger. Press
   `l` to launch any item; definitions with an `.input()` schema open a form.
-- **Feed (`Shift+F`).** Published `feed.result` / `feed.artifact` entries and
+- **Feed (`Shift+F`).** Published `feed.post` entries and
   open `run.ask` prompts waiting for a decision.
 - **Usage (`Shift+U`).** Live subscription limits across signed-in provider
   accounts and per-model list prices (`Tab` switches tabs, `r` refreshes).

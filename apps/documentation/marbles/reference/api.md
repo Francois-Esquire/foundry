@@ -12,23 +12,28 @@ pillars.
 
 ### Top-level authoring entry (`@foundry.sh/marbles`)
 
-Portable, Web-standard entry point exporting **25 runtime values** across eight
-pillars plus error classes (and companion TypeScript types):
+Portable, Web-standard entry point. These are its runtime exports; companion
+TypeScript types ship beside them:
 
 ```ts
 import {
   agent,
   artifact,
   bail,
+  budget,
+  budgetAccount,
   CommandError,
   defineConfig,
   durable,
   feed,
   git,
+  isBudgetAccount,
+  isBudgetDeclaration,
   models,
   monitor,
   observe,
   PromptError,
+  parseGatewayBudget,
   prompt,
   run,
   sandbox,
@@ -55,7 +60,8 @@ import {
 | [Tasks](#tasks) | `tasks` | [Core / Tasks](/marbles/core/tasks) |
 | [Artifacts](#artifacts) | `artifact` | [Core / Artifacts](/marbles/core/artifacts) |
 | [Configuration](#configuration) | `defineConfig` | [Core / Configuration](/marbles/core/configuration) |
-| Errors | `CommandError`, `PromptError`, `TaskError`, `UsageError` | — |
+| Budgets | `budget`, `isBudgetDeclaration`, `budgetAccount`, `isBudgetAccount`, `parseGatewayBudget` | None |
+| Errors | `CommandError`, `PromptError`, `TaskError`, `UsageError` | None |
 
 ### Other package subpaths
 
@@ -78,20 +84,33 @@ import { Output } from "ai";
 ### `step`
 
 ```ts
-step(name?)
+step(name, (input) => result);
+
+step(name)
   .describe(text)
   .input(schema)
   .output(schema)
   .config({ timeout?, retry? })
   .do((input) => result);
 
-step(name?)
+step(name)
   .input(schema)
   .exec(commandTemplateOrFn, optionsOrFn?);
+
+step<Input, Output>(name, (input) => result);
+step<Input, Output>(name).do((input) => result);
 ```
 
-- **Export to register.** `export const myStep = step("my-step").do(...)`. If
-  `name` is omitted, Marbles infers it from the export identifier.
+- **`name` is required.** `step(name, fn)` is the same as `step(name).do(fn)`.
+- **Export to register.** `export const myStep = step("my-step").do(...)`.
+- **Input.** A step with `.input(schema)` receives validated input. A step with
+  no schema that sits in a workflow chain receives the previous stage's result.
+- **Type arguments.** `step<Input, Output>(name, fn)` and
+  `step<Input, Output>(name).do(fn)` type a step that has no schema. They are
+  compile-time only: nothing is validated at run time and nothing is added to
+  a workflow's input schema. Use `.input(schema)` to validate.
+- **Awaiting a step.** Inside a running step or workflow body,
+  `await step("Read diff", () => ...)` runs it as a child step with no input.
 - **`.config(config)`:**
   - `timeout`: duration string (`"30s"`, `"10m"`) or milliseconds.
   - `retry`: `{ maxAttempts, backoff?: { kind: "fixed" | "exponential", initial, factor?, max? }, shouldRetry?(error) }`.
@@ -108,92 +127,67 @@ step(name?)
     `.next(...)`.
   - `myStep.with((input) => ({ ... }))`: derives step input from workflow input
     without executing the step.
-- **Locking:**
-  - `myStep()` or `myStep({}, literalInput)`: locks a leaf node.
-  - `parent({ a: childA(), b: childB() }, literalInput?)`: runs children in
-    **series** (`.series(...)`).
-  - `parent.parallel({ a: childA(), b: childB() }, literalInput?)`: runs
-    children concurrently.
+- **A step is a plain object.** It cannot be called. Compose it with
+  `.next(...)` or `.parallel({ ... })` on a workflow, or run it from a body
+  with `await` or `run.invoke`.
 - **Direct execution & queueing:**
-  - `await myStep.run(input?)`: runs in this process.
-  - `await myStep.enqueue(input?, { key? })`: queues a top-level run,
+  - `await run.invoke(myStep, input?)`: runs in this process.
+  - `await run.enqueue(myStep, input?, { key? })`: queues a top-level run,
     returning `{ id, result }`.
-  - `await step.enqueue<O>(name, input?, { key? })`: enqueues a registered
-    step by name.
+  - `await run.enqueue<O>(name, input?, { key? })`: enqueues a registered
+    step or workflow by name.
 
 ### `workflow`
 
 ```ts
-// Declarative pipeline composition
-export const prePush = workflow("pre-push")
-  .parallel({ lint, review, tests })
-  .next(verdict);
+workflow(name, async () => result);
 
-export const mapped = workflow("mapped")
-  .parallel([lint, tests])
-  .next(verdict, ([lintOut, testsOut], input) => ({
-    lint: lintOut,
-    tests: testsOut,
-  }));
-
-// Inline durable workflow body (or chained after .parallel() / .next())
-export const quick = workflow("quick")
-  .input(schema)
-  .do(async (input) => doWork(input));
-
-export const checked = workflow("checked")
-  .parallel({ lint, tests })
-  .do(async (results, input) => results.lint.exitCode === 0 && results.tests.exitCode === 0);
-
-// Static tree (low-level locked node form)
-export const release = workflow("release", tree);
-export const lazy = workflow("lazy", () => tree);
-
-// Dynamic DAG / tree builder with per-workflow execution environment config
-export const deploy = workflow("deploy")
+workflow(name)
   .describe(text)
   .config({ workspace?, worktree?, sandbox? })
   .input(schema)
-  .build((input) => tree);
+  .parallel({ a, b })
+  .next(target);
+
+workflow(name)
+  .parallel(step("Lint", lint), step("Run tests", test))
+  .next(step("Verdict", (results) => results["Run tests"]));
+
+workflow(name)
+  .input(schema)
+  .do(async (input) => result);
 ```
 
-- **`.parallel([a, b])` / `.parallel({ a, b })`.** Runs step or sub-workflow
-  definitions concurrently without invoking them. Array form infers a tuple
-  `[OutA, OutB]`; object form infers `{ a: OutA; b: OutB }`.
-- **`.next(step, mapper?)` / `.next([a, b, ...])`.** Chains a step, sub-workflow,
-  or sequential array of steps after the previous stage. Without `mapper`, feeds
-  previous stage output and unbound workflow input keys directly; with
-  `mapper: (results, input) => StepInput`, passes previous stage results and
-  original workflow input as two separate parameters. Passing an array runs the
-  steps in series in order, threading each output into the next and returning
-  the last step's output.
-- **`.do(async (input) => ...)` / `.do(async (results, input) => ...)`.** Runs
-  an inline durable step body with full ambient `run`, `workspace`, `agent`,
-  and `tasks` access. Standalone `workflow().do(fn)` takes `(input)` and
-  returns a `WorkflowPipeline` (chainable with `.next(...)`, `.parallel(...)`,
-  or `.do(...)`). Chained `.do(fn)` runs after all preceding stages finish,
-  receiving `(results, input)`.
-- **`.build((input) => tree)`.** Dynamic DAG/tree builder that constructs and
-  returns a `LockedNode` up front from validated `input`. Keep `.build()` pure.
-- **Bottom-up input inference.** Unbound input keys required by composed steps
-  bubble up into the workflow's inferred input type and synthesized runtime
-  schema; incompatible types for the same key fail at compile time.
+A workflow is a chain of `.parallel({ ... })` and `.next(...)` stages, or one
+body. [Composition](/marbles/core/workflows/composition) has worked examples
+of both forms and the rules for what each stage receives.
 
+- **`.input(schema)`.** Declares the workflow's input, which is an object. A
+  schema for a string, a number, or an array is a compile error.
+- **`.parallel({ a, b })`.** Runs a record of steps or workflows concurrently
+  and produces `{ a: OutA; b: OutB }`.
+- **`.parallel(a, b)`.** Takes the branches as arguments and keys the result
+  by each branch's own name. Pass arguments when the step names are the keys
+  you want, and use the record form to choose keys.
+- **`.next(target)`.** Chains one step, workflow, or `.with(...)` binding after
+  the previous stage.
+- **`.do(async (input) => ...)`.** Runs the whole workflow as one durable body.
+  Awaiting a step inside the body runs it as a child step.
+- **`workflow(name, body)`.** The short form of `workflow(name).do(body)` for a
+  workflow with no input.
 - **`.config({ workspace?, worktree?, sandbox? })`.** Configures a shared run
   environment for all steps and nested workflows in the run.
-- **Locking & nesting.** A `WorkflowDefinition` is lockable inside another
-  workflow tree (`checks({ dir: changedPackage() })`); nested steps run under
-  the reserved `$workflow` segment. Cycles are rejected.
-- **Queueing.** `await myWorkflow.run(input?)`,
-  `await myWorkflow.enqueue(input?, { key? })`,
-  `await workflow.enqueue<O>(name, input?, { key? })`.
+- **Nesting.** To use one workflow inside another, pass it to `.next(...)` or
+  `.parallel({ ... })` in a chain, or `await run.invoke(child, input)` in a
+  body; nested steps run under the reserved `$workflow` segment. Cycles are
+  rejected.
+- **Queueing.** `await run.invoke(myWorkflow, input?)`,
+  `await run.enqueue(myWorkflow, input?, { key? })`,
+  `await run.enqueue<O>(name, input?, { key? })`.
 - **Ambient workflow properties** (return `null`/empty outside a workflow):
   - `workflow.id`: `string | null`
   - `workflow.name`: `string | null`
   - `workflow.input`: `Readonly<Record<string, unknown>> | null`
-  - `workflow.workspace`: `WorkspaceHandle | null`
-  - `workflow.worktree`: `WorkspaceWorktree | null`
-  - `await workflow.sandbox()`: `Promise<SandboxHandle | null>`
   - `workflow.results`: `{ get(def), all(def), byName(name), entries() }`
   - `workflow.sessions`: `{ list(), get(id), byAgent(agentOrId), active() }`
   - `workflow.stats`: `{ sessions, agents, turns, tokens, costUsd?, durationMs }`
@@ -208,80 +202,80 @@ All triggers **must be exported** (`export const ...`) to register.
 ### `schedule`
 
 ```ts
-// Target a step, workflow, or childless locked node
 export const morning = schedule(release).at({
   hour: 9,
   minute: 0,
   weekday: ["mon", "tue", "wed", "thu", "fri"],
 });
-export const periodic = schedule(deploy({}, { env: "staging" })).every("30m");
+export const periodic = schedule(deploy.with({ env: "staging" })).every("30m");
 
-// Callback schedule
 export const daily = schedule("daily-check")
   .at({ hour: 8 })
-  .do(async () => { /* ... */ });
+  .do(async () => {
+    feed.log("daily check");
+  });
 ```
 
 - **Intervals.** Positive integer + `"s"` | `"m"` | `"h"` | `"d"`.
 - **Calendar slots.** `{ hour, minute?, weekday? }` in local timezone
   (`weekday`: `"sun" | "mon" | "tue" | "wed" | "thu" | "fri" | "sat"` or array).
-- **Rules.** Target nodes must be childless and named; wrap trees with children
-  in an exported `workflow("name", tree)`.
+- **Targets.** `schedule(target)` takes a named step, a named workflow, or
+  `target.with({ ...input })` to launch it with input. A function passed to
+  `.with(...)` is rejected.
+- **Callbacks.** `schedule(name).at(slot).do(fn)` and
+  `schedule(name).every(interval).do(fn)` schedule a callback under that name.
+  `schedule(fn).at(slot)` and `schedule(fn).every(interval)` take the callback
+  directly, have no `.do`, and get a generated name.
 
 ### `monitor`
 
 ```ts
-// File glob monitor (relative to workspace root)
-export const docsWatch = monitor("docs/**/*.md")
-  .name("docs-watch") // one word; CLI key for `marbles trigger docs-watch`
-  .every("5m")        // default "1m"
-  .do(({ change, files }) => {
-    if (files?.modified.length) return release();
-  });
+monitor(source)
+  .name(key)
+  .every(interval)
+  .request(init)
+  .strict()
+  .retries(count)
+  .do(target);
 
-// HTTP monitor
-export const healthWatch = monitor("https://status.example.com/health")
-  .name("api-health")
-  .request(async () => ({ headers: { Authorization: `Bearer ${process.env.TOKEN}` } }))
-  .strict()           // optional (HTTP only): skip handler on non-2xx/3xx status
-  .retries(3)         // optional: handler retry count before recording failure (default 3)
-  .every("5m")
-  .do(({ change, response }) => {
-    if (change.kind === "http" && response?.status !== 200) {
-      return deploy({}, { env: "staging" });
-    }
-  });
+monitor(source).do(({ change, files, response }) => {});
 ```
 
+- `source` is an `http://` or `https://` URL, or a file glob relative to the
+  workspace root. `.name(key)` sets a one-word key for
+  `marbles trigger <key>`, `.every(interval)` defaults to `"1m"`, and
+  `.request(init)` (HTTP only) takes `RequestInit` options or a function
+  evaluated on every poll. See [Monitors](/marbles/core/triggers/monitors).
 - Redirects follow to the final response, `304` counts as no change, and
   network errors or statuses outside 2xx/3xx record a poll failure (`.strict()`
   skips the handler on bad statuses; without it the handler still runs).
-- `.retries(count)` retries throwing handlers before recording failure state
+- `.retries(count)` (default 3) retries throwing handlers before recording failure state
   (`stage`, `error`, `since`, `count`), shown in the dashboard and MCP view.
-- Returning a childless locked node launches it; returning `undefined` launches
-  nothing.
+- `.do(target)` takes what `schedule(target)` takes, a step, a workflow, or
+  `target.with({ ...input })`, and launches it on every change. A function
+  passed to `.with(...)` is rejected.
+- `.do(handler)` runs the handler on every change. Launch from it with
+  `run.enqueue(...)`. Its return value launches nothing, and returning or
+  awaiting a step or workflow there is an error.
 - Schedules and monitors share one key space; colliding keys fail at load.
 
 ### `observe`
 
 ```ts
-export const onRun = observe(
-  run,
-  (event) => {
-    if (event.type === "run.failed") {
-      feed.log.error("Run failed:", event.data.runId);
-    }
-  },
-  {
-    name: "audit-failures", // optional if exported as named const
-    types: ["run.failed"],  // optional event filter
-    timeout: 5_000,         // optional ms timeout per call (aborts event.signal)
-    retries: 1,             // optional retry count on throw/timeout (default 1)
-    concurrency: 1,         // optional concurrent calls per observer (default 1)
-  }
-);
+observe(source, (event) => result, {
+  name?,
+  types?,
+  tags?,
+  timeout?,
+  retries?,
+  concurrency?,
+});
 ```
 
+- **Options.** `name` (else the export identifier), `types` (event filter),
+  `timeout` (ms per call, aborts `event.signal`), `retries` (default 1), and
+  `concurrency` (default 1). See
+  [Observers](/marbles/core/triggers/observers#declare-and-export-an-observer).
 - **Event shape.** Every delivered `MarblesEvent` has
   `{ id, type, timestamp, scope, data, signal, propagate }`, where `scope` is
   the originating workspace ID, `event.data` holds the domain payload (without
@@ -289,7 +283,10 @@ export const onRun = observe(
   timeout, and `await event.propagate()` adds the nearest enclosing registered
   workspace as a receiver on the same delivery record.
 - **Observable sources.** `tasks`, `run`, `workflow`, `agent`, `artifact`,
-  `sandbox`, `workspace`.
+  `sandbox`, `workspace`, `worktree`.
+- **`tags`.** `tasks` only: `tags: readonly string[]` calls the handler only
+  when a task gains one of the tags. See
+  [React when a task gains a tag](/marbles/core/triggers/observers#react-when-a-task-gains-a-tag).
 - **Execution.** Each observer consumes per-event delivery records over its own
   async generator outside any run (`run.active === false`), stepping aside on
   retry so later events are not blocked. Escalate via `run.enqueue(..., { key })`,
@@ -304,8 +301,7 @@ export const onRun = observe(
 | Member | Outside a run | Inside a run |
 | --- | --- | --- |
 | `run.active` | `false` | `true` |
-| `run.id`, `run.path`, `run.signal`, `run.session`, `run.cwd`, `run.workspace`, `run.worktree` | `null` | Live active run/frame metadata (`run.cwd` tracks active worktrees) |
-| `await run.sandbox()` | `null` | Shared `SandboxHandle` for the active run (lazily started) |
+| `run.id`, `run.path`, `run.signal`, `run.session`, `run.cwd` | `null` | Live active run/frame metadata (`run.cwd` tracks active worktrees) |
 | `run.sessions` / `run.stats` | Empty collection / zeroed stats | Live tracked sessions and token/turn/agent/session totals |
 | `run.exec(argv, opts?)` | Throws | Runs argv array (`{ cwd?, environment?, sandbox?, throwOnError? }`; auto-drills active sandbox, pass `sandbox: false` to opt out) |
 | `run.ask.approval(opts)` | Throws | Suspends the run durably until approved/rejected (`{ approved, note? }`) |
@@ -344,9 +340,7 @@ return bail(reason);
 
 | Member | Behavior |
 | --- | --- |
-| `feed.milestone(entry)` | Emits a Feed milestone entry (`{ title, body?, media? }`; requires active run). |
-| `feed.result(entry)` | Emits a Feed result entry (requires active run). |
-| `feed.artifact(def, files, entry?)` | Writes a new version of `def` and posts a linked Feed result entry (requires active run). |
+| `feed.post(entry)` | Emits a Feed entry and returns `Promise<void>` (`{ title, caption?, milestone?, artifact?, images?, video?, media?, key? }`; requires active run). `milestone: true` records a milestone instead of a result. `artifact` links the entry to an artifact: pass a declared artifact to link what it currently holds, or the `artifact` word for the run's own. |
 | `feed.log(...args)` | Logs to the active run stream (also `.debug`, `.info`, `.warn`, `.error`); falls back to host logging outside a run. |
 
 ---
@@ -381,6 +375,10 @@ export const specialist = agent(
   - `reviewer.generate(input, turnOptions?)`: single turn on a fresh session
     (`{ text, output, usage, result? }`).
   - `reviewer.stream(input, turnOptions?)`: streaming turn (`SessionStream`).
+  - `turnOptions` takes the per-turn settings and `{ cwd }`, the directory the
+    turn's session runs in. It defaults to the current worktree, or the
+    workspace when there is none, and is rejected when the session has a
+    sandbox.
   - `reviewer.session(options?)` / `agent.session(reviewer, options?)`: opens
     a multi-turn `Session` (`{ cwd?, session?, sandbox?, maxTurns?, compaction?, authorization? }`).
   - `reviewer.extend({ provider?, model?, settings?, input? })`: returns a new
@@ -451,78 +449,62 @@ models.available({ provider: "codex", model: "gpt-5.6-sol" });
 ### `workspace`
 
 ```ts
-export const docs = workspace({ path: "../docs" });
-
-export const checkNotes = step("check-notes").do(async () => {
-  const notes = await workspace.readText("notes.md");
-  const loaded = await workspace.load({ path: "../docs" });
-  return { hasNotes: notes !== null, loadedRoot: loaded.root };
-});
+workspace({ path });
+await workspace.load({ path });
 ```
 
 - Operations (available directly on `workspace`, `workspace.current`, declared
   `workspace({ path })`, and `await workspace.load(...)`): `root`, `files()`,
   `entries()`, `read(pathOrId)`, `readText(path)`, `readBytes(path)`,
   `write(path, data)`, `save({ fileId, text, expectedDigest })`,
-  `createFile({ path, text })`, `refresh()`, `scan()`, `summary()`, and `git`
-  (`head`, `isDirty`, `status`, `hasBranch`, `withWorktree`, `worktree`,
-  `worktrees`).
-- `workspace.current` remains available as an alias for the current workspace
-  handle.
+  `createFile({ path, text })`, `refresh()`, `scan()`, `summary()`.
+- A workspace handle (`workspace.current`, a declared `workspace({ path })`, a
+  loaded workspace) also has `git` (`head`, `isDirty`, `status`, `hasBranch`,
+  `worktree`, `worktrees`). The bare `workspace` word does not.
+  Use the top-level `git` word for the current repository.
+- `workspace.current` returns the current workspace as a handle, for passing,
+  storing, or comparing.
 - Observable via `observe(workspace, ...)`.
 
 ### `git`
 
-```ts
-const head = await git.head();
-const dirty = await git.isDirty();
-const exists = await git.hasBranch("feature/x");
-const snapshot = await git.status();
-const active = await git.listWorktrees();
-```
-
 - Ambient Git handle bound to the active workspace or worktree (`root`,
-  `head()`, `isDirty()`, `hasBranch(name)`, `status()`, `listWorktrees()`).
+  `head()`, `isDirty()`, `hasBranch(name)`, `status()`).
 
 ### `worktree`
 
 ```ts
-await using wt = await worktree.create({
-  base: "HEAD",     // optional; defaults to "HEAD"
-  branch: "feat/x", // optional; detached when omitted
-  reuse: true,      // optional; check out existing branch without detached HEAD
-});
-await wt.exec(["bun", "test"]);
-const head = await wt.git.head();
-const dirty = await wt.git.isDirty();
-const files = await wt.files();
+await worktree.create(options?, async (wt) => result);
+await using wt = await worktree.create(options?);
 ```
 
+- Options, all optional: `base` (defaults to `"HEAD"`), `branch` (detached
+  when omitted), and `reuse` (check out an existing branch without a detached
+  HEAD).
+- `worktree.create(options, body)` and `worktree.create(body)` cut a worktree
+  from the current workspace, run `body(wt)` with it as the active checkout
+  (sessions and `run.exec` inside use it as their working directory), remove
+  it when the body returns or throws, and resolve to the body's result.
 - `worktree.create(options?)` returns a `WorktreeHandle` implementing
   `[Symbol.asyncDispose]()` (delegating to an idempotent `remove()`), plus
   `root`, `branch`, `repository`, `git`, `exec(argv, options?)`, and workspace
   file operations (`files()`, `entries()`, `read(...)`, `save(...)`,
   `createFile(...)`, `refresh()`, `registration()`, `scan()`, `summary()`).
-- `worktree.current`: active run/workflow `WorkspaceWorktree | null` (matches
-  `run.worktree`).
+- `worktree.current`: active run/workflow `WorkspaceWorktree | null`.
 - `worktree.list()`: lists active worktrees in the current repository.
+- Observable via `observe(worktree, ...)`.
 
 ### `sandbox`
 
 ```ts
-export const box = sandbox({
-  image: "docker.io/oven/bun:1-slim",
-  mount: ".",            // "." | "none" | WorkspaceInstance
-  access: "read-write",  // "read-write" (default) | "read-only" | "copy-on-write"
-  executable: true,
-  workdir: "/workspace",
-  network: "none",
-  resources: { cpus: 2, memoryBytes: 1024 * 1024 * 1024 },
-});
-
-export const scratch = sandbox({ files: { "main.py": "print(1)" } });
+sandbox({ image?, mount?, access?, executable?, workdir?, network?, resources? });
+sandbox({ files });
 ```
 
+- `mount` is `"."`, `"none"`, or a declared workspace. `access` is
+  `"read-write"` (default), `"read-only"`, or `"copy-on-write"`. `files` seeds
+  a container with no host mount. See
+  [Sandboxes](/marbles/core/environments/sandboxes#declare-a-sandbox).
 - Operations on a `SandboxInstance` (lazily boots container on first call):
   `exec(cmd, opts?)` (returns `{ exitCode, stdout, stderr }`), `filesystem`
   (`readFile`, `writeFile`, `copyIn`, `copyOut`, etc.), `commands`,
@@ -531,6 +513,9 @@ export const scratch = sandbox({ files: { "main.py": "print(1)" } });
   `deleted` and `extract()`), `persistent(opts?)`, `close()`.
 - Static helpers: `sandbox.start(defOrSpec)` and `sandbox.open(id)` return a
   `SandboxHandle` (same facets, with `files` instead of `filesystem`).
+- `sandbox.current`: `CurrentSandbox | null`, a synchronous property holding
+  the sandbox configured for the code that reads it. See
+  [Sandboxes](/marbles/core/environments/sandboxes#the-current-sandbox).
 - Observable via `observe(sandbox, ...)`.
 
 ---
@@ -562,10 +547,21 @@ await tasks.complete(task.id);
 
 ```ts
 export const report = artifact({ name: "weekly-report", type: "text/markdown" });
-const version = await report.write({ "report.md": "# Report" }, { metadata?, replace? });
-const latest = await report.latest(); // { version, text(path), bytes(path) } | undefined
+await report.write({ "report.md": "# Report" }, { metadata?, replace? });
+const latest = await report.latest();
+const text = await latest?.text("report.md");
+
+await artifact.write("notes.md", "# Notes");
+await feed.post({ artifact, title: "Notes" });
 ```
 
+- `report.latest()` resolves to `{ version, text(path), bytes(path) }`, or
+  `undefined` before the first write.
+- The `artifact` word is also the run's own artifact, shared by every step in
+  the run: `artifact.write(path, content)`, `artifact.write(files)`,
+  `artifact.read(path)`, `artifact.readText(path)`, `artifact.files()`,
+  `artifact.id`, `artifact.populated`, `artifact.latest()`, and
+  `artifact.get()`. `artifact.write` requires an active run.
 - Static helpers: `artifact.create(...)`, `artifact.get(ref)`,
   `artifact.latest(ref)`, `artifact.listContents(ref)`,
   `artifact.getContent(versionId)`, `artifact.readFile(versionId, path)`,
@@ -610,17 +606,8 @@ export default defineConfig({
 ## Providers
 
 Marbles detects [installed harnesses](/marbles/core/agents/providers#built-in-providers)
-automatically. Register API gateways in `.foundry/marbles/index.ts`.
-
-```ts
-import { defineConfig } from "@foundry.sh/marbles";
-import { gateway } from "@foundry.sh/marbles/providers/gateway";
-import { vercel } from "@foundry.sh/marbles/providers/vercel";
-
-export default defineConfig({
-  providers: [vercel, gateway],
-});
-```
+automatically. Register API gateways such as `vercel` and `gateway` in the
+`providers` field of [Configuration](#configuration).
 
 Define a custom provider plugin with `defineProvider` from
 `@foundry.sh/marbles/providers` and pass it in `providers`. See

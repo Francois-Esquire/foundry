@@ -8,8 +8,7 @@ at a local calendar slot (`.at(...)`).
 
 ## Schedule a step or workflow
 
-Pass a named step, workflow, or childless locked node with literal input, then
-export the schedule:
+Pass a named step or workflow, then export the schedule:
 
 ```ts
 import { feed, schedule, step } from "@foundry.sh/marbles";
@@ -22,16 +21,16 @@ export const heartbeat = step("heartbeat").do(() => {
 export const everyHalfMinute = schedule(heartbeat).every("30s");
 ```
 
-With input, pass a childless locked node:
+With input, pass `target.with({ ...input })`:
 
 ```ts
 export const stagingDeploy = schedule(
-  deploy({}, { env: "staging" })
+  deploy.with({ env: "staging" })
 ).every("30m");
 ```
 
-A locked tree with children cannot be passed directly to `schedule(...)`. Wrap
-it in an exported `workflow("name", tree)` first.
+The input must be values. A function passed to `.with(...)` is rejected,
+because a schedule has no workflow input for it to read.
 
 ## Calendar slots and intervals
 
@@ -52,7 +51,7 @@ export const weekdayMorning = schedule(release).at({
 ## Callback schedules
 
 For lightweight scheduled logic that does not need a separate exported `step`,
-pass a name (or callback directly) and attach `.do(fn)`:
+pass a name, set the cadence, and attach `.do(fn)`:
 
 ```ts
 import { durable, feed, schedule, workspace } from "@foundry.sh/marbles";
@@ -61,7 +60,7 @@ export const dailyCheck = schedule("daily-check")
   .at({ hour: 8 })
   .do(async () => {
     const count = await durable("count-files", async () => {
-      const files = await workspace.current.files();
+      const files = await workspace.files();
       return files.length;
     });
     feed.log("Workspace files:", count);
@@ -71,6 +70,10 @@ export const dailyCheck = schedule("daily-check")
 Callback schedules run with full ambient [`run`](/marbles/core/runtime/execution),
 [`feed`](/marbles/core/runtime/feed), and [`durable`](/marbles/core/runtime/durability)
 support.
+
+You can also pass the callback itself, as in `schedule(fn).every("1h")`. That
+form has no `.do`, and Marbles generates the schedule's name from the
+callback's source.
 
 ## Cadence and overlap guarantees
 

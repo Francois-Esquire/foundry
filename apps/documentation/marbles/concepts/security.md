@@ -27,8 +27,8 @@ real boundary below.
 
 | Risk level | Environment | What it protects |
 | --- | --- | --- |
-| Read-only check on a trusted repo | Default `workspace.current` | Nothing isolated; fastest for lint, tests, and inspection. |
-| Agent editing code or running Git | Git worktree (`worktree: true` or `withWorktree`) | Keeps your working directory and checked-out branch untouched. Shares the repo `.git` directory and runs as your host user. |
+| Read-only check on a trusted repo | Default `workspace` | Nothing isolated; fastest for lint, tests, and inspection. |
+| Agent editing code or running Git | Git worktree (`worktree: true` or `worktree.create`) | Keeps your working directory and checked-out branch untouched. Shares the repo `.git` directory and runs as your host user. |
 | Untrusted code, third-party scripts, or autonomous fixes | `sandbox(...)` | Isolates commands and agent sessions inside a container. |
 
 Sandboxes start with conservative defaults:

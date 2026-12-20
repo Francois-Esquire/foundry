@@ -60,6 +60,7 @@ import type {
   AgentLike,
   AgentRoute,
   Agents,
+  AgentTurnOptions,
   OutputSpec,
   ResolvedOutput,
   SandboxAgentOptions,
@@ -71,7 +72,6 @@ import type {
   SessionReply,
   SkillSet,
   TurnInput,
-  TurnOptions,
 } from "~/lib/definitions/types";
 import { withinDurableContext } from "~/lib/durable";
 import { executionArgs } from "~/lib/durable/execution";
@@ -196,12 +196,12 @@ export interface AgentTurns {
   generate<OUTPUT extends OutputSpec>(
     definition: AgentLike<Output.Output>,
     input: TurnInput,
-    options?: TurnOptions<OUTPUT>
+    options?: AgentTurnOptions<OUTPUT>
   ): Promise<SessionReply<ResolvedOutput<OUTPUT>>>;
   stream<OUTPUT extends OutputSpec>(
     definition: AgentLike<Output.Output>,
     input: TurnInput,
-    options?: TurnOptions<OUTPUT>
+    options?: AgentTurnOptions<OUTPUT>
   ): SessionStream<ResolvedOutput<OUTPUT>>;
 }
 
@@ -1907,8 +1907,9 @@ export class AgentsManager implements Agents {
           return replyOf(replayed);
         }
         try {
-          const session = await turn.session();
-          const reply = await session.generate(input, options);
+          const { cwd, ...turnOptions } = options ?? {};
+          const session = await turn.session(cwd);
+          const reply = await session.generate(input, turnOptions);
           turn.record(reply);
           return reply;
         } finally {
@@ -1923,7 +1924,8 @@ export class AgentsManager implements Agents {
             return replayedStream(replyOf(replayed));
           }
           try {
-            const stream = (await turn.session()).stream(input, options);
+            const { cwd, ...turnOptions } = options ?? {};
+            const stream = (await turn.session(cwd)).stream(input, turnOptions);
             Promise.all([stream.message, stream.output])
               .then(([message]) => turn.record(message))
               .catch(() => undefined)
@@ -1995,8 +1997,11 @@ export class AgentsManager implements Agents {
         );
         return messages.find((message) => message.id === recorded.message);
       },
-      session: async () => {
-        const drilled = await drillSessionOptions({}, args);
+      session: async (cwd?: string) => {
+        const drilled = await drillSessionOptions(
+          cwd === undefined ? {} : { cwd },
+          args
+        );
         validateSessionOptions(drilled);
         return openSession(this.#deps, site, definition, drilled, agentId);
       },

@@ -13,6 +13,7 @@ import { afterEach, expect, it } from "vitest";
 import { step, workflow } from "~/authoring/builder";
 import { feed } from "~/authoring/feed";
 import { agent } from "~/authoring/resources";
+import { run as ambientRun } from "~/authoring/run";
 import type { Engine } from "~/lib/engine";
 import type { DirectUsageFact, RunUsageFact, UsageCost } from "~/lib/usage";
 import { filterLogs, operatingLogs } from "~/tui/state/operating-model";
@@ -229,7 +230,7 @@ it("projects recorded turns onto real runs and steps, and catalog origins onto t
   const outer = step("outer").do(async () => {
     const session = await reviewer.session();
     await session.generate("first");
-    return await nested.run();
+    return await ambientRun.invoke(nested);
   });
   const engine = await startEngine({
     collect: { declarations: [reviewer, nested, outer], source: THIS_FILE },
@@ -410,10 +411,7 @@ it("after a restart, a malformed leaf in a run's document makes that run's, its 
     });
 
     const second = await startEngine(
-      durable([
-        step("priced").do(() => undefined),
-        step("other").do(() => undefined),
-      ])
+      durable([step("priced").do(() => undefined), step("other").do(() => "")])
     );
     engines.push(second);
     const records = await second.readUsage();
@@ -600,7 +598,7 @@ it("an unattributed turn counts in the workspace and its agent's totals, and is 
   expect(costCell(workflowTotal("during"))).toBe("~$1.00+?");
 });
 
-it("a workflow's setup lines stay in Logs with their run and no step; body lines appear once with their step; neither is Marbles' own", async () => {
+it("a workflow's mapper lines stay in Logs with their run and no step; body lines appear once with their step; neither is Marbles' own", async () => {
   const diagnostics = new Diagnostics();
   const statuses: string[] = [];
   const output = hostOutput(diagnostics, (line) => statuses.push(line));
@@ -609,11 +607,13 @@ it("a workflow's setup lines stay in Logs with their run and no step; body lines
     feed.log("[worker] body");
     return 1;
   });
-  const flow = workflow("flow").build(() => {
-    feed.log("plain setup");
-    feed.log("[worker] setup");
-    return body({});
-  });
+  const flow = workflow("flow").next(
+    body.with(() => {
+      feed.log("plain setup");
+      feed.log("[worker] setup");
+      return {};
+    })
+  );
   const engine = await startEngine({
     collect: [body, flow],
     log: output.log,

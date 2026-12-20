@@ -3,9 +3,7 @@ import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { ExecutionConfig } from "~/lib/definitions/types";
 
 export type StepFn<I, O> = (input: I) => O | Promise<O>;
-export type SetupFn<I, O = unknown> = (
-  input: I
-) => LockedNode<O> | Promise<LockedNode<O>>;
+export type SetupFn<I, O = unknown> = (input: I) => LockedNode<O>;
 
 export interface LockedNode<O = unknown> {
   readonly __output?: O;
@@ -24,7 +22,7 @@ export interface LockedNode<O = unknown> {
   readonly parsed?: boolean;
 }
 
-export interface Shared {
+interface Shared {
   readonly description?: string;
   readonly input?: StandardSchemaV1;
   readonly name?: string;
@@ -68,12 +66,45 @@ export function isNamed(
   return definition.name !== undefined;
 }
 
-export function isLockedNode(value: unknown): value is LockedNode {
+export const BOUND_DEFINITION = Symbol.for("marbles.definition.bound");
+
+export interface BoundDefinition<R = Record<string, never>, O = unknown> {
+  readonly __input?: readonly [R];
+  readonly __output?: O;
+  readonly binding:
+    | {
+        readonly kind: "literal";
+        readonly values: Readonly<Record<string, unknown>>;
+      }
+    | {
+        readonly fn: (
+          input: never
+        ) =>
+          | Readonly<Record<string, unknown>>
+          | Promise<Readonly<Record<string, unknown>>>;
+        readonly kind: "mapper";
+      };
+  readonly definition: AnyDefinition;
+  readonly [BOUND_DEFINITION]: true;
+}
+
+export function isBoundDefinition(value: unknown): value is BoundDefinition {
   return (
-    typeof value === "object" &&
-    value !== null &&
-    "kind" in value &&
-    value.kind === "node"
+    typeof value === "object" && value !== null && BOUND_DEFINITION in value
+  );
+}
+
+export function isDefinition(value: unknown): value is AnyDefinition {
+  if (typeof value !== "object" || value === null || !("kind" in value)) {
+    return false;
+  }
+  if (value.kind === "step") {
+    return "fn" in value && typeof value.fn === "function";
+  }
+  return (
+    value.kind === "workflow" &&
+    "setup" in value &&
+    typeof value.setup === "function"
   );
 }
 

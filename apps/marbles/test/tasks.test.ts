@@ -215,7 +215,7 @@ describe("tasks", () => {
     const writer = step("waking-writer").do(async () => {
       ids.writer = run.id ?? "";
       await tasks.create({ title: "Trigger" });
-      return await nested.run();
+      return await run.invoke(nested);
     });
     const triggerObs = observe(
       tasks,
@@ -224,7 +224,7 @@ describe("tasks", () => {
           event.data.tasks.some((delta) => delta.after?.title === "Trigger")
         ) {
           ids.handler = current.getStore()?.scope.id ?? "outside any run";
-          asked.run().catch(() => undefined);
+          run.invoke(asked).catch(() => undefined);
         }
       },
       { name: "trigger" }
@@ -235,7 +235,7 @@ describe("tasks", () => {
     await first.start();
     await new Promise((done) => setTimeout(done, 0));
 
-    await expect(writer.run()).resolves.toBe("nested");
+    await expect(run.invoke(writer)).resolves.toBe("nested");
     expect(ids.nested).toBe(ids.writer);
     const suspended = await vi.waitFor(async () => {
       const found = (await first.runs()).find(
@@ -295,7 +295,7 @@ describe("tasks", () => {
     });
     const outer = host(temporaryDirectory("marbles-tasks-"));
     await outer.start();
-    const builderRun = await builder.run();
+    const builderRun = await run.invoke(builder);
     if (inner === undefined) {
       throw new Error("unreachable");
     }
@@ -303,14 +303,82 @@ describe("tasks", () => {
     await new Tasks({ store: inner.taskStore }).create({ title: "Outside" });
     await vi.waitFor(() => expect(seen).toHaveLength(1));
     const store = inner.taskStore;
-    await step("inner-writer")
-      .do(async () => {
+    await run.invoke(
+      step("inner-writer").do(async () => {
         await new Tasks({ store }).create({ title: "Inside" });
       })
-      .run();
+    );
     await vi.waitFor(() => expect(seen).toHaveLength(2));
     expect(seen).toEqual(["outside any run", "outside any run"]);
     expect(seen).not.toContain(builderRun);
+  });
+
+  it("hands an observer with tags only the tasks that gained one", async () => {
+    const seen: { scope: string; titles: (string | undefined)[] }[] = [];
+    const either: (string | undefined)[][] = [];
+    const staged = observe(
+      tasks,
+      (event) => {
+        expect(event.type).toBe("tasks.changed");
+        expect(event.signal).toBeInstanceOf(AbortSignal);
+        expect(event.propagate).toBeTypeOf("function");
+        seen.push({
+          scope: event.scope,
+          titles: event.data.tasks.map((delta) => delta.after?.title),
+        });
+      },
+      { name: "staged", tags: ["review"] }
+    );
+    const eitherStage = observe(
+      tasks,
+      (event) => {
+        either.push(event.data.tasks.map((delta) => delta.after?.title));
+      },
+      { name: "either", tags: ["review", "ship"] }
+    );
+    const batchSizes: number[] = [];
+    const unfiltered = observe(
+      tasks,
+      (event) => {
+        batchSizes.push(event.data.tasks.length);
+      },
+      { name: "unfiltered" }
+    );
+    const state = machine.workspace();
+    const engine = host(state, false, [staged, eitherStage, unfiltered]);
+    await engine.start();
+
+    const plain = await tasks.create({ title: "Plain" });
+    await tasks.update(plain.id, { tags: ["review"] });
+    await tasks.update(plain.id, { title: "Plain again" });
+    await tasks.update(plain.id, { tags: ["review", "ship"] });
+    await tasks.create({ tags: ["review"], title: "Born" });
+    await tasks.create([
+      { tags: ["review"], title: "Tagged" },
+      { title: "Untagged" },
+    ]);
+    await tasks.delete(plain.id);
+
+    await vi.waitFor(() => expect(batchSizes).toEqual([1, 1, 1, 1, 1, 2, 1]));
+    await vi.waitFor(() => expect(either).toHaveLength(4));
+    await vi.waitFor(() => expect(seen).toHaveLength(3));
+    expect(seen, "review only").toEqual([
+      { scope: engine.workspaceId, titles: ["Plain"] },
+      { scope: engine.workspaceId, titles: ["Born"] },
+      { scope: engine.workspaceId, titles: ["Tagged"] },
+    ]);
+    expect(either, "review or ship").toEqual([
+      ["Plain"],
+      ["Plain again"],
+      ["Born"],
+      ["Tagged"],
+    ]);
+    const probe = machine.records(state);
+    try {
+      expect(await probe.deliveries.failed(), "nothing failed").toEqual([]);
+    } finally {
+      await probe.close();
+    }
   });
 
   it("observe takes a source, a handler, and how the observer is named and what it is handed", () => {
@@ -410,6 +478,13 @@ describe("tasks", () => {
       name: "bad",
       types: ["nope"],
     });
+    expect(() =>
+      // @ts-expect-error tags is only for the tasks source.
+      observe(workflow, () => undefined, { name: "tagged", tags: ["x"] })
+    ).toThrow("`tags` is only for the `tasks` source");
+    expect(() =>
+      observe(tasks, () => undefined, { name: "none", tags: [] })
+    ).toThrow("at least one tag");
     const unnamed = observe(tasks, () => undefined);
     expect(() => Catalog.collect([unnamed])).toThrow("name this observer");
     const dup = observe(tasks, () => undefined, { name: "typed" });

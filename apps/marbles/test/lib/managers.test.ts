@@ -258,10 +258,14 @@ describe("workspaces", () => {
 
       const seen: string[] = [];
       await current.run({ ...a, bindings: NO_BINDINGS, cwd: repo }, () =>
-        workspaces.current.git.withWorktree({ base: "main" }, (worktree) => {
-          seen.push(current.getStore()?.cwd ?? "");
-          return Promise.resolve(worktree.root);
-        })
+        manager.inWorktree(
+          workspaces.current.git,
+          { base: "main" },
+          (worktree) => {
+            seen.push(current.getStore()?.cwd ?? "");
+            return Promise.resolve(worktree.root);
+          }
+        )
       );
       expect(seen).toHaveLength(1);
       expect(seen[0]).not.toBe(repo);
@@ -281,14 +285,16 @@ describe("workspaces", () => {
     const catalogue = createWorkspaces().extend(git());
     const worktreeHome = join(tmp, "state", "worktrees");
     try {
-      const workspaces = new WorkspacesManager({
+      const manager = new WorkspacesManager({
         catalogue,
         ensureDir: ensureWorktreeDir,
         gitAt: nodeGitAt(),
         root: repo,
         worktreeHome,
-      }).scoped(args(repo));
-      const root = await workspaces.current.git.withWorktree(
+      });
+      const workspaces = manager.scoped(args(repo));
+      const root = await manager.inWorktree(
+        workspaces.current.git,
         { base: "main" },
         (worktree) => Promise.resolve(worktree.root)
       );
@@ -297,7 +303,7 @@ describe("workspaces", () => {
 
       const cut = await workspaces.current.git.worktree({ base: "main" });
       expect(cut.root.startsWith(home)).toBe(true);
-      const nested = await cut.withWorktree({ base: "main" }, (inner) =>
+      const nested = await manager.inWorktree(cut, { base: "main" }, (inner) =>
         Promise.resolve(inner.root)
       );
       expect(nested.startsWith(home)).toBe(true);

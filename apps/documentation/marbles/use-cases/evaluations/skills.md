@@ -51,9 +51,9 @@ marbles trigger skill-eval --input '{"variant":"baseline","provider":"codex"}'
 marbles trigger skill-eval --input '{"variant":"candidate","provider":"codex"}'
 ```
 
-Each completed run writes a `Skill evaluation trials` artifact version with the exact
+Each completed run writes the `Skill evaluation trials` artifact with the exact
 skill text, cases, replies, grades, session references, and reported usage.
-The same `feed.artifact(...)` call posts a Feed summary of which cases passed
+The `feed.post(...)` call that follows posts a Feed summary of which cases passed
 or failed. Read that summary to spot failures; use the artifact files for the
 detailed comparison. [Artifacts](/marbles/core/artifacts) and the [Feed](/marbles/core/runtime/feed)
 explains why both are retained.

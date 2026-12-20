@@ -1,6 +1,8 @@
 import type { SessionRecord } from "@foundry/agents/session";
 import { agentSessions } from "@foundry/agents/store/tables";
-import type { Artifact } from "@foundry/artifacts";
+import { type Artifact, Artifacts } from "@foundry/artifacts";
+import { blobFiles } from "@foundry/artifacts/node";
+import { SqliteArtifactStore } from "@foundry/artifacts/store/sqlite";
 import { artifacts as artifactRows } from "@foundry/artifacts/store/tables";
 import { storableText } from "@foundry/lib/sqlite";
 import { makeSqliteQueueStore } from "@foundry/queue/store/sqlite";
@@ -20,6 +22,7 @@ import { tasks as taskTable } from "@foundry/tasks/store/tables";
 import { and, eq, sql } from "drizzle-orm";
 import { asBusy } from "~/database/busy";
 import { readExecution } from "~/database/executions";
+import { artifactBlobs } from "~/database/local-artifacts";
 import {
   artifactRecords,
   sandboxRecords,
@@ -54,6 +57,7 @@ interface LiveRunHost {
 
 interface ResourceCommandDeps {
   readonly acceptWorkspace: (id: string) => boolean;
+  readonly artifacts: string;
   readonly database: StoreDatabase;
   readonly getHost: (id: string) => LiveRunHost | undefined;
   readonly hosted: ReadonlyMap<string, WorkspaceSummary>;
@@ -64,6 +68,7 @@ type ResourceCommandHandlers = Pick<
   CommandHandlers,
   | "artifacts.get"
   | "artifacts.list"
+  | "artifacts.read"
   | "runs.get"
   | "runs.list"
   | "sandboxes.get"
@@ -127,6 +132,26 @@ function uniqueMatch<T>(
   );
 }
 
+function encodedContent(bytes: Uint8Array): {
+  readonly content: string;
+  readonly encoding: "base64" | "utf8";
+} {
+  try {
+    return {
+      content: new TextDecoder("utf-8", {
+        fatal: true,
+        ignoreBOM: true,
+      }).decode(bytes),
+      encoding: "utf8",
+    };
+  } catch {
+    return {
+      content: Buffer.from(bytes).toString("base64"),
+      encoding: "base64",
+    };
+  }
+}
+
 function pageSizeOf(limit: number | undefined): number {
   return Math.min(limit ?? DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT);
 }
@@ -170,7 +195,14 @@ async function runTaskRead<T>(work: () => Promise<T>): Promise<T> {
 export function resourceCommands(
   deps: ResourceCommandDeps
 ): ResourceCommandHandlers {
-  const { acceptWorkspace, database, getHost, hosted, registry } = deps;
+  const {
+    acceptWorkspace,
+    artifacts: artifactsDir,
+    database,
+    getHost,
+    hosted,
+    registry,
+  } = deps;
 
   async function taskScope(id: string): Promise<string | undefined> {
     const rows = await asBusy(() =>
@@ -407,12 +439,13 @@ export function resourceCommands(
   }
 
   return {
-    async "artifacts.get"({ id, workspace }) {
+    async "artifacts.get"({ id, include = [], workspace }) {
       assertAcceptedWorkspace(workspace);
       const match = await locate("artifact", id, workspace);
       const files = await viewFor(match.workspaceId).artifactFiles(
-        id,
-        match.workspaceId
+        match.value.contentId,
+        match.workspaceId,
+        { blobs: include.includes("blobs") }
       );
       return {
         files: [...files],
@@ -432,6 +465,43 @@ export function resourceCommands(
         cursor,
         limit
       );
+    },
+    async "artifacts.read"({ id, path, workspace }) {
+      assertAcceptedWorkspace(workspace);
+      const { value: artifact, workspaceId } = await locate(
+        "artifact",
+        id,
+        workspace
+      );
+      const { contentId } = artifact;
+      const file =
+        contentId === null
+          ? null
+          : await asBusy(() =>
+              new Artifacts({
+                files: blobFiles(artifactBlobs(artifactsDir, workspaceId)),
+                store: new SqliteArtifactStore({
+                  database,
+                  scope: workspaceId,
+                }),
+              }).readFile(contentId, path)
+            );
+      if (file === null) {
+        const paths = (
+          await viewFor(workspaceId).artifactFiles(contentId, workspaceId)
+        ).map((entry) => entry.path);
+        throw new DaemonCommandError(
+          "not_found",
+          `artifact "${id}" has no file "${path}"`,
+          {
+            hint:
+              paths.length === 0
+                ? "it has no files"
+                : `files: ${paths.join(", ")}`,
+          }
+        );
+      }
+      return { ...encodedContent(file.blob), id, path, workspaceId };
     },
     async "runs.get"({ id, workspace }) {
       assertAcceptedWorkspace(workspace);

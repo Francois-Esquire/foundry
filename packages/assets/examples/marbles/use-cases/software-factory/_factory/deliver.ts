@@ -4,7 +4,7 @@ import { sendBack } from "./revise";
 import { changeInput } from "./work";
 
 const candidate = changeInput.extend({ evidence: z.string() });
-const decision = z.object({ approved: z.boolean(), note: z.string() });
+const decided = candidate.extend({ approved: z.boolean(), note: z.string() });
 
 const approve = step("factory-approve")
   .input(candidate)
@@ -18,10 +18,10 @@ const approve = step("factory-approve")
   });
 
 const ship = step("factory-ship")
-  .input(candidate.extend({ decision }))
-  .do(async ({ branch, commit, decision: outcome, task }) => {
-    if (!outcome.approved) {
-      await sendBack(task, `Declined at review: ${outcome.note}`);
+  .input(decided)
+  .do(async ({ approved, branch, commit, note, task }) => {
+    if (!approved) {
+      await sendBack(task, `Declined at review: ${note}`);
       return { shipped: false };
     }
     const destination = `refs/heads/${branch}`;
@@ -60,4 +60,5 @@ const ship = step("factory-ship")
 
 export const deliver = workflow("factory-deliver")
   .input(candidate)
-  .build((input) => ship({ decision: approve({}, input) }, input));
+  .next(approve)
+  .next(ship);

@@ -21,10 +21,6 @@ export interface WorkspaceGit {
   ): Promise<WorkspaceWorktree>;
   readonly root: string;
   status(): Promise<GitSnapshot>;
-  withWorktree<T>(
-    options: WorktreeOptions,
-    body: (worktree: WorkspaceWorktree) => Promise<T>
-  ): Promise<T>;
   worktree(options?: WorktreeOptions): Promise<WorkspaceWorktree>;
   worktrees(): Promise<readonly WorkspaceWorktree[]>;
 }

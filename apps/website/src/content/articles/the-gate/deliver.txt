@@ -16,7 +16,9 @@ const approve = step("approve")
       body: `Branch ${branch}. The checks and both reviews passed on this commit. Approval pushes it.`,
       title: `Ship "${title}" at ${commit.slice(0, 8)}?`,
     });
-    return { approved: answer.approved, note: answer.note ?? "" };
+    return {
+      decision: { approved: answer.approved, note: answer.note ?? "" },
+    };
   });
 
 const ship = step("ship")
@@ -45,4 +47,5 @@ const ship = step("ship")
 
 export const deliver = workflow("deliver")
   .input(candidate)
-  .build((input) => ship({ decision: approve({}, input) }, input));
+  .next(approve)
+  .next(ship);

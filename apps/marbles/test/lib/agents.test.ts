@@ -163,6 +163,19 @@ describe("agents.session", () => {
     expect(reply.text.startsWith("codex@/elsewhere:")).toBe(true);
     expect(reply.text).toContain("hi");
     expect(session.ref.provider).toBe("codex");
+
+    const manager = new AgentsManager(deps());
+    const oneShot = await manager
+      .turns(args())
+      .generate(reviewer, "hi", { cwd: "/one-shot" });
+    expect(
+      oneShot.text,
+      "a one-shot turn runs in the cwd it is given"
+    ).toContain("@/one-shot:");
+    const inherited = await manager.turns(args()).generate(reviewer, "hi");
+    expect(inherited.text, "without cwd it keeps the run's").not.toContain(
+      "@/one-shot:"
+    );
   });
 
   it("continues a session by reference, and refuses to move it to another provider", async () => {

@@ -39,6 +39,7 @@ import type { JsonValue } from "@foundry/lib/json";
 import type { Prompt, Referenceable } from "@foundry/prompts";
 import type {
   Container,
+  ContainerRowStatus,
   ContainerSpecInput,
   CopyOnWriteDiff,
   CopyOnWriteDiffOptions,
@@ -49,7 +50,6 @@ import type {
 import type {
   Workspace as PackageWorkspace,
   WorkspaceGit,
-  WorkspaceWorktree,
 } from "@foundry/workspaces";
 import type {
   StandardJSONSchemaV1,
@@ -123,6 +123,11 @@ export type TurnOptions<OUTPUT extends OutputSpec = never> = Omit<
 > & {
   output?: OUTPUT;
 };
+
+export type AgentTurnOptions<OUTPUT extends OutputSpec = never> =
+  TurnOptions<OUTPUT> & {
+    readonly cwd?: string;
+  };
 
 export type AgentSettings<OUTPUT extends OutputSpec = never> = Omit<
   TurnCallSettings<never>,
@@ -362,12 +367,12 @@ export interface Session<DEFAULT extends Output.Output = never> {
 interface AgentCalls<DEFAULT extends Output.Output> {
   generate<OUTPUT extends OutputSpec = DEFAULT>(
     input: TurnInput,
-    options?: TurnOptions<OUTPUT>
+    options?: AgentTurnOptions<OUTPUT>
   ): Promise<SessionReply<ResolvedOutput<OUTPUT>>>;
   session(options?: SessionOptions): Promise<Session<DEFAULT>>;
   stream<OUTPUT extends OutputSpec = DEFAULT>(
     input: TurnInput,
-    options?: TurnOptions<OUTPUT>
+    options?: AgentTurnOptions<OUTPUT>
   ): SessionStream<ResolvedOutput<OUTPUT>>;
 }
 
@@ -492,6 +497,27 @@ export type SandboxHandle = Omit<Container, "row"> & {
     options?: SandboxExecOptions
   ): Promise<SandboxExecResult>;
 };
+
+export type CurrentSandbox = SandboxSpec &
+  Pick<
+    SandboxHandle,
+    | "commands"
+    | "diff"
+    | "exec"
+    | "ports"
+    | "processes"
+    | "services"
+    | "shell"
+    | "volumes"
+  > & {
+    readonly filesystem: SandboxHandle["files"];
+    readonly id: string | null;
+    readonly status:
+      | "configured"
+      | Extract<ContainerRowStatus, "starting" | "running">;
+  };
+
+export type CurrentSandboxState = Pick<CurrentSandbox, "id" | "status">;
 
 export interface Sandboxes {
   open(id: string): Promise<SandboxHandle>;
@@ -637,18 +663,14 @@ export interface Stream {
 export interface Run {
   abort(reason?: unknown): void;
   readonly active: boolean;
-  readonly artifact: RunArtifact | null;
   readonly ask: Ask;
   readonly cwd: string | null;
   readonly exec: Exec;
   readonly id: string | null;
   readonly path: readonly string[] | null;
-  sandbox(): Promise<SandboxHandle | null>;
   readonly session: SessionRef | null;
   readonly sessions: SessionCollection;
   readonly signal: AbortSignal | null;
   readonly stats: RunStats;
   readonly stream: Stream;
-  readonly workspace: WorkspaceHandle | null;
-  readonly worktree: WorkspaceWorktree | null;
 }

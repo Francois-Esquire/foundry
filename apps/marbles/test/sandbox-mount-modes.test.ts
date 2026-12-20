@@ -25,6 +25,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { releaseEngine, setHost } from "~/authoring/runtime";
 import { createEngine, declareCatalog } from "~/create";
 import { Engine as PublishedEngine } from "~/entries/engine";
+import { activeRunSandbox } from "~/lib/definitions/context";
 import type { Engine } from "~/lib/engine";
 import { startEngine } from "./helpers/engine";
 import { mockModels } from "./helpers/mock";
@@ -72,15 +73,15 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
     let capturedFailedCowMountPath: string | undefined;
 
     const roStep = step("ro-step").do(async () => {
-      const box = await workflow.sandbox();
+      const box = await activeRunSandbox();
       return { boxId: box?.id, hasDiff: box?.diff !== undefined };
     });
     const roWf = workflow("ro-wf")
       .config({ sandbox: roBox, worktree: false })
-      .build(() => roStep());
+      .next(roStep);
 
     const cowStep = step("cow-step").do(async () => {
-      const box = await workflow.sandbox();
+      const box = await activeRunSandbox();
       if (box === null) {
         throw new Error("expected workflow sandbox");
       }
@@ -123,10 +124,10 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
     });
     const cowWf = workflow("cow-wf")
       .config({ sandbox: cowBox, worktree: false })
-      .build(() => cowStep());
+      .next(cowStep);
 
     const failingCowStep = step("failing-cow-step").do(async () => {
-      await workflow.sandbox();
+      await activeRunSandbox();
       const mounted = driver.handles
         .at(-1)
         ?.spec.mounts.find((mount) => mount.id === "workspace");
@@ -137,19 +138,19 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
     });
     const failingCowWf = workflow("failing-cow-wf")
       .config({ sandbox: cowBox, worktree: false })
-      .build(() => failingCowStep());
+      .next(failingCowStep);
 
     const validPersistentRwWf = workflow("valid-persistent-rw-wf")
       .config({ sandbox: validPersistentRw, worktree: false })
-      .build(() => roStep());
+      .next(roStep);
 
     const validPersistentRoWf = workflow("valid-persistent-ro-wf")
       .config({ sandbox: validPersistentRo, worktree: false })
-      .build(() => roStep());
+      .next(roStep);
 
     const invalidPersistentCowWf = workflow("invalid-persistent-cow-wf")
       .config({ sandbox: invalidPersistentCow, worktree: false })
-      .build(() => roStep());
+      .next(roStep);
 
     const catalog = Catalog.collect([
       roBox,
@@ -318,7 +319,7 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
     const nestedStateDir = join(root, ".marbles");
     const driver = createFakeDriver();
     const cowCheckStep = step("cow-check-step").do(async () => {
-      const box = await workflow.sandbox();
+      const box = await activeRunSandbox();
       if (box === null || box.diff === undefined) {
         throw new Error("expected CoW sandbox with diff()");
       }
@@ -336,7 +337,7 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
         sandbox: { access: "copy-on-write", image: "img:base" },
         worktree: false,
       })
-      .build(() => cowCheckStep());
+      .next(cowCheckStep);
 
     const catalog = Catalog.collect([cowCheckStep, cowCheckWf]);
     const createdEngine = createEngine({
@@ -431,7 +432,7 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
       store: new MemoryContainerStore(),
     });
     const pubStep = step("pub-cow-step").do(async () => {
-      const box = await workflow.sandbox();
+      const box = await activeRunSandbox();
       if (box === null || box.diff === undefined) {
         throw new Error("expected default CoW stager on PublishedEngine");
       }
@@ -454,7 +455,7 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
         },
         worktree: false,
       })
-      .build(() => pubStep());
+      .next(pubStep);
     const pubCatalog = Catalog.collect([pubStep, pubWf]);
     const publishedEngine = new PublishedEngine({
       artifacts: new Artifacts({ store: new MemoryArtifactStore() }),
@@ -528,7 +529,7 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
     });
 
     const remoteStep = step("remote-step").do(async () => {
-      const box = await workflow.sandbox();
+      const box = await activeRunSandbox();
       if (box === null) {
         throw new Error("expected remote sandbox");
       }
@@ -537,13 +538,13 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
     });
     const remoteWf = workflow("remote-wf")
       .config({ sandbox: { image: "img:remote" } })
-      .build(() => remoteStep());
+      .next(remoteStep);
     const remoteCowWf = workflow("remote-cow-wf")
       .config({ sandbox: { access: "copy-on-write", image: "img:remote" } })
-      .build(() => remoteStep());
+      .next(remoteStep);
     const remoteRoWf = workflow("remote-ro-wf")
       .config({ sandbox: { access: "read-only", image: "img:remote" } })
-      .build(() => remoteStep());
+      .next(remoteStep);
 
     const catalog = Catalog.collect([
       remoteStep,

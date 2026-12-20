@@ -353,8 +353,10 @@ describe("every place an engine calls an author's code", () => {
       input: probingSchema(seen.launch),
       kind: "workflow",
       name: "flow",
-      setup: async () => {
-        seen.setup.push(await reachedEngine());
+      setup: () => {
+        seen.setup.push(
+          activeContext() === old.context ? old : "not the engine's work"
+        );
         return {
           children: [
             [
@@ -455,8 +457,8 @@ describe("every place an engine calls an author's code", () => {
       input: probingSchema(seen),
       kind: "workflow",
       name: "flow-on-next",
-      setup: async () => {
-        seen.push(await reachedEngine());
+      setup: () => {
+        seen.push(activeContext() === next.context ? next : "not next's work");
         return {
           children: [],
           definition: leaf,
@@ -520,13 +522,13 @@ describe("load-time routing and cross-workspace isolation", () => {
         await expect(run.list()).rejects.toThrow(
           "workspace ws-a: run.list() is not available while its source loads"
         );
-        await expect(step.enqueue("top-level-during-load")).rejects.toThrow(
-          "workspace ws-a: step.enqueue() is not available while its source loads"
+        await expect(run.enqueue("top-level-during-load")).rejects.toThrow(
+          "workspace ws-a: run.enqueue() is not available while its source loads"
         );
-        await expect(loadingStep.enqueue()).rejects.toThrow(
+        await expect(run.enqueue(loadingStep)).rejects.toThrow(
           "workspace ws-a: runtime is not available while its source loads"
         );
-        await expect(loadingStep.run()).rejects.toThrow(
+        await expect(run.invoke(loadingStep)).rejects.toThrow(
           "workspace ws-a: runtime is not available while its source loads"
         );
         await expect(instanceRuntime()).rejects.toThrow(

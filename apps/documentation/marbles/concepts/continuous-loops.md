@@ -84,7 +84,7 @@ Three habits make this pattern solid in production:
   reopened task a fresh key.
 - **Decouple modules with by-name enqueue.** A dispatcher does not need to
   import every workflow it triggers. Calling
-  `workflow.enqueue("review", { task: task.id }, { key })` shares the exact
+  `run.enqueue("review", { task: task.id }, { key })` shares the exact
   same key space as `run.enqueue(reviewWorkflow, ...)`.
 
 ## Keep loops bounded

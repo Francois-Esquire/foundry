@@ -43,7 +43,11 @@ export const approveAndPush = step("approve-and-push")
       body: `${summary}\n\nVerified in artifact version ${evidenceVersion}.`,
     });
     if (!decision.approved) {
-      feed.milestone({ title: `Held ${branch}`, body: decision.note });
+      await feed.post({
+        caption: decision.note,
+        milestone: true,
+        title: `Held ${branch}`,
+      });
       return { pushed: false };
     }
     const head = (await run.exec(["git", "rev-parse", branch])).stdout.trim();
@@ -69,9 +73,9 @@ blocking sibling branches in parallel.
 
 Scrolling through 800 lines of agent tool calls is a slow way to review work.
 Pair [`artifact`](/marbles/core/artifacts) with [`feed`](/marbles/core/runtime/feed)
-so automated runs leave behind both a short Feed summary (`feed.result` or
-`feed.artifact`) and the backing files (test logs, diffs, JSON findings) under
-a versioned artifact ID.
+so automated runs leave behind both a short Feed summary (`feed.post`) and
+the backing files (test logs, diffs, JSON findings) under a versioned artifact
+ID.
 
 ## Step in when you want to
 

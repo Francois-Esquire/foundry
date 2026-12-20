@@ -56,7 +56,7 @@ function host(state = machine.workspace(), collect?: CollectInput): Engine {
   return engine;
 }
 
-describe(".enqueue(input, { key })", () => {
+describe("run.enqueue(definition, input, { key })", () => {
   it("hands back the run a key already launched, while it runs and once it is done, with its result", async () => {
     const release = Promise.withResolvers<void>();
     let bodies = 0;
@@ -70,15 +70,15 @@ describe(".enqueue(input, { key })", () => {
     const engine = host(undefined, [build]);
     await engine.start();
 
-    const first = await build.enqueue({ ref: "main" }, { key: "task-1" });
+    const first = await run.enqueue(build, { ref: "main" }, { key: "task-1" });
     expect(engine.executions.get(first.id)?.source).toBeUndefined();
-    const again = await build.enqueue({ ref: "main" }, { key: "task-1" });
+    const again = await run.enqueue(build, { ref: "main" }, { key: "task-1" });
     expect(again.id).toBe(first.id);
     release.resolve();
     await expect(first.result).resolves.toBe("built main");
     await expect(again.result).resolves.toBe("built main");
 
-    const after = await build.enqueue({ ref: "other" }, { key: "task-1" });
+    const after = await run.enqueue(build, { ref: "other" }, { key: "task-1" });
     expect(after.id).toBe(first.id);
     await expect(after.result).resolves.toBe("built main");
     expect(bodies).toBe(1);
@@ -86,7 +86,7 @@ describe(".enqueue(input, { key })", () => {
       engine.executions.list().filter((entry) => entry.name === "keyed-build")
     ).toHaveLength(1);
 
-    const other = await build.enqueue({ ref: "next" }, { key: "task-2" });
+    const other = await run.enqueue(build, { ref: "next" }, { key: "task-2" });
     expect(other.id).not.toBe(first.id);
     await expect(other.result).resolves.toBe("built next");
   });
@@ -100,9 +100,9 @@ describe(".enqueue(input, { key })", () => {
     const engine = host(undefined, [flaky]);
     await engine.start();
 
-    const first = await flaky.enqueue({}, { key: "once" });
+    const first = await run.enqueue(flaky, {}, { key: "once" });
     await expect(first.result).rejects.toThrow(BROKE);
-    const again = await flaky.enqueue({}, { key: "once" });
+    const again = await run.enqueue(flaky, {}, { key: "once" });
     expect(again.id).toBe(first.id);
     await expect(again.result).rejects.toThrow(BROKE);
     expect(bodies).toBe(1);
@@ -110,18 +110,22 @@ describe(".enqueue(input, { key })", () => {
 
   it("refuses a key on a definition the workspace does not declare by name, and a blank key", async () => {
     const leaf = step("keyed-leaf").do(() => "leaf");
-    const anonymous = workflow(() => leaf());
+    const anonymous = workflow().next(leaf);
     const engine = host(undefined, [leaf]);
     await engine.start();
 
-    await expect(anonymous.enqueue({}, { key: "k" })).rejects.toThrow(NO_NAME);
-    await expect(leaf.enqueue({}, { key: " " })).rejects.toThrow(BLANK);
+    await expect(run.enqueue(anonymous, {}, { key: "k" })).rejects.toThrow(
+      NO_NAME
+    );
+    await expect(run.enqueue(leaf, {}, { key: " " })).rejects.toThrow(BLANK);
     const undeclared = step("not-declared-on-engine").do(() => "late");
-    await expect(undeclared.enqueue({}, { key: "k" })).rejects.toThrow(NO_NAME);
+    await expect(run.enqueue(undeclared, {}, { key: "k" })).rejects.toThrow(
+      NO_NAME
+    );
     await expect(
-      leaf.enqueue({}, { key: 1 as unknown as string })
+      run.enqueue(leaf, {}, { key: 1 as unknown as string })
     ).rejects.toThrow(BLANK);
-    await expect(anonymous.enqueue()).resolves.toMatchObject({});
+    await expect(run.enqueue(anonymous)).resolves.toMatchObject({});
   });
 
   it("launches once for an observer that throws after launching and is delivered the change again", async () => {
@@ -142,7 +146,8 @@ describe(".enqueue(input, { key })", () => {
             continue;
           }
           deliveries += 1;
-          const { id } = await review.enqueue(
+          const { id } = await run.enqueue(
+            review,
             { title: delta.after.title },
             { key: `review:${delta.after.id}` }
           );
@@ -184,7 +189,7 @@ describe(".enqueue(input, { key })", () => {
     const before = definitions();
     const first = host(state, [before]);
     await first.start();
-    const launched = await before.enqueue({ ref: "a" }, { key: "k" });
+    const launched = await run.enqueue(before, { ref: "a" }, { key: "k" });
     await expect(launched.result).resolves.toBe("built a");
     await first.dispose();
     releaseEngine(first);
@@ -192,7 +197,7 @@ describe(".enqueue(input, { key })", () => {
     const after = definitions();
     const second = host(state, [after]);
     await second.start();
-    const again = await after.enqueue({ ref: "b" }, { key: "k" });
+    const again = await run.enqueue(after, { ref: "b" }, { key: "k" });
     expect(again.id).toBe(launched.id);
     await expect(again.result).resolves.toBe("built a");
     expect(
@@ -288,8 +293,8 @@ describe(".enqueue(input, { key })", () => {
       return "child";
     });
     const parent = step("keyed-parent").do(async () => {
-      const one = await child.enqueue({}, { key: "shared" });
-      const two = await child.enqueue({}, { key: "shared" });
+      const one = await run.enqueue(child, {}, { key: "shared" });
+      const two = await run.enqueue(child, {}, { key: "shared" });
       return { same: one.id === two.id, value: await two.result };
     });
     const engine = host(undefined, [child, parent]);
@@ -355,7 +360,7 @@ it("graceful stop lets a draining in-run parent finish awaiting a nonlocal keyed
 
   const childB = step("remote-child").do(() => "unused");
   const parentB = step("draining-parent").do(async () => {
-    const joined = await childB.enqueue({}, { key: "drain-key" });
+    const joined = await run.enqueue(childB, {}, { key: "drain-key" });
     parentEntered.resolve();
     return `parent:${await joined.result}`;
   });

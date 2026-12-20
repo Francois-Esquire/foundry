@@ -5,6 +5,7 @@ import type {
   Sandboxes,
   ScopedArtifacts,
   ScopedWorkspaces,
+  WorkspaceWorktree,
 } from "~/lib/definitions/types";
 import type { WorktreeEvent } from "~/lib/events/source";
 import type { AgentTurns } from "~/lib/managers/agents";
@@ -17,6 +18,7 @@ import type { TriggerStore } from "~/lib/schedule/store";
 import type { Log } from "~/lib/shared/log";
 
 interface EnvironmentRequest {
+  readonly adopt?: WorkspaceWorktree;
   readonly config?: ExecutionConfig;
   readonly input?: Readonly<Record<string, unknown>>;
   readonly kind?: "step" | "workflow" | "connect";

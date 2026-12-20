@@ -67,7 +67,7 @@ primitive you can read or act on in TypeScript:
 
 | What you see in the TUI | How to read or control it in code | Where to learn more |
 | --- | --- | --- |
-| Per-workflow spend, turns, and tokens | Read `workflow.stats` or `run.stats` inside a step and publish summaries with `feed.result(...)` | [Runtime / Execution](/marbles/core/runtime/execution) |
+| Per-workflow spend, turns, and tokens | Read `workflow.stats` or `run.stats` inside a step and publish summaries with `feed.post(...)` | [Runtime / Execution](/marbles/core/runtime/execution) |
 | Subscription utilization and reset windows | Call `await usage.share("claude-code", "weekly")` or `await usage.query("claude-code")` inside a deferred `agent(...)` | [Core / Agents / Models & usage](/marbles/core/agents/models-and-usage) |
 | Custom dollar caps and budget accounts | Register a spend reader with `usage.add(...)` and gate steps with `await usage.budget(name)` | [Concepts / Budgets and routing](/marbles/concepts/budgets-and-routing) |
 | Model prices and tier choices | Route routine steps to cheaper models with `reviewer.extend({ model })` and check availability with `models.available(...)` | [Concepts / Budgets and routing](/marbles/concepts/budgets-and-routing) |

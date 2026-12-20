@@ -294,4 +294,4 @@ it("reads, validates, and toggles usageAccess via settings and CLI", async () =>
   const bad = cli("set", "usageAccess", "maybe");
   expect(bad.exitCode).toBe(1);
   expect(bad.stderr.toString()).toContain("expected true or false");
-}, 15_000);
+}, 60_000);

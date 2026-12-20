@@ -2,6 +2,7 @@ import {
   feed,
   monitor,
   observe,
+  run,
   schedule,
   step,
   tasks,
@@ -14,12 +15,12 @@ export const rounds = schedule(check).at({ hour: 9 });
 export const onSource = monitor("src/**/*.ts")
   .name("on-source")
   .every("1m")
-  .do(({ files }) => {
+  .do(async ({ files }) => {
     if (
       files &&
       files.added.length + files.modified.length + files.removed.length
     ) {
-      return check();
+      await run.enqueue(check);
     }
   });
 

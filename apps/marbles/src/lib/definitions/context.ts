@@ -16,7 +16,6 @@ import type {
   RunArtifactLink,
   SandboxHandle,
   SessionRef,
-  WorkspaceHandle,
   WorkspaceWorktree,
   WorktreeConnectTarget,
 } from "~/lib/definitions/types";
@@ -180,7 +179,7 @@ export function activeRunStats(): RunStats {
   return activeRunSessionTracker()?.stats() ?? emptyRunStats();
 }
 
-function activeRunEnvironment(): RunEnvironment | undefined {
+export function activeRunEnvironment(): RunEnvironment | undefined {
   const store = ambient.currentRun.get();
   return (
     store?.environment ??
@@ -191,10 +190,6 @@ function activeRunEnvironment(): RunEnvironment | undefined {
 
 export function activeRunSandbox(): Promise<SandboxHandle | null> {
   return activeRunEnvironment()?.sandbox() ?? Promise.resolve(null);
-}
-
-export function activeRunWorkspace(): WorkspaceHandle | null {
-  return activeRunEnvironment()?.workspace ?? null;
 }
 
 const borrowedWorktrees = new WeakMap<WorkspaceWorktree, WorkspaceWorktree>();
@@ -271,6 +266,81 @@ function isSuspendError(error: unknown): boolean {
   );
 }
 
+interface WorktreeEnvironmentRequest {
+  readonly adopt?: WorkspaceWorktree;
+  readonly segment: string;
+  readonly word: string;
+  readonly worktree?: {
+    readonly connect: WorktreeConnectTarget;
+    readonly sameRepository?: boolean;
+  };
+}
+
+async function withinWorktreeEnvironment<T>(
+  store: Current,
+  createEnvironment: NonNullable<Bindings["environment"]>,
+  request: WorktreeEnvironmentRequest,
+  body: (worktree: WorkspaceWorktree) => Promise<T> | T
+): Promise<T> {
+  const { adopt, segment, word, worktree } = request;
+  const parentEnv =
+    store.environment ??
+    ambient.currentWorkflow.get()?.environment ??
+    store.scope.environment;
+  const parentSandbox = parentEnv?.sandboxSpec ?? null;
+  const childEnv = createEnvironment({
+    ...(adopt === undefined ? {} : { adopt }),
+    config: {
+      ...(parentEnv === undefined ? {} : { sandbox: parentSandbox ?? false }),
+      ...(worktree === undefined ? {} : { worktree }),
+    },
+    kind: "connect",
+    name: word,
+    ...(parentEnv === undefined ? {} : { parent: parentEnv }),
+    path: [...store.frame.path, segment],
+    scope: store.scope,
+  });
+  await childEnv.prepare();
+  const bound = childEnv.worktree;
+  if (bound === null) {
+    await childEnv.dispose("failed").catch(() => undefined);
+    const target = worktree?.connect;
+    const label = typeof target === "object" ? target.root : target;
+    throw new Error(`${word}() failed to connect to "${label}"`);
+  }
+  store.scope.registerEnvironment(childEnv);
+  const childStore: Current = {
+    ...store,
+    get cwd() {
+      return childEnv.cwd;
+    },
+    environment: childEnv,
+  };
+  let outcome: "complete" | "failed" | "suspended" = "complete";
+  try {
+    store.frame.signal.throwIfAborted();
+    const result = await ambient.currentRun.run(childStore, () =>
+      Promise.resolve(body(bound))
+    );
+    if (store.frame.paused !== undefined) {
+      outcome = "suspended";
+    }
+    return result;
+  } catch (error) {
+    outcome =
+      store.frame.paused !== undefined || isSuspendError(error)
+        ? "suspended"
+        : "failed";
+    throw error;
+  } finally {
+    if (outcome === "complete") {
+      await childEnv.dispose("complete");
+    } else {
+      await childEnv.dispose(outcome).catch(() => undefined);
+    }
+  }
+}
+
 export async function withConnectedWorktree<T>(
   target: WorktreeConnectTarget,
   options: OpenWorktreeOptions | undefined,
@@ -290,14 +360,12 @@ export async function withConnectedWorktree<T>(
     );
   }
   const { occurrence } = store.scope.claim(store.frame, "worktree.connect");
-  const parentEnv =
-    store.environment ??
-    ambient.currentWorkflow.get()?.environment ??
-    store.scope.environment;
-  const parentSandbox = parentEnv?.sandboxSpec ?? null;
-  const childEnv = createEnvironment({
-    config: {
-      ...(parentEnv === undefined ? {} : { sandbox: parentSandbox ?? false }),
+  return await withinWorktreeEnvironment(
+    store,
+    createEnvironment,
+    {
+      segment: `$connect-${occurrence}`,
+      word: "worktree.connect",
       worktree: {
         connect: target,
         ...(options?.sameRepository === undefined
@@ -305,58 +373,38 @@ export async function withConnectedWorktree<T>(
           : { sameRepository: options.sameRepository }),
       },
     },
-    kind: "connect",
-    name: "worktree.connect",
-    ...(parentEnv === undefined ? {} : { parent: parentEnv }),
-    path: [...store.frame.path, `$connect-${occurrence}`],
-    scope: store.scope,
-  });
-  await childEnv.prepare();
-  const connected = childEnv.worktree;
-  if (connected === null) {
-    await childEnv.dispose("failed").catch(() => undefined);
-    const label = typeof target === "string" ? target : target.root;
-    throw new Error(`worktree.connect() failed to connect to "${label}"`);
-  }
-  store.scope.registerEnvironment(childEnv);
-  const childStore: Current = {
-    ...store,
-    get cwd() {
-      return childEnv.cwd;
-    },
-    environment: childEnv,
-  };
-  const borrowed = borrowedWorktree(connected);
-  let outcome: "complete" | "failed" | "suspended" = "complete";
-  try {
-    store.frame.signal.throwIfAborted();
-    const result = await ambient.currentRun.run(childStore, () =>
+    (connected) =>
       withinDurableContext(
         [
           "worktree.connect",
           ...store.scope.durablePath(store.frame.path),
           String(occurrence),
         ],
-        () => Promise.resolve(body(borrowed))
+        () => Promise.resolve(body(borrowedWorktree(connected)))
       )
-    );
-    if (store.frame.paused !== undefined) {
-      outcome = "suspended";
-    }
-    return result;
-  } catch (error) {
-    outcome =
-      store.frame.paused !== undefined || isSuspendError(error)
-        ? "suspended"
-        : "failed";
-    throw error;
-  } finally {
-    if (outcome === "complete") {
-      await childEnv.dispose("complete");
-    } else {
-      await childEnv.dispose(outcome).catch(() => undefined);
-    }
+  );
+}
+
+export async function withCreatedWorktree<T>(
+  created: WorkspaceWorktree,
+  body: (worktree: WorkspaceWorktree) => Promise<T> | T
+): Promise<T> {
+  const store = ambient.currentRun.get();
+  const createEnvironment = store?.bindings.environment;
+  if (store === undefined || createEnvironment === undefined) {
+    return await body(created);
   }
+  const { occurrence } = store.scope.claim(store.frame, "worktree.create");
+  return await withinWorktreeEnvironment(
+    store,
+    createEnvironment,
+    {
+      adopt: created,
+      segment: `$create-${occurrence}`,
+      word: "worktree.create",
+    },
+    () => body(created)
+  );
 }
 
 export function activeRunSandboxConfigured(): boolean {
