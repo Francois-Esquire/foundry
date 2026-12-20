@@ -3,7 +3,6 @@ import {
   type SessionDatabase,
   SqliteSessionStore,
 } from "@foundry/agents/store/sqlite";
-import type { JsonValue } from "@foundry/lib/json";
 import type { SqliteDatabase } from "@foundry/lib/sqlite";
 import type { QueueStoreService } from "@foundry/queue/store";
 import { makeSqliteQueueStore } from "@foundry/queue/store/sqlite";
@@ -185,7 +184,6 @@ const ENGINE_DDL = [
   )`,
 ] as const;
 
-type StoredAnnex = NonNullable<Awaited<ReturnType<ExecutionStore["get"]>>>;
 type Removal = Parameters<ExecutionStore["remove"]>[1][number];
 
 class SqliteExecutionStore implements ExecutionStore {
@@ -212,24 +210,6 @@ class SqliteExecutionStore implements ExecutionStore {
       through: row.through,
       updatedAt: row.updatedAt,
     }));
-  }
-
-  async get(id: string): Promise<StoredAnnex | undefined> {
-    const [annex] = await this.#read([id]);
-    return annex;
-  }
-
-  list(): Promise<readonly StoredAnnex[]> {
-    return this.#read();
-  }
-
-  async progress(
-    id: string,
-    progress: JsonValue,
-    updatedAt: string
-  ): Promise<void> {
-    const encoded = JSON.stringify(progress);
-    await this.#touch(this.#database, id, { progress: encoded, updatedAt });
   }
 
   async remove(
@@ -302,55 +282,6 @@ class SqliteExecutionStore implements ExecutionStore {
       }
       return [...next.values()];
     });
-  }
-
-  async #touch(
-    executor: Pick<SqliteDatabase, "insert">,
-    id: string,
-    patch: { readonly progress?: string; readonly updatedAt: string }
-  ): Promise<void> {
-    await executor
-      .insert(worksExecutions)
-      .values({
-        id,
-        ...(patch.progress === undefined ? {} : { progress: patch.progress }),
-        revision: 1,
-        scope: this.#scope,
-        updatedAt: patch.updatedAt,
-      })
-      .onConflictDoUpdate({
-        set: {
-          ...(patch.progress === undefined ? {} : { progress: patch.progress }),
-          revision: sql`${worksExecutions.revision} + 1`,
-          updatedAt: patch.updatedAt,
-        },
-        target: [worksExecutions.scope, worksExecutions.id],
-      });
-  }
-
-  async #read(ids?: readonly string[]): Promise<StoredAnnex[]> {
-    const executionRows = await this.#database
-      .select()
-      .from(worksExecutions)
-      .where(
-        ids === undefined
-          ? eq(worksExecutions.scope, this.#scope)
-          : and(
-              eq(worksExecutions.scope, this.#scope),
-              inArray(worksExecutions.id, [...ids])
-            )
-      );
-    if (executionRows.length === 0) {
-      return [];
-    }
-    return executionRows.map((row) => ({
-      id: row.id,
-      ...(row.progress === null
-        ? {}
-        : { progress: JSON.parse(row.progress) as JsonValue }),
-      revision: row.revision,
-      ...(row.updatedAt === null ? {} : { updatedAt: row.updatedAt }),
-    }));
   }
 }
 

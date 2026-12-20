@@ -582,7 +582,7 @@ it("admits nothing on a cancelling stop while it waits on a dispatch in flight",
   expect(engine.executions.get(slow.id)?.status).toBe("cancelled");
 });
 
-it("peek reloads progress and observations persisted by another instance", async () => {
+it("peek reloads observations persisted by another instance while keeping progress in memory", async () => {
   const queueStore = Effect.runSync(makeMemoryQueueStore);
   const store = Layer.succeed(QueueStore, queueStore);
   const queue = createQueueClient({ store });
@@ -611,8 +611,9 @@ it("peek reloads progress and observations persisted by another instance", async
       type: "review",
     });
     await first.flush();
+    expect(first.get("rn-annex")?.progress).toEqual({ stage: "review" });
     const refreshed = await second.peek("rn-annex");
-    expect(refreshed?.progress).toEqual({ stage: "review" });
+    expect(refreshed?.progress).toBeUndefined();
     expect(refreshed?.observations).toEqual([
       expect.objectContaining({ id: "obs" }),
     ]);

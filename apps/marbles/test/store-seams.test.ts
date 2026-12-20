@@ -32,9 +32,8 @@ function memoryActivityStore(): ActivityStore {
 }
 
 describe("store seams", () => {
-  test("readExecutionFromStores projects an ExecutionRun from RunStore and ExecutionStore without SQLite", async () => {
+  test("readExecutionFromStores projects an ExecutionRun from RunStore without SQLite", async () => {
     const runStore = new MemoryRunStore();
-    const executionStore = new MemoryExecutionStore();
     const queue = await openRunStore(runStore, () => undefined);
     const jobId = "jb-1" as JobId;
     const runId = "rn-1" as RunId;
@@ -59,6 +58,19 @@ describe("store seams", () => {
             },
           },
         ],
+        runEntries: [
+          {
+            body: {
+              id: "obs-1",
+              kind: "effect",
+              startedAt: "2026-06-01T10:00:01.000Z",
+              status: "complete",
+              type: "write",
+            },
+            entryId: "obs-1",
+            runId,
+          },
+        ],
         runs: [
           {
             attempt: 1,
@@ -76,29 +88,18 @@ describe("store seams", () => {
         ],
       })
     );
-    await executionStore.progress(
-      runId,
-      { step: "done" },
-      "2026-06-01T10:00:03.000Z"
-    );
 
-    const record = await readExecutionFromStores(
-      runStore,
-      executionStore,
-      runId
-    );
+    const record = await readExecutionFromStores(runStore, runId);
     expect(record).toMatchObject({
       id: runId,
       jobId,
       kind: "workflow",
       name: "build",
-      progress: { step: "done" },
+      observations: [expect.objectContaining({ id: "obs-1" })],
       source: "cli",
       status: "complete",
     });
-    expect(
-      await readExecutionFromStores(runStore, executionStore, "rn-missing")
-    ).toBeNull();
+    expect(await readExecutionFromStores(runStore, "rn-missing")).toBeNull();
   });
 
   test("createEngine accepts an injected WorkspaceStoreBundle without touching SQLite", async () => {

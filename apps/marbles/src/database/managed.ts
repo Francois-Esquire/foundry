@@ -8,7 +8,6 @@ import { capturedSessionWrite } from "@foundry/agents/store/sqlite";
 import type { AuthorizationStore } from "@foundry/authorization/store";
 import { SqliteAuthorizationStore } from "@foundry/authorization/store/sqlite";
 import type { Page } from "@foundry/core/pagination";
-import type { JsonValue } from "@foundry/lib/json";
 import { ownedWrite } from "@foundry/lib/plain-json";
 import type { QueueStoreService } from "@foundry/queue/store";
 import type { ScheduleStoreService } from "@foundry/scheduling/store";
@@ -41,9 +40,8 @@ import type { WorkspaceRecords } from "~/lib/events/records";
 import { RecordsGate } from "~/lib/events/records-gate";
 import type { RawEvent } from "~/lib/events/source";
 import type { DeliveryStore } from "~/lib/events/store";
-import type { RetentionGap, StoredAnnex } from "~/lib/executions/record";
+import type { RetentionGap } from "~/lib/executions/record";
 import type { ExecutionStore, Removal } from "~/lib/executions/store";
-import { storedProgress } from "~/lib/executions/store";
 import type { RecordedScope } from "~/lib/runs/scope";
 import type { RunStore, StoredScope } from "~/lib/runs/store";
 import type {
@@ -932,24 +930,8 @@ class ManagedExecutionStore implements ExecutionStore {
     );
   }
 
-  get(id: string): Promise<StoredAnnex | undefined> {
-    return this.#run((store) => store.get(id));
-  }
-
   gaps(): Promise<readonly RetentionGap[]> {
     return this.#run((store) => store.gaps());
-  }
-
-  list(): Promise<readonly StoredAnnex[]> {
-    return this.#run((store) => store.list());
-  }
-
-  progress(id: string, progress: JsonValue, updatedAt: string): Promise<void> {
-    return this.#owning(
-      progress,
-      (value) => storedProgress(id, value),
-      (store, owned) => store.progress(id, owned, updatedAt)
-    );
   }
 
   remove(
@@ -958,20 +940,6 @@ class ManagedExecutionStore implements ExecutionStore {
     updatedAt: string
   ): Promise<readonly RetentionGap[]> {
     return this.#run((store) => store.remove(ids, removals, updatedAt));
-  }
-
-  #owning<V, T>(
-    value: V,
-    stored: (value: V) => V,
-    call: (store: DatabaseExecutionStore, owned: V) => Promise<T>
-  ): Promise<T> {
-    let owned: V;
-    try {
-      owned = stored(value);
-    } catch (error) {
-      return Promise.reject(error);
-    }
-    return this.#run((store) => call(store, owned));
   }
 
   #run<T>(call: (store: DatabaseExecutionStore) => Promise<T>): Promise<T> {

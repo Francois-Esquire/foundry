@@ -22,7 +22,6 @@ import type {
   PoolConfig,
   PoolStats,
   RetentionGap,
-  StoredAnnex,
 } from "~/lib/executions/record";
 import {
   annexOf,
@@ -101,6 +100,12 @@ function ownedBy(
     : owner.instanceId === instanceId;
 }
 
+interface LiveProgress {
+  readonly revision: number;
+  readonly updatedAt: string;
+  readonly value: JsonValue;
+}
+
 export class Executions implements ExecutionRuns {
   readonly #ownerIdentity: () => ProcessIdentity;
   readonly #store: ExecutionStore;
@@ -110,7 +115,8 @@ export class Executions implements ExecutionRuns {
   readonly #known = new Map<string, Known>();
   readonly #runOf = new Map<JobId, string>();
   readonly #submitted = new Map<JobId, Job>();
-  readonly #annexes = new Map<string, ExecutionAnnex>();
+  readonly #entries = new Map<string, ExecutionAnnex>();
+  readonly #progress = new Map<string, LiveProgress>();
   readonly #records = new Map<string, ExecutionRun>();
   readonly #listeners = new Set<(run: ExecutionRun) => void>();
   readonly #settling = new Map<string, PromiseWithResolvers<ExecutionRun>>();
@@ -175,14 +181,12 @@ export class Executions implements ExecutionRuns {
       return;
     }
     const existing = new Set(this.#records.keys());
-    const [gaps, annexes, jobs, runs] = await Promise.all([
+    const [gaps, jobs, runs] = await Promise.all([
       this.#store.gaps(),
-      this.#store.list(),
       queue.listJobs(),
       queue.listRuns(),
     ]);
     this.#gaps = gapsOf(gaps);
-    const annexById = new Map(annexes.map((stored) => [stored.id, stored]));
     const byId = new Map(jobs.map((job) => [job.id, job]));
     const paired = runs.flatMap((run) => {
       const job = byId.get(run.jobId);
@@ -199,13 +203,12 @@ export class Executions implements ExecutionRuns {
     const seen = new Set<string>();
     for (const [index, { job, run }] of paired.entries()) {
       seen.add(run.id);
-      const parsed = this.#parsed(
-        run.id,
-        annexById.get(run.id),
-        entriesList[index] ?? []
-      );
-      if (parsed !== undefined) {
-        this.#annexes.set(run.id, parsed);
+      const parsed = this.#parsed(run.id, entriesList[index] ?? []);
+      if (
+        parsed !== undefined &&
+        parsed.revision > (this.#entries.get(run.id)?.revision ?? -1)
+      ) {
+        this.#entries.set(run.id, parsed);
       }
       this.#learn(job, run);
     }
@@ -303,8 +306,7 @@ export class Executions implements ExecutionRuns {
       return;
     }
     const entryStore = this.#entryStore;
-    const [stored, run, entries] = await Promise.all([
-      this.#store.get(id),
+    const [run, entries] = await Promise.all([
       queue.getRun(id),
       entryStore !== undefined && isRunId(id)
         ? runStoreEffect(entryStore.listRunEntries(id))
@@ -315,12 +317,12 @@ export class Executions implements ExecutionRuns {
       this.#forget(id);
       return;
     }
-    const parsed = this.#parsed(id, stored, entries);
+    const parsed = this.#parsed(id, entries);
     if (
       parsed !== undefined &&
-      parsed.revision > (this.#annexes.get(id)?.revision ?? -1)
+      parsed.revision > (this.#entries.get(id)?.revision ?? -1)
     ) {
-      this.#annexes.set(id, parsed);
+      this.#entries.set(id, parsed);
     }
     this.#learn(job, run);
   }
@@ -362,16 +364,13 @@ export class Executions implements ExecutionRuns {
       );
       return;
     }
-    this.#persist(async () => {
-      if (!this.#open(id)) {
-        return;
-      }
-      const at = now();
-      await this.#store.progress(id, progress, at);
-      this.#annex(id, (annex) => ({ ...annex, progress, updatedAt: at }));
-    }).catch((error: unknown) =>
-      this.#warn(`[state] execution ${id} progress not saved: ${String(error)}`)
-    );
+    const before = this.#progress.get(id);
+    this.#progress.set(id, {
+      revision: (before?.revision ?? 0) + 1,
+      updatedAt: now(),
+      value: progress,
+    });
+    this.#republish(id);
   }
 
   observe(
@@ -399,8 +398,9 @@ export class Executions implements ExecutionRuns {
       if (entryStore === undefined || !isRunId(id)) {
         return false;
       }
+      const previous = this.#entries.get(id);
       const observations = withObservation(
-        this.#annexes.get(id)?.observations ?? [],
+        previous?.observations ?? [],
         stored,
         options?.keepStart ?? false
       );
@@ -416,8 +416,13 @@ export class Executions implements ExecutionRuns {
           ],
         })
       );
-      const at = now();
-      this.#annex(id, (annex) => ({ ...annex, observations, updatedAt: at }));
+      this.#entries.set(id, {
+        id,
+        observations,
+        revision: (previous?.revision ?? 0) + 1,
+        updatedAt: now(),
+      });
+      this.#republish(id);
       return true;
     }).catch((error: unknown) => {
       this.#warn(
@@ -482,10 +487,9 @@ export class Executions implements ExecutionRuns {
 
   #parsed(
     id: string,
-    stored: StoredAnnex | undefined,
     entries: readonly RunEntry[]
   ): ExecutionAnnex | undefined {
-    return annexOf(stored, entries, (count) =>
+    return annexOf(entries, (count) =>
       this.#warn(
         `[state] skipped ${String(count)} unreadable observation(s) in executions/${id}`
       )
@@ -543,24 +547,33 @@ export class Executions implements ExecutionRuns {
     }
     this.#known.set(run.id, { job, run });
     this.#runOf.set(job.id, run.id);
-    const record = executionOf(job, run, this.#annexes.get(run.id));
+    const record = executionOf(job, run, this.#annexOf(run.id));
     const known = this.#records.get(run.id);
     if (known === undefined || record.revision > known.revision) {
       this.#publish(record);
     }
   }
 
-  #annex(id: string, change: (annex: ExecutionAnnex) => ExecutionAnnex): void {
-    const before = this.#annexes.get(id) ?? {
+  #annexOf(id: string): ExecutionAnnex | undefined {
+    const entries = this.#entries.get(id);
+    const progress = this.#progress.get(id);
+    if (entries === undefined && progress === undefined) {
+      return undefined;
+    }
+    const updatedAt = latestStamp(entries?.updatedAt, progress?.updatedAt);
+    return {
       id,
-      observations: [],
-      revision: 0,
+      observations: entries?.observations ?? [],
+      ...(progress === undefined ? {} : { progress: progress.value }),
+      revision: (entries?.revision ?? 0) + (progress?.revision ?? 0),
+      ...(updatedAt === undefined ? {} : { updatedAt }),
     };
-    const annex = { ...change(before), revision: before.revision + 1 };
-    this.#annexes.set(id, annex);
+  }
+
+  #republish(id: string): void {
     const known = this.#known.get(id);
     if (known !== undefined) {
-      this.#publish(executionOf(known.job, known.run, annex));
+      this.#publish(executionOf(known.job, known.run, this.#annexOf(id)));
     }
   }
 
@@ -580,7 +593,8 @@ export class Executions implements ExecutionRuns {
     }
     this.#known.delete(id);
     this.#records.delete(id);
-    this.#annexes.delete(id);
+    this.#entries.delete(id);
+    this.#progress.delete(id);
   }
 
   #publish(run: ExecutionRun): void {
@@ -605,6 +619,19 @@ export class Executions implements ExecutionRuns {
   }
 }
 
+function latestStamp(
+  first: string | undefined,
+  second: string | undefined
+): string | undefined {
+  if (first === undefined) {
+    return second;
+  }
+  if (second === undefined) {
+    return first;
+  }
+  return first > second ? first : second;
+}
+
 function gapsOf(gaps: readonly RetentionGap[]): Map<string, RetentionGap> {
   return new Map(gaps.map((gap) => [gap.scope, gap]));
 }
@@ -620,13 +647,11 @@ function removedElsewhere(error: unknown): boolean {
 
 export async function readExecutionFromStores(
   runStore: Pick<RunStore, "open">,
-  executionStore: Pick<ExecutionStore, "get">,
   id: string
 ): Promise<ExecutionRun | null> {
   const queue = await openRunStore(runStore, () => undefined);
-  const [run, stored, entries] = await Promise.all([
+  const [run, entries] = await Promise.all([
     runStoreEffect(queue.getRun(id as RunId)),
-    executionStore.get(id),
     isRunId(id)
       ? runStoreEffect(queue.listRunEntries(id))
       : Promise.resolve<readonly RunEntry[]>([]),
@@ -638,5 +663,5 @@ export async function readExecutionFromStores(
   if (job === undefined) {
     return null;
   }
-  return executionOf(job, run, annexOf(stored, entries));
+  return executionOf(job, run, annexOf(entries));
 }

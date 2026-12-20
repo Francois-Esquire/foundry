@@ -8,13 +8,9 @@ import { Effect } from "effect";
 import { expect, it, vi } from "vitest";
 import { step } from "~/authoring/builder";
 import { run } from "~/authoring/run";
-import { readDatabase } from "~/database/open";
 import { DatabaseRunStore } from "~/database/runs";
-import { marblesExecutions } from "~/database/tables";
-import { stateDatabase } from "~/layout";
 import type { Engine } from "~/lib/engine";
 import type { ExecutionRun } from "~/lib/executions";
-import { MemoryExecutionStore } from "~/lib/executions/store";
 import { MemoryRunStore, openRunStore, type RunStore } from "~/lib/runs/store";
 import type { TaskContext } from "~/lib/runs/tasks";
 import {
@@ -672,10 +668,9 @@ it("counts each removal once when two engines prune the same runs at once", asyn
   expect(reader.executions.list()).toEqual([]);
 });
 
-it("keeps a suspended run's progress in the store the engine was handed, and none in a database it keeps none in", async () => {
+it("keeps a suspended run's progress in memory on the engine running it", async () => {
   const state = join(fixture.root, "state");
-  const store = new MemoryExecutionStore();
-  const engine = engineWith({ askable: true, executionStore: store, state });
+  const engine = engineWith({ askable: true, state });
   engine.define({
     fn: () => run.ask.question({ title: "continue?" }),
     kind: "step",
@@ -683,14 +678,10 @@ it("keeps a suspended run's progress in the store the engine was handed, and non
   });
   await engine.start();
   const { id } = await engine.launch("probe", {});
-  await vi.waitFor(async () => {
+  await vi.waitFor(() => {
     expect(engine.executions.get(id)?.status).toBe("suspended");
-    expect((await store.get(id))?.progress).toBeDefined();
+    expect(engine.executions.get(id)?.progress).toBeDefined();
   });
-  const rows = await readDatabase(stateDatabase(state), (database) =>
-    database.select().from(marblesExecutions)
-  );
-  expect(rows).toEqual([]);
 });
 
 it("has every change on disk once it is disposed, those it never waited for included", async () => {

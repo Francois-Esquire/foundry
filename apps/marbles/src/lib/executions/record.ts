@@ -123,13 +123,6 @@ export interface ExecutionAnnex {
   readonly updatedAt?: string;
 }
 
-export interface StoredAnnex {
-  readonly id: string;
-  readonly progress?: unknown;
-  readonly revision: number;
-  readonly updatedAt?: string;
-}
-
 const iso = (at: number): string => new Date(at).toISOString();
 
 export function now(): string {
@@ -335,14 +328,13 @@ function entriesRevision(entries: readonly RunEntry[]): number {
 }
 
 export function annexOf(
-  stored: StoredAnnex | undefined,
-  entries: readonly RunEntry[] = [],
+  entries: readonly RunEntry[],
   dropped?: (count: number) => void
 ): ExecutionAnnex | undefined {
-  if (stored === undefined && entries.length === 0) {
+  if (entries.length === 0) {
     return undefined;
   }
-  const id = stored?.id ?? entries[0]?.runId ?? "";
+  const id = entries[0]?.runId ?? "";
   const observations = entries.flatMap((entry) => {
     const parsed = observationSchema.safeParse(entry.body);
     return parsed.success ? [parsed.data as ExecutionObservation] : [];
@@ -350,14 +342,11 @@ export function annexOf(
   if (observations.length < entries.length) {
     dropped?.(entries.length - observations.length);
   }
-  const updatedAt = latestUpdatedAt(stored?.updatedAt, observations);
+  const updatedAt = latestUpdatedAt(undefined, observations);
   return {
     id,
     observations,
-    ...(stored?.progress === undefined
-      ? {}
-      : { progress: stored.progress as JsonValue }),
-    revision: (stored?.revision ?? 0) + entriesRevision(entries),
+    revision: entriesRevision(entries),
     ...(updatedAt === undefined ? {} : { updatedAt }),
   };
 }

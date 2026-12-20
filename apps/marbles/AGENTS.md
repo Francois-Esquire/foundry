@@ -313,13 +313,12 @@ Source responsibilities and dependency boundaries:
   readers (`storedSchedules`) derive each schedule's last outcome and
   running owner from its latest occurrence and that run's Execution Run.
   `executions.ts` is what Marbles adds to a workspace's Execution Runs
-  (`ExecutionStore`): each run's progress and revision a row of
-  `marbles_executions`, and what pruning removed in `marbles_execution_gaps`,
-  counted once the queue has removed the pruned jobs, in the transaction
-  that deletes whatever annex rows remain. Each observation is stored as a
-  run entry in `@foundry/queue`'s `queue_run_entries`, so recording one costs
-  the same however many its run has, and deleting a job deletes its runs'
-  entries. `readExecution` projects a run from the queue's tables.
+  (`ExecutionStore`): what pruning removed in `marbles_execution_gaps`,
+  counted once the queue has removed the pruned jobs. A run's progress is
+  held in memory by the engine running it, and each observation is stored as
+  a run entry in `@foundry/queue`'s `queue_run_entries`, so recording one
+  costs the same however many its run has, and deleting a job deletes its
+  runs' entries. `readExecution` projects a run from the queue's tables.
   The run store's `onCommit` hook deletes a removed job's rows in the
   commit that records `job.removed`. `automations.ts` is the triggers agents created, one
   row of `marbles_automations` each, an edit a transaction that reads

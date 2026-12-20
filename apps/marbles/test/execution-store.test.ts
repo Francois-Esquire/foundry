@@ -40,23 +40,8 @@ function describeExecutionStore(
       fixture = undefined;
     });
 
-    it("keeps a run's latest progress", async () => {
+    it("records removals in the retention gaps it holds", async () => {
       const executions = await store();
-      await executions.progress("rn-a", { step: 1 }, AT);
-      await executions.progress("rn-a", { step: 2 }, LATER);
-      expect(await executions.get("rn-a")).toEqual({
-        id: "rn-a",
-        progress: { step: 2 },
-        revision: 2,
-        updatedAt: LATER,
-      });
-      expect(await executions.get("rn-missing")).toBeUndefined();
-    });
-
-    it("removes runs and adds their removals to the retention gaps it holds", async () => {
-      const executions = await store();
-      await executions.progress("rn-a", { step: 1 }, AT);
-      await executions.progress("rn-b", { step: 1 }, AT);
       const removal = { scope: "save", through: AT };
       expect(await executions.remove(["rn-a"], [removal], LATER)).toMatchObject(
         [{ removed: 1, scope: "save" }]
@@ -66,24 +51,15 @@ function describeExecutionStore(
         [{ scope: "save", through: LATER }],
         LATER
       );
-      expect(await executions.list()).toEqual([]);
       expect(await executions.gaps()).toEqual([
         { removed: 2, scope: "save", through: LATER, updatedAt: LATER },
       ]);
     });
 
-    it("refuses what cannot be stored, and keeps nothing of it", async () => {
-      const executions = await store();
-      await expect(
-        executions.progress("rn-a", { at: Number.NaN }, AT)
-      ).rejects.toThrow();
-      expect(await executions.get("rn-a")).toBeUndefined();
-    });
-
     it("refuses every call once closed", async () => {
       const executions = await store();
       await executions.close();
-      await expect(executions.list()).rejects.toThrow("closed");
+      await expect(executions.gaps()).rejects.toThrow("closed");
     });
   });
 }
@@ -111,18 +87,17 @@ async function database() {
 
 describeExecutionStore("DatabaseExecutionStore", database);
 
-it("keeps one workspace's observations, progress and gaps apart from another's", async () => {
+it("keeps one workspace's gaps apart from another's", async () => {
   const opened = await database();
   try {
     const one = opened.store("one");
     const other = opened.store("other");
     const at = "2026-11-01T09:00:00.000Z";
-    await one.progress("rn-a", { step: 1 }, at);
     await one.remove([], [{ scope: "save", through: at }], at);
-    expect(await other.get("rn-a")).toBeUndefined();
-    expect(await other.list()).toEqual([]);
     expect(await other.gaps()).toEqual([]);
-    expect((await one.list()).map((annex) => annex.id)).toEqual(["rn-a"]);
+    expect(await one.gaps()).toEqual([
+      { removed: 1, scope: "save", through: at, updatedAt: at },
+    ]);
   } finally {
     await opened.close();
   }

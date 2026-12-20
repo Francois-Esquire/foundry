@@ -8,7 +8,6 @@ import { Effect } from "effect";
 import { z } from "zod";
 import { asBusy } from "~/database/busy";
 import { ChangeRecorder } from "~/database/changes";
-import { removeAnnexes } from "~/database/executions";
 import { inList } from "~/database/lists";
 import {
   DuplicateResourceIdError,
@@ -124,7 +123,6 @@ export class DatabaseRunStore implements RunStore {
           RUNS_KEY,
           runEventsOf(this.#workflowEvents(write, jobs))
         );
-        await removeAnnexes(transaction, this.#scope, deleted);
       },
       scope: this.#scope,
     });

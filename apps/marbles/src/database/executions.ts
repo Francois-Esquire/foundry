@@ -1,29 +1,18 @@
-import type { JsonValue } from "@foundry/lib/json";
-import type { SqliteDatabase } from "@foundry/lib/sqlite";
 import type { Run, RunId } from "@foundry/queue";
 import {
   queueJobs,
   queueRunEntries,
   queueRuns,
 } from "@foundry/queue/store/tables";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { asBusy } from "~/database/busy";
-import { inList } from "~/database/lists";
-import { marblesExecutionGaps, marblesExecutions } from "~/database/tables";
+import { marblesExecutionGaps } from "~/database/tables";
 import type { StoreDatabase } from "~/database/types";
 import { RecordsGate } from "~/lib/events/records-gate";
-import type {
-  ExecutionRun,
-  RetentionGap,
-  StoredAnnex,
-} from "~/lib/executions/record";
+import type { ExecutionRun, RetentionGap } from "~/lib/executions/record";
 import { annexOf, executionOf } from "~/lib/executions/record";
 import type { ExecutionStore, Removal } from "~/lib/executions/store";
-import {
-  storedProgress,
-  storedRetentionGap,
-  withRemovals,
-} from "~/lib/executions/store";
+import { storedRetentionGap, withRemovals } from "~/lib/executions/store";
 
 export interface DatabaseExecutionStoreOptions {
   readonly database: StoreDatabase;
@@ -46,34 +35,12 @@ export class DatabaseExecutionStore implements ExecutionStore {
     return this.#gate.close();
   }
 
-  get(id: string): Promise<StoredAnnex | undefined> {
-    return this.#call(async () => {
-      const [annex] = await annexesIn(this.#database, this.#scope, [id]);
-      return annex;
-    });
-  }
-
   gaps(): Promise<readonly RetentionGap[]> {
     return this.#call(() => gapsIn(this.#database, this.#scope));
   }
 
-  list(): Promise<readonly StoredAnnex[]> {
-    return this.#call(() => annexesIn(this.#database, this.#scope));
-  }
-
-  progress(id: string, progress: JsonValue, updatedAt: string): Promise<void> {
-    return this.#owning(
-      () => storedProgress(id, progress),
-      (kept) =>
-        this.#touch(this.#database, id, {
-          progress: JSON.stringify(kept),
-          updatedAt,
-        })
-    );
-  }
-
   remove(
-    ids: readonly string[],
+    _ids: readonly string[],
     removals: readonly Removal[],
     updatedAt: string
   ): Promise<readonly RetentionGap[]> {
@@ -108,34 +75,9 @@ export class DatabaseExecutionStore implements ExecutionStore {
               ],
             });
         }
-        await removeAnnexes(transaction, this.#scope, ids);
         return [...gaps.values()];
       })
     );
-  }
-
-  async #touch(
-    database: Queries,
-    id: string,
-    fields: { readonly progress?: string; readonly updatedAt: string }
-  ): Promise<void> {
-    await database
-      .insert(marblesExecutions)
-      .values({ id, revision: 1, scope: this.#scope, ...fields })
-      .onConflictDoUpdate({
-        set: { ...fields, revision: sql`${marblesExecutions.revision} + 1` },
-        target: [marblesExecutions.scope, marblesExecutions.id],
-      });
-  }
-
-  #owning<V>(stored: () => V, write: (kept: V) => Promise<void>) {
-    let kept: V;
-    try {
-      kept = stored();
-    } catch (error) {
-      return Promise.reject(error);
-    }
-    return this.#call(() => write(kept));
   }
 
   #call<T>(call: () => Promise<T>): Promise<T> {
@@ -157,51 +99,6 @@ async function gapsIn(
     through: row.through,
     updatedAt: row.updatedAt,
   }));
-}
-
-export async function removeAnnexes(
-  database: Pick<SqliteDatabase, "delete">,
-  scope: string,
-  ids: readonly string[]
-): Promise<void> {
-  if (ids.length === 0) {
-    return;
-  }
-  await database
-    .delete(marblesExecutions)
-    .where(
-      and(eq(marblesExecutions.scope, scope), inList(marblesExecutions.id, ids))
-    );
-}
-
-async function annexesIn(
-  database: Queries,
-  scope: string,
-  only?: readonly string[]
-): Promise<readonly StoredAnnex[]> {
-  const rows = await database
-    .select()
-    .from(marblesExecutions)
-    .where(
-      and(
-        eq(marblesExecutions.scope, scope),
-        only === undefined ? undefined : inList(marblesExecutions.id, only)
-      )
-    );
-  return rows.map((row) => ({
-    id: row.id,
-    ...(row.progress === null ? {} : { progress: fromJsonText(row.progress) }),
-    revision: row.revision,
-    updatedAt: row.updatedAt,
-  }));
-}
-
-function fromJsonText(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return { unreadable: text };
-  }
 }
 
 export const matchingRunJob = and(
@@ -231,23 +128,20 @@ export async function readExecution(
   if (row === undefined) {
     return null;
   }
-  const [[annex], entries] = await Promise.all([
-    annexesIn(database, row.scope, [id]),
-    database
-      .select({
-        body: queueRunEntries.body,
-        entryId: queueRunEntries.entryId,
-        position: queueRunEntries.position,
-        runId: queueRunEntries.runId,
-      })
-      .from(queueRunEntries)
-      .where(
-        and(
-          eq(queueRunEntries.scope, row.scope),
-          eq(queueRunEntries.runId, id as RunId)
-        )
+  const entries = await database
+    .select({
+      body: queueRunEntries.body,
+      entryId: queueRunEntries.entryId,
+      position: queueRunEntries.position,
+      runId: queueRunEntries.runId,
+    })
+    .from(queueRunEntries)
+    .where(
+      and(
+        eq(queueRunEntries.scope, row.scope),
+        eq(queueRunEntries.runId, id as RunId)
       )
-      .orderBy(asc(queueRunEntries.position), asc(queueRunEntries.entryId)),
-  ]);
-  return executionOf(row.job, row.run, annexOf(annex, entries));
+    )
+    .orderBy(asc(queueRunEntries.position), asc(queueRunEntries.entryId));
+  return executionOf(row.job, row.run, annexOf(entries));
 }

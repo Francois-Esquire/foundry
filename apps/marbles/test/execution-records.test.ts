@@ -42,9 +42,9 @@ async function reporting(
   return { engine, finish, launched, store, warnings };
 }
 
-it("stores the progress as it was when given, whatever the caller changes after", async () => {
+it("keeps the progress as it was when given, whatever the caller changes after", async () => {
   const state = { count: 1 };
-  const { engine, finish, launched, store } = await reporting((progress) => {
+  const { engine, finish, launched } = await reporting((progress) => {
     progress(state);
     state.count = 2;
     progress(state);
@@ -53,7 +53,6 @@ it("stores the progress as it was when given, whatever the caller changes after"
   finish.open();
   await launched.result;
   await engine.stop();
-  expect((await store.get(launched.id))?.progress).toEqual({ count: 2 });
   expect(engine.executions.get(launched.id)?.progress).toEqual({ count: 2 });
 });
 

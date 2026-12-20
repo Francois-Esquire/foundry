@@ -4,16 +4,12 @@ import { RecordsGate } from "~/lib/events/records-gate";
 import type {
   ExecutionObservation,
   RetentionGap,
-  StoredAnnex,
 } from "~/lib/executions/record";
 import { storableJson } from "~/lib/shared/json-data";
 
 export interface ExecutionStore {
   close(): Promise<void>;
   gaps(): Promise<readonly RetentionGap[]>;
-  get(id: string): Promise<StoredAnnex | undefined>;
-  list(): Promise<readonly StoredAnnex[]>;
-  progress(id: string, progress: JsonValue, updatedAt: string): Promise<void>;
   remove(
     ids: readonly string[],
     removals: readonly Removal[],
@@ -68,15 +64,8 @@ export function storedRetentionGap(gap: RetentionGap): RetentionGap {
   ) as unknown as RetentionGap;
 }
 
-interface Kept {
-  progress?: JsonValue;
-  revision: number;
-  updatedAt?: string;
-}
-
 export class MemoryExecutionStore implements ExecutionStore {
   readonly #gate = new RecordsGate("the execution store is closed");
-  readonly #annexes = new Map<string, Kept>();
   readonly #gaps = new Map<string, RetentionGap>();
 
   close(): Promise<void> {
@@ -89,66 +78,18 @@ export class MemoryExecutionStore implements ExecutionStore {
     );
   }
 
-  get(id: string): Promise<StoredAnnex | undefined> {
-    return this.#gate.run(() => {
-      const kept = this.#annexes.get(id);
-      return Promise.resolve(kept && storedOf(id, kept));
-    });
-  }
-
-  list(): Promise<readonly StoredAnnex[]> {
-    return this.#gate.run(() =>
-      Promise.resolve(
-        [...this.#annexes].map(([id, kept]) => storedOf(id, kept))
-      )
-    );
-  }
-
-  progress(id: string, progress: JsonValue, updatedAt: string): Promise<void> {
-    return this.#gate.run(async () => {
-      const stored = storedProgress(id, progress);
-      const kept = this.#kept(id);
-      kept.progress = stored;
-      kept.revision += 1;
-      kept.updatedAt = updatedAt;
-    });
-  }
-
   remove(
-    ids: readonly string[],
+    _ids: readonly string[],
     removals: readonly Removal[],
     updatedAt: string
   ): Promise<readonly RetentionGap[]> {
     return this.#gate.run(async () => {
       const gaps = withRemovals(this.#gaps, removals, updatedAt);
       const stored = [...gaps.values()].map(storedRetentionGap);
-      for (const id of ids) {
-        this.#annexes.delete(id);
-      }
       for (const gap of stored) {
         this.#gaps.set(gap.scope, gap);
       }
       return structuredClone(stored);
     });
   }
-
-  #kept(id: string): Kept {
-    let kept = this.#annexes.get(id);
-    if (kept === undefined) {
-      kept = { revision: 0 };
-      this.#annexes.set(id, kept);
-    }
-    return kept;
-  }
-}
-
-function storedOf(id: string, kept: Kept): StoredAnnex {
-  return {
-    id,
-    ...(kept.progress === undefined
-      ? {}
-      : { progress: structuredClone(kept.progress) }),
-    revision: kept.revision,
-    ...(kept.updatedAt === undefined ? {} : { updatedAt: kept.updatedAt }),
-  };
 }
