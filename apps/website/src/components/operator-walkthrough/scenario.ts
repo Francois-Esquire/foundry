@@ -1,6 +1,6 @@
 interface Destination {
   readonly description: string;
-  readonly key?: string;
+  readonly key: string;
   readonly name: string;
 }
 
@@ -12,45 +12,58 @@ type DestinationId =
   | "search"
   | "usage";
 
-export const destinations: Readonly<Record<DestinationId, Destination>> = {
+const destinationMap: Readonly<Record<DestinationId, Destination>> = {
   dashboard: {
-    description:
-      "Active runs, with anything waiting on you above routine work, upcoming triggers and total spend.",
+    description: "An overview of activity and what is in progress.",
     key: "Shift+D",
     name: "Dashboard",
   },
   diagnostics: {
     description:
-      "The host’s own log lines and setup problems, filtered by level or by run.",
+      "Logs, host health and investigation. Tab moves on to infrastructure and agent coverage.",
     key: "Shift+L",
     name: "Diagnostics",
   },
   library: {
     description:
-      "Every exported step, workflow and trigger. Launch one with a form built from its `.input()` schema.",
+      "Workflows, steps, schedules and monitors. Launch one with a form built from its `.input()` schema, or press Tab for artifacts.",
+    key: "m",
     name: "Library",
   },
   runs: {
     description:
-      "Every run with its steps, streaming agent turns and output. Open one to follow it, steer it or answer it.",
+      "Runs that need you, live work and history. The summary counts what needs you, what failed, what is running and what is queued.",
+    key: "3",
     name: "Runs",
   },
   search: {
     description:
-      "Search pages and runs from anywhere. Active runs and anything waiting on you come first.",
+      "Search every page and run from anywhere. Before you type, runs that need you and live runs come first, then the five destinations.",
     key: "Ctrl+K / ⌘K",
     name: "Command K",
   },
   usage: {
     description:
-      "Token history and spend per run, workflow and agent, with live provider limits.",
+      "Spend, tokens, cost drivers and limits. Tab walks from cost drivers to run spend, project mix and provider limits.",
     key: "Shift+U",
     name: "Usage",
   },
 };
 
+const order: readonly DestinationId[] = [
+  "dashboard",
+  "runs",
+  "library",
+  "usage",
+  "diagnostics",
+  "search",
+];
+
+export const destinations = order.map((id) => destinationMap[id]);
+
 const keys = {
   answer: { key: "i", label: "answer" },
+  back: { key: "Esc", label: "back to Runs" },
   cancel: { key: "Esc", label: "cancel" },
   choose: { key: "1-2", label: "answer" },
   open: { key: "Enter", label: "open run" },
@@ -58,9 +71,10 @@ const keys = {
 } as const;
 
 const places = {
-  dashboard: destinations.dashboard.name,
+  dashboard: destinationMap.dashboard.name,
   feed: "Feed",
-  runs: destinations.runs.name,
+  run: `${destinationMap.runs.name} › release-notes`,
+  runs: destinationMap.runs.name,
   shell: "Shell",
 } as const;
 
@@ -108,24 +122,28 @@ const beats: readonly Beat[] = [
     title: "The work moves on its own",
   },
   {
-    body: "The draft is ready and `sign-off` calls `run.ask.approval`. The run suspends and moves above the routine rows. It holds no process while it waits, so the question can sit there all weekend.",
+    body: "The draft is ready and `sign-off` calls `run.ask.approval`. The run suspends, and Runs counts it as needing you and lists it first. It holds no process while it waits, so the question can sit there all weekend.",
     code: { end: "});", start: "const answer" },
     keys: ["open", "search"],
     lines: [
+      {
+        text: "1 need you   0 failed   0 running   0 queued",
+        tone: "active",
+      },
       {
         text: "› release-notes    ◆ Waiting for approval",
         tone: "attention",
       },
       { text: "    Publish these release notes?", tone: "attention" },
-      ...routine,
+      routine[0],
     ],
-    place: "dashboard",
+    place: "runs",
     title: "Something needs you",
   },
   {
-    body: "Open the run from Runs, or press Ctrl+K and pick it from the top of the list. Each step keeps its output and the agent’s turns, so the draft sits right beside the question. While a step is still running, `s` steers its agent and `p` pauses it.",
+    body: "Press Enter on the row, or press Ctrl+K anywhere and pick the run from the top of the list. Each step keeps its output and the agent’s turns, so the draft sits right beside the question. While a step is still running, `s` steers its agent and `p` pauses it.",
     code: { end: ");", start: "const draft" },
-    keys: ["answer"],
+    keys: ["answer", "back"],
     lines: [
       { text: "release-notes    rn-4b1e0c52  suspended", tone: "active" },
       { text: "  ● tests        complete", tone: "done" },
@@ -133,7 +151,7 @@ const beats: readonly Beat[] = [
       { text: "  ◆ sign-off     Waiting for approval", tone: "attention" },
       { text: "draft › ## What changed", tone: "calm" },
     ],
-    place: "runs",
+    place: "run",
     title: "Step into the run",
   },
   {
