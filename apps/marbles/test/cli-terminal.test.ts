@@ -228,6 +228,7 @@ test("a missing authoring folder onboards against the Marbles process, which pos
     );
     await terminal.send("\r");
     await terminal.see("Dashboard");
+    await terminal.see("[step] hello complete", 0, STARTUP_MS);
     await terminal.send("C");
     await terminal.see("2 Marbles");
     await terminal.send("F");

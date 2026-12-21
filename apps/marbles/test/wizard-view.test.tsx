@@ -176,7 +176,30 @@ function hubActions(overrides: Partial<SetupHubActions> = {}): SetupHubActions {
 }
 
 it("walks a new operator to a first run on approval", async () => {
-  const actions = hubActions();
+  const enabled = freshSetup();
+  const actions = hubActions({
+    refresh: vi.fn(() =>
+      Promise.resolve({
+        ...enabled,
+        providers: {
+          ...enabled.providers,
+          activeScope: "global",
+          detected: [],
+          global: [
+            {
+              enabled: true,
+              id: "codex",
+              label: "Codex",
+              plugin: "codex",
+              scope: "global",
+            },
+          ],
+          hasActiveProvider: true,
+          hasUnreviewedDetected: false,
+        },
+      } satisfies SetupSnapshot)
+    ),
+  });
   const onDone = vi.fn();
   const ui = await mount(
     <OnboardingWizardView
@@ -203,6 +226,16 @@ it("walks a new operator to a first run on approval", async () => {
     "global"
   );
   expect(actions.refresh, "refreshed after change").toHaveBeenCalled();
+  expect(
+    await frameWith(ui, "hello"),
+    "agent starter offered once a provider is ready"
+  ).toContain("Create and run the `hello` agent");
+
+  await press(ui, "y");
+  expect(
+    actions.scaffoldWorkspace,
+    "an approval never moves to another proposal"
+  ).not.toHaveBeenCalled();
 
   await press(ui, "k");
   await press(ui, "y");

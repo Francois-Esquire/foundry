@@ -23,7 +23,7 @@ import {
   requiresApproval,
   type WizardEffects,
 } from "~/wizard/proposals";
-import { redact } from "~/wizard/redact";
+import { redact, secretValues } from "~/wizard/redact";
 import type { WizardProposal } from "~/wizard/report";
 
 export interface WizardViewProps {
@@ -41,7 +41,7 @@ interface Outcome {
 }
 
 const NO_EFFECTS: WizardEffects = {};
-const NO_SECRETS: readonly string[] = [];
+const ENV_SECRETS = secretValues(process.env);
 
 function visible(
   proposals: readonly WizardProposal[],
@@ -58,6 +58,46 @@ function tagFor(proposal: WizardProposal): string {
     return "manual";
   }
   return requiresApproval(proposal) ? "y · approve" : "Enter";
+}
+
+const STEPS: Readonly<Record<string, number>> = {
+  down: 1,
+  j: 1,
+  k: -1,
+  up: -1,
+};
+
+function decisionFor(
+  key: string,
+  proposal: WizardProposal,
+  effects: WizardEffects
+): "approve" | "open" | undefined {
+  if (key === "y" && requiresApproval(proposal)) {
+    return "approve";
+  }
+  const opens =
+    (key === "return" || key === "enter") &&
+    !requiresApproval(proposal) &&
+    canApply(proposal, effects);
+  return opens ? "open" : undefined;
+}
+
+function hintFor(
+  proposals: readonly WizardProposal[],
+  effects: WizardEffects
+): string {
+  const approvable = proposals.some(requiresApproval);
+  const openable = proposals.some(
+    (proposal) => !requiresApproval(proposal) && canApply(proposal, effects)
+  );
+  return [
+    proposals.length > 1 ? "↑↓ choose" : undefined,
+    approvable ? "y approve" : undefined,
+    openable ? "Enter open" : undefined,
+    "Esc dismiss",
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 function Section({
@@ -139,7 +179,7 @@ export function WizardView({
   effects = NO_EFFECTS,
   knowledge: source,
   onClose,
-  secrets = NO_SECRETS,
+  secrets = ENV_SECRETS,
 }: WizardViewProps) {
   const knowledge = useKnowledge(source);
   const report = useMemo(
@@ -151,11 +191,22 @@ export function WizardView({
     [context, knowledge, secrets]
   );
   const proposals = visible(report.proposals, effects);
-  const [cursor, setCursor] = useState(0);
+  const [chosen, setChosen] = useState<string>();
   const [outcomes, setOutcomes] = useState<ReadonlyMap<string, Outcome>>(
     () => new Map()
   );
-  const selected = proposals[Math.min(cursor, proposals.length - 1)];
+  const index =
+    chosen === undefined
+      ? 0
+      : proposals.findIndex((proposal) => proposal.id === chosen);
+  const selected = index === -1 ? undefined : proposals[index];
+  const move = (step: number) =>
+    setChosen(
+      proposals[Math.min(proposals.length - 1, Math.max(0, index + step))]?.id
+    );
+  const settled = [...outcomes].filter(
+    ([id]) => !proposals.some((proposal) => proposal.id === id)
+  );
   const busy = [...outcomes.values()].some(
     (outcome) => outcome.state === "running"
   );
@@ -194,21 +245,17 @@ export function WizardView({
       onClose();
       return;
     }
-    if (busy || selected === undefined) {
+    if (busy) {
       return;
     }
-    if (key.name === "up" || key.name === "k") {
-      setCursor((current) => Math.max(0, current - 1));
-    } else if (key.name === "down" || key.name === "j") {
-      setCursor((current) => Math.min(proposals.length - 1, current + 1));
-    } else if (key.name === "y" && requiresApproval(selected)) {
-      apply(selected, true);
-    } else if (
-      (key.name === "return" || key.name === "enter") &&
-      !requiresApproval(selected) &&
-      canApply(selected, effects)
-    ) {
-      apply(selected, false);
+    const step = STEPS[key.name];
+    if (step !== undefined) {
+      move(step);
+      return;
+    }
+    const decision = selected && decisionFor(key.name, selected, effects);
+    if (selected && decision) {
+      apply(selected, decision === "approve");
     }
   });
   return (
@@ -242,9 +289,9 @@ export function WizardView({
             <box flexDirection="column" key={proposal.id}>
               <SelectableRow
                 id={`wizard:${proposal.id}`}
-                onSelect={setCursor}
+                onSelect={setChosen}
                 selected={proposal === selected}
-                value={proposals.indexOf(proposal)}
+                value={proposal.id}
               >
                 <Text flexGrow={1} wrapMode="word">
                   {proposal.title}
@@ -263,8 +310,15 @@ export function WizardView({
           ))}
         </Section>
       )}
+      {settled.length > 0 && (
+        <Section title="Done">
+          {settled.map(([id, outcome]) => (
+            <Text key={id} wrapMode="word">{`· ${outcome.message}`}</Text>
+          ))}
+        </Section>
+      )}
       <text fg={theme.colors.mutedForeground}>
-        ↑↓ choose · y approve · Enter open · Esc dismiss
+        {hintFor(proposals, effects)}
       </text>
     </box>
   );

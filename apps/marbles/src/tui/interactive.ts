@@ -146,7 +146,10 @@ export async function runSetupHub(args: GlobalFlags): Promise<void> {
   } catch (error) {
     process.exitCode = 1;
     if (!controller.signal.aborted) {
-      await terminal.failure(error);
+      await terminal.failure(error, {
+        setup: snapshot,
+        workspace: snapshot.workspace.root,
+      });
     }
   } finally {
     stop();
@@ -176,7 +179,10 @@ export async function runInteractive(args: GlobalFlags): Promise<void> {
   } catch (error) {
     process.exitCode = 1;
     if (!controller.signal.aborted) {
-      await terminal.failure(error);
+      await terminal.failure(error, {
+        setup: snapshot,
+        workspace: snapshot.workspace.root,
+      });
     }
   } finally {
     stop();

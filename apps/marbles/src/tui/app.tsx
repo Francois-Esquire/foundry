@@ -51,9 +51,15 @@ interface HostActions {
   readonly switchWorkspace?: (id: string) => void;
 }
 
+interface FailureContext {
+  readonly setup?: SetupSnapshot;
+  readonly workspace?: string;
+}
+
 interface Screen {
   readonly entered: boolean;
   readonly error?: string;
+  readonly failure?: FailureContext;
   readonly hasConfig: boolean;
   readonly host?: HostActions;
   readonly hosted?: HostedWorkspace;
@@ -76,12 +82,12 @@ function DashboardApp({
   readonly onEnter: () => void;
   readonly onClose: () => void;
 }) {
-  const { entered, snapshot, setup, error, hasConfig, host, hosted } =
+  const { entered, snapshot, setup, error, failure, hasConfig, host, hosted } =
     useSyncExternalStore(store.subscribe, store.getSnapshot);
   const [activityHistory] = useState<ActivityHistory>(() => new Map());
   const [workspaceRail, setWorkspaceRail] = useState(false);
   if (error) {
-    return <ConfigErrorView message={error} onClose={onClose} />;
+    return <ConfigErrorView message={error} onClose={onClose} {...failure} />;
   }
   if (setup) {
     return setup;
@@ -218,8 +224,13 @@ export async function openDashboard(
       publish({ ...screen, host });
     },
     entry,
-    async failure(error: unknown) {
-      publish({ ...screen, error: String(error), setup: undefined });
+    async failure(error: unknown, context?: FailureContext) {
+      publish({
+        ...screen,
+        error: String(error),
+        ...(context === undefined ? {} : { failure: context }),
+        setup: undefined,
+      });
       if (!controller.signal.aborted) {
         await new Promise<void>((resolve) =>
           controller.signal.addEventListener("abort", () => resolve(), {
