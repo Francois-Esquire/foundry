@@ -699,7 +699,8 @@ test("keeps harness activities on the map and moves between actual step threads"
   await press(ui, "TAB");
   await press(ui, "RETURN");
   expect(ui.captureCharFrame()).toContain("Review sidecar");
-  await press(ui, "ARROW_DOWN");
+  await press(ui, "ARROW_UP");
+  await press(ui, "ARROW_UP");
   await press(ui, "RETURN");
   expect(ui.captureCharFrame()).toContain("Read cli.md");
   expect(ui.captureCharFrame()).not.toContain("Review sidecar");

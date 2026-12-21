@@ -15,6 +15,7 @@ import { RUN_COMMANDS } from "./commands/run";
 import {
   answering,
   type Binding,
+  type Capability,
   type Command,
   type CommandContext,
   type HintItem,
@@ -144,22 +145,20 @@ export function footer(context: CommandContext): {
   };
 }
 
-export function helpSections({
-  wizard = false,
-}: {
-  readonly wizard?: boolean;
-} = {}): readonly {
+export function helpSections(
+  capabilities: readonly Capability[] = []
+): readonly {
   readonly title: Section;
   readonly items: readonly { readonly key: string; readonly value: string }[];
 }[] {
-  return SECTIONS.filter((title) => wizard || title !== "Wizard").flatMap(
-    (title) => {
-      const items = COMMANDS.flatMap((command) =>
-        command.section === title && command.help
-          ? [{ key: command.key, value: command.help }]
-          : []
-      );
-      return items.length > 0 ? [{ items, title }] : [];
-    }
-  );
+  const offered = (command: Command) =>
+    command.requires === undefined || capabilities.includes(command.requires);
+  return SECTIONS.flatMap((title) => {
+    const items = COMMANDS.flatMap((command) =>
+      command.section === title && command.help && offered(command)
+        ? [{ key: command.key, value: command.help }]
+        : []
+    );
+    return items.length > 0 ? [{ items, title }] : [];
+  });
 }

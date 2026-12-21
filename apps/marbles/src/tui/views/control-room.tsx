@@ -16,7 +16,12 @@ import { cellWidth } from "~/components/ui/cells";
 import { theme } from "~/components/ui/theme";
 import type { HintItem } from "../state/commands/types";
 import type { RoomModel } from "../state/control-room/model";
-import { PAGES, PRIMARY_PAGES } from "../state/control-room/pages";
+import type { Page } from "../state/control-room/navigation";
+import {
+  destinationOf,
+  PAGES,
+  PRIMARY_PAGES,
+} from "../state/control-room/pages";
 import type { RoomRow } from "../state/control-room/rows";
 import type { DashboardHandle } from "../state/use-dashboard";
 import { DashboardMain } from "./dashboard-main";
@@ -26,6 +31,16 @@ const DESTINATIONS = PRIMARY_PAGES.map((page) => ({
   id: page,
   label: PAGES[page].label,
 }));
+
+function currentDestination(
+  drawer: DashboardHandle["state"]["drawer"],
+  page: Page
+): Page | undefined {
+  if (drawer === "settings") {
+    return;
+  }
+  return drawer === "logs" ? "logs" : destinationOf(page);
+}
 
 interface Frame {
   readonly height: number;
@@ -282,9 +297,8 @@ export function Header({ room, ui, width }: Frame) {
     }
   }, [active, ui]);
   const openDestination = useCallback(
-    (id: string) => {
-      const page = PRIMARY_PAGES.find((item) => item === id);
-      if (active && page) {
+    (page: Page) => {
+      if (active) {
         ui.go(page);
       }
     },
@@ -293,7 +307,7 @@ export function Header({ room, ui, width }: Frame) {
   return (
     <RoomHeader
       destinations={{
-        current: ui.state.drawer === "logs" ? "logs" : room.nav.page,
+        current: currentDestination(ui.state.drawer, room.nav.page),
         items: DESTINATIONS,
         open: openDestination,
       }}

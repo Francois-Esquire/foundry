@@ -11,6 +11,7 @@ import {
   isBrowsingList,
   type KeyPress,
   onDashboard,
+  workspaceShortcut,
 } from "./types";
 
 function direction(name: string): -1 | 0 | 1 {
@@ -227,7 +228,7 @@ export const ROOM_COMMANDS: readonly Command[] = [
   {
     help: "Open the workspace scope switcher",
     key: "w",
-    keys: (key) => key.name === "w" && !key.shift,
+    keys: (key) => workspaceShortcut(key, false),
     label: (context) =>
       isBrowsingList(context) &&
       context.room.home &&

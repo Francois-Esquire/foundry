@@ -1,6 +1,10 @@
 import type { FeedEntrySnapshot } from "~/lib/feed/read";
 import type { RunSnapshot, StepSnapshot } from "~/model/dashboard";
-import { statusDisplay } from "~/model/run-status";
+import {
+  type InputAttention,
+  isPaused,
+  statusDisplay,
+} from "~/model/run-status";
 import {
   type DashboardSnapshot,
   flattenSteps,
@@ -41,9 +45,33 @@ export interface WorkflowModel extends Signal {
   readonly total: number;
 }
 
+interface Progress {
+  readonly attention?: InputAttention;
+  readonly error?: string;
+  readonly status: string;
+}
+
+export function isBlocked(item: Progress): boolean {
+  return Boolean(item.attention) || isPaused(item.status);
+}
+
+export function hasFailed(item: Progress): boolean {
+  return Boolean(item.error) || item.status === "failed";
+}
+
+export function focusOf<T extends Progress>(
+  items: readonly T[]
+): T | undefined {
+  return (
+    items.findLast(isBlocked) ??
+    items.findLast((item) => item.status === "running") ??
+    items.find(hasFailed)
+  );
+}
+
 export function signal(item: Parameters<typeof statusDisplay>[0]): Signal {
   const { label, tone } = statusDisplay(item);
-  if (tone === "warning") {
+  if (tone === "warning" || isPaused(item.status)) {
     return { color: "warning", label, mark: "◆" };
   }
   if (item.status === "running") {
@@ -121,11 +149,7 @@ export function workflowModel(
   );
   const total = end - start;
   const selected =
-    rows.find((row) => row.key === cursor) ??
-    rows.find((row) => row.attention) ??
-    rows.find((row) => row.status === "running") ??
-    rows.find((row) => row.status === "failed") ??
-    rows[0];
+    rows.find((row) => row.key === cursor) ?? focusOf(rows) ?? rows[0];
   return {
     elapsed: run.elapsed,
     error: run.error,

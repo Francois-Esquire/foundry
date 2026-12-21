@@ -1,3 +1,4 @@
+import { commandMenuSize } from "~/components/blocks/control-room/shell";
 import {
   type RoomLayoutMetrics,
   roomLayout,
@@ -12,7 +13,7 @@ import type { ResolvedSelection } from "../dashboard-model";
 import { describeFilter } from "../dashboard-rows";
 import type { DashboardState } from "../dashboard-state";
 import type { InventoryState } from "./inventory";
-import type { MenuAction, Navigation, Page, Search } from "./navigation";
+import type { Navigation, Page, Search } from "./navigation";
 import { PAGES, pageTitle, projectPage } from "./pages";
 import {
   ACTIVITY_FILTER_LABELS,
@@ -72,8 +73,9 @@ export interface RoomModelInput {
   readonly bodyHeight: number;
   readonly bodyWidth: number;
   readonly global: boolean;
+  readonly hasWizard?: boolean;
   readonly inventory: InventoryState;
-  readonly menuActions?: readonly MenuAction[];
+  readonly menuHeight?: number;
   readonly newPosts: ReadonlySet<string>;
   readonly overflowingPost?: string;
   readonly resolved: ResolvedSelection;
@@ -140,10 +142,17 @@ function resolveSearch(menu: Search | undefined, input: RoomModelInput) {
     return { match: undefined, matches: [] as readonly RoomRow[] };
   }
   const matches = searchRows(menu, {
-    actions: input.menuActions ?? [],
     global: input.global,
+    hasWizard: input.hasWizard ?? false,
     inventory: input.inventory.search,
     snapshot: input.snapshot,
+    visibleRows:
+      input.menuHeight === undefined
+        ? undefined
+        : commandMenuSize(
+            input.menuHeight,
+            Boolean(input.inventory.unavailable)
+          ).resultsHeight,
     workspaces: input.workspaces,
   });
   return { match: current(matches, menu.cursor), matches };

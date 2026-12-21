@@ -66,6 +66,7 @@ export function DashboardView({
     ...options,
     bodyHeight,
     bodyWidth: contentWidth,
+    menuHeight: dimensions.height,
     onWorkspaceRail: onRail,
     workspaceRail: rail,
   });
@@ -124,9 +125,7 @@ export function DashboardView({
             {state.help && (
               <KeyboardHelp
                 active={!ui.quit.quitting}
-                sections={helpSections({
-                  wizard: options.onOpenWizard !== undefined,
-                })}
+                sections={helpSections(options.onOpenWizard ? ["wizard"] : [])}
               />
             )}
             {(snapshot.notices ?? []).map((notice) => (

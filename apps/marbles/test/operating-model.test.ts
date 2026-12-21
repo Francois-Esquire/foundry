@@ -326,7 +326,7 @@ describe("logs", () => {
   it("Enter opens the run a line came from, at its step; host lines open nothing", () => {
     const onRunLine = commands([{ type: "view", view: "logs" }]);
     expect(hintText(onRunLine.context)).toBe(
-      "logs · ↑↓ select · Enter open run · f stop following · v level debug+ · o source all · / search · x clear · Esc close"
+      "logs · Tab Infrastructure · ↑↓ select · Enter open run · f stop following · v level debug+ · o source all · / search · x clear · Esc close"
     );
     expect(onRunLine.press(key("return"))).toEqual([
       [

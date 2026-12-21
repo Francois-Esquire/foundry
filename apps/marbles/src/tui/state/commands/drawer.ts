@@ -3,6 +3,7 @@ import {
   type ProviderSettingEntry,
   THEME_NAMES,
 } from "~/model/settings";
+import { PAGES } from "../control-room/pages";
 import { logRun } from "../operating-model";
 import {
   activeSettingsScope,
@@ -109,7 +110,23 @@ export const TYPING_COMMANDS: readonly Command[] = [
   },
 ];
 
+const DIAGNOSTICS_NEXT = PAGES.logs.related;
+
 export const DRAWER_COMMANDS: readonly Command[] = [
+  {
+    help: "Move on from Diagnostics to Infrastructure, then Agent coverage",
+    key: "Tab in Diagnostics",
+    keys: ["tab"],
+    label: DIAGNOSTICS_NEXT && `Tab ${PAGES[DIAGNOSTICS_NEXT].label}`,
+    preventDefault: true,
+    run: ({ send }) => {
+      if (DIAGNOSTICS_NEXT) {
+        send({ page: DIAGNOSTICS_NEXT, type: "room-go" });
+      }
+    },
+    section: "Logs",
+    when: (context) => onLogs(context) && DIAGNOSTICS_NEXT !== undefined,
+  },
   {
     help: "Select a log line; selecting stops following",
     key: "↑ / ↓ in logs",

@@ -241,7 +241,10 @@ export const RUN_COMMANDS: readonly Command[] = [
     label: "W wizard",
     priority: true,
     run: (dashboard) => {
-      const context = runWizardContext(dashboard.resolved);
+      const context = runWizardContext(
+        dashboard.resolved,
+        dashboard.snapshotWorkspaceId
+      );
       if (context) {
         dashboard.wizard?.(context);
       }
