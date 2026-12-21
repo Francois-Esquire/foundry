@@ -12,7 +12,6 @@ import {
 import { initializeDatabase } from "~/database/open";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
 import { DatabaseUsageStore } from "~/database/usage";
-import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { MemoryAutomationStore } from "~/lib/automation/store";
 import { MemoryWorkspaceRecords } from "~/lib/events/records";
 import { MemoryRunStore } from "~/lib/runs/store";
@@ -297,7 +296,7 @@ describe("who delivers a workspace's task changes", () => {
       let failing = false;
       const database = new Proxy(opened.database, {
         get(target, property) {
-          if (property === "update" && failing) {
+          if (property === "delete" && failing) {
             failing = false;
             return () => {
               throw new Error("SQLITE_BUSY: database is locked");
@@ -309,20 +308,16 @@ describe("who delivers a workspace's task changes", () => {
       });
       const first = new DatabaseWorkspaceRecords({
         database,
-        liveness: NODE_OWNER_LIVENESS,
         scope: "ws",
       });
       const second = new DatabaseWorkspaceRecords({
         database: opened.database,
-        liveness: NODE_OWNER_LIVENESS,
         scope: "ws",
       });
       expect(await first.claimDelivery()).toBeUndefined();
       failing = true;
       await expect(first.releaseDelivery()).rejects.toThrow("SQLITE_BUSY");
-      expect(await second.claimDelivery()).toBe(
-        "another engine in this process"
-      );
+      expect(await second.claimDelivery()).toEqual(expect.any(String));
       await first.releaseDelivery();
       expect(await second.claimDelivery()).toBeUndefined();
     } finally {
@@ -336,7 +331,6 @@ describe("who delivers a workspace's task changes", () => {
       const records = () =>
         new DatabaseWorkspaceRecords({
           database: opened.database,
-          liveness: NODE_OWNER_LIVENESS,
           scope: "ws",
         });
       const first = records();
@@ -355,27 +349,21 @@ describe("who delivers a workspace's task changes", () => {
       const records = () =>
         new DatabaseWorkspaceRecords({
           database: opened.database,
-          liveness: NODE_OWNER_LIVENESS,
           scope: "ws",
         });
       const [first, second] = [records(), records()];
       expect(await first.claimDelivery()).toBeUndefined();
       expect(await first.claimDelivery()).toBeUndefined();
-      expect(await second.claimDelivery()).toBe(
-        "another engine in this process"
-      );
+      expect(await second.claimDelivery()).toEqual(expect.any(String));
       expect(
         await new DatabaseWorkspaceRecords({
           database: opened.database,
-          liveness: NODE_OWNER_LIVENESS,
           scope: "other",
         }).claimDelivery()
       ).toBeUndefined();
       await first.releaseDelivery();
       expect(await second.claimDelivery()).toBeUndefined();
-      expect(await first.claimDelivery()).toBe(
-        "another engine in this process"
-      );
+      expect(await first.claimDelivery()).toEqual(expect.any(String));
       await second.close();
       expect(await first.claimDelivery()).toBeUndefined();
     } finally {

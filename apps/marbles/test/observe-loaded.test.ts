@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { asc } from "drizzle-orm";
 import { afterEach, expect, it } from "vitest";
 import { readDatabase } from "~/database/open";
-import { marblesDeliveries, marblesObservers } from "~/database/tables";
+import { marblesEvents, marblesObservers } from "~/database/tables";
 import { stateDatabase } from "~/layout";
 
 const SRC = resolve("src");
@@ -92,8 +92,8 @@ process.exit(0);
   ]);
   const stored = await readDatabase(stateDatabase(state), async (database) => ({
     deliveries: await database
-      .select({ id: marblesDeliveries.id })
-      .from(marblesDeliveries),
+      .select({ id: marblesEvents.id })
+      .from(marblesEvents),
     observers: await database
       .select({
         name: marblesObservers.name,
