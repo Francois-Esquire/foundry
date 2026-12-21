@@ -68,7 +68,7 @@ environment to verify installation and authentication. Verify the requested
 `provider` and `model` exist in the catalog. If an error says an opt-in
 provider is unavailable, register it in `.foundry/marbles/index.ts` under
 `defineConfig({ providers: [...] })`; see
-[Providers](configuration.md).
+[Providers](configuration.md#providers).
 
 For sandbox sessions, verify the optional `microsandbox` peer and host runtime,
 image, trusted mount root, network allowlist, and credentials. Do not combine

@@ -4,7 +4,7 @@
 
 Use this page to look up exact signatures, options, and return shapes for
 `@foundry.sh/marbles`. For conceptual guides and runnable walkthroughs, see
-[Concepts](https://francois-esquire.github.io/foundry/marbles/concepts) and the eight [Core](primitives.md)
+[Concepts](https://francois-esquire.github.io/foundry/marbles/concepts) and the eight [Core](primitives.md#workflows)
 pillars.
 
 ## Exports & subpaths
@@ -51,14 +51,14 @@ import {
 
 | Pillar | Exports | Guide |
 | --- | --- | --- |
-| [Workflows](#workflows) | `step`, `workflow` | [Core / Workflows](primitives.md) |
-| [Triggers](#triggers) | `schedule`, `monitor`, `observe` | [Core / Triggers](primitives.md) |
-| [Runtime](#runtime) | `run`, `durable`, `bail`, `feed` | [Core / Runtime](primitives.md) |
-| [Agents](#agents) | `agent`, `prompt`, `skills`, `models`, `usage` | [Core / Agents](primitives.md) |
-| [Environments](#environments) | `workspace`, `git`, `worktree`, `sandbox` | [Core / Environments](primitives.md) |
-| [Tasks](#tasks) | `tasks` | [Core / Tasks](primitives.md) |
-| [Artifacts](#artifacts) | `artifact` | [Core / Artifacts](primitives.md) |
-| [Configuration](#configuration) | `defineConfig` | [Core / Configuration](configuration.md) |
+| [Workflows](#workflows) | `step`, `workflow` | [Core / Workflows](primitives.md#workflows) |
+| [Triggers](#triggers) | `schedule`, `monitor`, `observe` | [Core / Triggers](primitives.md#triggers) |
+| [Runtime](#runtime) | `run`, `durable`, `bail`, `feed` | [Core / Runtime](primitives.md#runtime) |
+| [Agents](#agents) | `agent`, `prompt`, `skills`, `models`, `usage` | [Core / Agents](primitives.md#agents) |
+| [Environments](#environments) | `workspace`, `git`, `worktree`, `sandbox` | [Core / Environments](primitives.md#environments) |
+| [Tasks](#tasks) | `tasks` | [Core / Tasks](primitives.md#tasks) |
+| [Artifacts](#artifacts) | `artifact` | [Core / Artifacts](primitives.md#artifacts) |
+| [Configuration](#configuration) | `defineConfig` | [Core / Configuration](configuration.md#configuration) |
 | Budgets | `budget`, `isBudgetDeclaration`, `budgetAccount`, `isBudgetAccount`, `parseGatewayBudget` | None |
 | Errors | `CommandError`, `PromptError`, `TaskError`, `UsageError` | None |
 
@@ -610,7 +610,7 @@ automatically. Register API gateways such as `vercel` and `gateway` in the
 
 Define a custom provider plugin with `defineProvider` from
 `@foundry.sh/marbles/providers` and pass it in `providers`. See
-[Providers](configuration.md).
+[Providers](configuration.md#providers).
 
 ## Export index
 
@@ -619,11 +619,11 @@ package ships. Import only these names, from these entry points.
 
 ### `@foundry.sh/marbles`
 
-Functions: `bail`, `budget`, `defineConfig`, `durable`, `isBudgetDeclaration`, `monitor`, `observe`, `schedule`, `step`
+Functions: `agent`, `artifact`, `bail`, `budget`, `budgetAccount`, `defineConfig`, `durable`, `isBudgetAccount`, `isBudgetDeclaration`, `monitor`, `observe`, `parseGatewayBudget`, `prompt`, `sandbox`, `schedule`, `step`, `workflow`, `workspace`
 
 Classes: `CommandError`, `PromptError`, `TaskError`, `UsageError`
 
-Values: `agent`, `artifact`, `budgetAccount`, `feed`, `git`, `isBudgetAccount`, `models`, `parseGatewayBudget`, `prompt`, `run`, `sandbox`, `skills`, `tasks`, `usage`, `workflow`, `workspace`, `worktree`
+Values: `feed`, `git`, `models`, `run`, `skills`, `tasks`, `usage`, `worktree`
 
 Types: `Account`, `Agent`, `AgentDefinition`, `AgentMcpServer`, `AgentRoute`, `AgentSettings`, `AgentSpec`, `AgentTurnOptions`, `Agents`, `Approval`, `ApprovalRequest`, `ArtifactDefinition`, `ArtifactFileContent`, `ArtifactFiles`, `ArtifactInstance`, `ArtifactRef`, `ArtifactVersion`, `ArtifactWriteOptions`, `Ask`, `Balance`, `BillingModel`, `BoundDefinition`, `Budget`, `BudgetAccount`, `BudgetAccountOptions`, `BudgetDeclaration`, `BudgetEndpoint`, `BudgetEndpointConfig`, `BudgetFetch`, `BudgetHeaders`, `BudgetOptions`, `BudgetReadFn`, `BudgetReading`, `CalendarSlot`, `CallbackScheduleBuilder`, `Change`, `Charge`, `CommandResult`, `ConnectedWorktreePolicy`, `Consumption`, `CopyOnWriteDiff`, `CopyOnWriteDiffOptions`, `CopyOnWriteExtractOptions`, `CreateTaskInput`, `CreditBalance`, `Credits`, `CurrentSandbox`, `CutWorktreePolicy`, `DeferredAgent`, `DefineAgent`, `DeliveredEvent`, `DepthOptions`, `DomainEvent`, `Duration`, `DurationText`, `EnqueueOptions`, `Enqueued`, `Exec`, `ExecOptions`, `ExecutionConfig`, `Feed`, `FeedArtifactInput`, `FeedPostInput`, `FileChange`, `FilesSandbox`, `GitResource`, `Headroom`, `HttpChange`, `Identity`, `ImageSandbox`, `LatestArtifact`, `Limit`, `LoadedWorkspace`, `Log`, `LogLevel`, `MarblesConfig`, `MarblesEvent`, `MarblesEventData`, `Money`, `MonitorBuilder`, `MonitorContext`, `MonitorHandler`, `MonitorRecord`, `ObserveOptions`, `Observer`, `OpenWorktreeOptions`, `OutputSpec`, `PermissionCapability`, `PermissionPreset`, `PermissionProfile`, `PersistentSandbox`, `PersistentSandboxOptions`, `PoolConfig`, `PortablePermissionProfile`, `Prompt`, `ProviderDetails`, `Quantities`, `QueryAllOptions`, `QueryOptions`, `Question`, `ResolvedOutput`, `ResultTarget`, `Run`, `RunApi`, `RunArtifact`, `RunArtifactLink`, `RunQuery`, `RunReads`, `RunStats`, `RunView`, `Runnable`, `SandboxDefinition`, `SandboxHandle`, `SandboxInstance`, `SandboxMount`, `SandboxMountAccess`, `SandboxPolicy`, `SandboxResources`, `SandboxSpec`, `SandboxStartOptions`, `Sandboxes`, `Schedule`, `ScheduleBuilder`, `ScopedArtifacts`, `ScopedWorkspaces`, `Session`, `SessionActivity`, `SessionCollection`, `SessionConsumption`, `SessionOptions`, `SessionRef`, `SessionReply`, `SessionStats`, `SkillEntry`, `SkillSet`, `SkillSource`, `SkillsInput`, `Snapshot`, `Span`, `SpendCap`, `StartOptions`, `StepConfig`, `StepDefinition`, `Stream`, `TagQuery`, `Task`, `TaskAvailability`, `TaskDelta`, `TaskDependenciesPatch`, `TaskErrorCode`, `TaskEvent`, `TaskNode`, `TaskObserveOptions`, `TaskQuery`, `TaskRelations`, `TaskStatus`, `TaskToken`, `TaskUpdateEntry`, `TaskUpdatePatch`, `TokenStats`, `TrackedSession`, `TrackedSessionKind`, `Trigger`, `TurnInput`, `TurnOptions`, `Usage`, `UsageErrorCode`, `Weekday`, `Window`, `WorkflowConfig`, `WorkflowDefinition`, `WorkflowExport`, `WorkflowPipeline`, `WorkflowResults`, `WorkspaceDefinition`, `WorkspaceGit`, `WorkspaceHandle`, `WorkspaceInstance`, `WorkspaceWorktree`, `WorktreeBranchContext`, `WorktreeCleanup`, `WorktreeConnectContext`, `WorktreeConnectOptions`, `WorktreeConnectTarget`, `WorktreeEvent`, `WorktreeHandle`, `WorktreeOptions`, `WorktreePolicy`, `WorktreeResource`
 

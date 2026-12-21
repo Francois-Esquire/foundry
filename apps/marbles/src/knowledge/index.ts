@@ -1,21 +1,36 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const PACKAGE_NAME = "@foundry.sh/marbles";
 const SKILL_DIRECTORY = join("skills", "marbles");
-const REFERENCES = "references";
-const MARKDOWN = /\.md$/;
-const TITLE = /^# (.+)$/m;
+const INDEXED_DOC =
+  /^- \[(.+?)\]\(skills\/marbles\/references\/(.+?)\.md\): (.+)$/gm;
+const FRONTMATTER = /^---\n([\s\S]*?)\n---\n/;
+const FIELD = /^(\s*)([\w-]+):\s*(.*)$/;
+const QUOTED = /^(["'])(.*)\1$/;
+
+type BundledDocKind = "recipe" | "reference";
 
 export interface BundledDoc {
+  readonly kind: BundledDocKind;
   readonly path: string;
+  readonly summary: string;
   readonly title: string;
   readonly topic: string;
 }
 
 export interface BundledDocContent extends BundledDoc {
   readonly content: string;
+}
+
+export interface BundledSkill {
+  readonly body: string;
+  readonly description: string;
+  readonly name: string;
+  readonly path: string;
+  readonly raw: string;
+  readonly version?: string;
 }
 
 export class MissingKnowledgeError extends Error {
@@ -38,12 +53,15 @@ export class UnknownDocError extends Error {
   }
 }
 
-function packageNameAt(directory: string): string | undefined {
-  const manifest = join(directory, "package.json");
-  if (!existsSync(manifest)) {
-    return;
+function packageNameAt(directory: string): string {
+  try {
+    const { name } = JSON.parse(
+      readFileSync(join(directory, "package.json"), "utf8")
+    ) as { name?: string };
+    return name ?? "";
+  } catch {
+    return "";
   }
-  return (JSON.parse(readFileSync(manifest, "utf8")) as { name?: string }).name;
 }
 
 export function resolvePackageRoot(
@@ -75,49 +93,74 @@ export function resolveBundledSkillDir(
   return existsSync(join(directory, "SKILL.md")) ? directory : undefined;
 }
 
-function bundledSkillDir(root: string): string {
-  const directory = resolveBundledSkillDir(root);
-  if (directory === undefined) {
-    throw new MissingKnowledgeError(root);
-  }
-  return directory;
-}
-
-export function readLlmsIndex(root = resolvePackageRoot()): string {
-  const path = join(root, "llms.txt");
+function bundled(root: string, path: string): string {
   if (!existsSync(path)) {
     throw new MissingKnowledgeError(root);
   }
-  return readFileSync(path, "utf8");
+  return path;
 }
 
-export function readSkill(root = resolvePackageRoot()): string {
-  return readFileSync(join(bundledSkillDir(root), "SKILL.md"), "utf8");
+export function llmsPath(root = resolvePackageRoot()): string {
+  return bundled(root, join(root, "llms.txt"));
 }
 
-function markdownUnder(directory: string, prefix = ""): string[] {
-  return readdirSync(join(directory, prefix), { withFileTypes: true })
-    .flatMap((entry) => {
-      const path = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
-      if (entry.isDirectory()) {
-        return markdownUnder(directory, path);
-      }
-      return MARKDOWN.test(entry.name) ? [path] : [];
-    })
-    .sort();
+export function skillPath(root = resolvePackageRoot()): string {
+  return bundled(root, join(root, SKILL_DIRECTORY, "SKILL.md"));
+}
+
+export function readLlmsIndex(root = resolvePackageRoot()): string {
+  return readFileSync(llmsPath(root), "utf8");
+}
+
+function unquote(value: string): string {
+  return value.replace(QUOTED, "$2");
+}
+
+function fieldsOf(frontmatter: string): Map<string, string> {
+  const fields = new Map<string, string>();
+  let parent = "";
+  for (const line of frontmatter.split("\n")) {
+    const [, indent = "", key = "", value = ""] = FIELD.exec(line) ?? [];
+    if (key === "") {
+      continue;
+    }
+    if (indent === "") {
+      parent = key;
+      fields.set(key, unquote(value));
+    } else {
+      fields.set(`${parent}.${key}`, unquote(value));
+    }
+  }
+  return fields;
+}
+
+export function readSkill(root = resolvePackageRoot()): BundledSkill {
+  const path = skillPath(root);
+  const raw = readFileSync(path, "utf8");
+  const frontmatter = FRONTMATTER.exec(raw);
+  const fields = fieldsOf(frontmatter?.[1] ?? "");
+  const version = fields.get("metadata.version");
+  return {
+    body: raw.slice(frontmatter?.[0].length ?? 0),
+    description: fields.get("description") ?? "",
+    name: fields.get("name") ?? "",
+    path,
+    raw,
+    ...(version === undefined ? {} : { version }),
+  };
 }
 
 export function listDocs(root = resolvePackageRoot()): BundledDoc[] {
-  const references = join(bundledSkillDir(root), REFERENCES);
-  return markdownUnder(references).map((file) => {
-    const path = join(references, file);
-    const topic = file.replace(MARKDOWN, "").toLowerCase();
-    return {
-      path,
-      title: TITLE.exec(readFileSync(path, "utf8"))?.[1] ?? topic,
-      topic,
-    };
-  });
+  const references = join(root, SKILL_DIRECTORY, "references");
+  return [...readLlmsIndex(root).matchAll(INDEXED_DOC)].map(
+    ([, title = "", file = "", summary = ""]) => ({
+      kind: file.startsWith("recipes/") ? "recipe" : "reference",
+      path: join(references, `${file}.md`),
+      summary,
+      title,
+      topic: file.toLowerCase(),
+    })
+  );
 }
 
 export function readDoc(
@@ -132,5 +175,5 @@ export function readDoc(
       docs.map((each) => each.topic)
     );
   }
-  return { ...doc, content: readFileSync(doc.path, "utf8") };
+  return { ...doc, content: readFileSync(bundled(root, doc.path), "utf8") };
 }

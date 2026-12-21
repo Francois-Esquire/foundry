@@ -20,7 +20,7 @@ brief → flow and wireframes → prototype → evaluate and adjust → implemen
 Complete [the quickstart](https://francois-esquire.github.io/foundry/marbles/get-started/quickstart). Bring a product
 brief, access to the design files, and a person responsible for design
 decisions. Authenticate an agent CLI when adding drafting or critique.
-The [token sync example](component-factory.md) also needs Figma access
+The [token sync example](#keep-tokens-in-sync) also needs Figma access
 and a local application repository; its setup lists the exact requirements.
 
 ### Build the record before the screen
@@ -32,10 +32,10 @@ should explain what changed and why.
 
 | Stage | Decision or evidence |
 | --- | --- |
-| [Brief and wireframes](component-factory.md) | The user journey, content order, and necessary states. |
-| [Adjust the design](component-factory.md) | A specific design variable, the reason to change it, and a comparison. |
-| [Build and review](component-factory.md) | An accepted design translated into a tested implementation. |
-| [Keep tokens in sync](component-factory.md) | A proposed update when the shared design library changes. |
+| [Brief and wireframes](#brief-and-wireframes) | The user journey, content order, and necessary states. |
+| [Adjust the design](#adjust-the-design) | A specific design variable, the reason to change it, and a comparison. |
+| [Build and review](#build-and-review) | An accepted design translated into a tested implementation. |
+| [Keep tokens in sync](#keep-tokens-in-sync) | A proposed update when the shared design library changes. |
 
 These chapters describe workflows to author with current Marbles tools.
 The token sync chapter includes a complete integration example. Browser
@@ -44,11 +44,11 @@ a built-in browser primitive or a product design evaluator.
 
 ### Connect design to engineering
 
-Use an [artifact](../primitives.md) for the brief,
+Use an [artifact](../primitives.md#artifacts) for the brief,
 prototypes, and review evidence. Use agent sessions for drafting and critique,
 and keep a human approval between the accepted design and implementation.
 Put the approved artifact version in a
-[Software Factory task](software-factory.md), with
+[Software Factory task](software-factory.md#take-work-in), with
 acceptance criteria that include interaction and visual review.
 
 After delivery, collect actual task failures and user feedback. Turn them
@@ -112,7 +112,7 @@ Store the selected flow and its unresolved questions in the design record.
 Keep rejected alternatives with a short reason when the decision is likely
 to be revisited. A person approves the direction before visual refinement.
 
-Next: [Adjust the design](component-factory.md).
+Next: [Adjust the design](#adjust-the-design).
 
 ## Adjust the design
 
@@ -156,10 +156,10 @@ one screenshot cannot assess the whole journey.
 Synthesize conflicting feedback before requesting another design. Record
 the accepted change and the reason for declining other suggestions. Cap
 iterations and ask the owner to resolve a stalled decision. The same
-[review discipline](software-factory.md)
+[review discipline](software-factory.md#close-the-loop)
 applies to code and design.
 
-Next: [Build and review](component-factory.md).
+Next: [Build and review](#build-and-review).
 
 ## Build and review
 
@@ -181,7 +181,7 @@ existing components and tokens when they fit. A new component library or
 package is an engineering decision that needs a reason; it is not an automatic
 consequence of a new design.
 
-Use the [delivery cycle](software-factory.md) to preserve the
+Use the [delivery cycle](software-factory.md#software-factory) to preserve the
 implementation explanation, commits, test results, and review decisions.
 When implementation exposes a product constraint, return that question to
 the design owner instead of inventing a new flow.
@@ -201,11 +201,11 @@ review the new candidate before delivery.
 
 Schedule checks for changes that can invalidate the design, such as a token
 library update or a changed component contract. Gather user feedback and
-task failures for the next iteration. Use [evaluations](evaluation.md)
+task failures for the next iteration. Use [evaluations](evaluation.md#evaluations)
 to test the instructions used by design agents when their output repeatedly
 misses the same requirement.
 
-[Keep tokens in sync](component-factory.md) provides one concrete
+[Keep tokens in sync](#keep-tokens-in-sync) provides one concrete
 maintenance automation. It proposes palette changes for review; it covers
 only that part of the product lifecycle.
 
@@ -216,7 +216,7 @@ the tokens the code reads. This module checks the library every hour, reads
 its color styles when the file has changed, and has an agent propose the new
 palette as a pull request.
 
-Use this after the [design handoff](component-factory.md).
+Use this after the [design handoff](#build-and-review).
 The integration proposes a change; a person still reviews the resulting
 tokens and the screens that use them. The module can push and open a PR
 without an in-run approval. Enable its schedule only when those proposals

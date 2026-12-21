@@ -84,7 +84,7 @@ export default defineConfig({
 ```
 
 Author custom providers with `defineProvider` from
-`@foundry.sh/marbles/providers`. See [Providers](configuration.md).
+`@foundry.sh/marbles/providers`. See [Providers](#providers).
 
 ### Module discovery rules
 
@@ -300,4 +300,4 @@ hooks on `ProviderPlugin` include `detect({ env })` for auto-discovery,
 `list({ env, settings, signal })` for live catalog refreshes, `dialect` for
 prompt rendering, and `usage` for tracking quota or metered spend.
 
-Next: [Environments](primitives.md).
+Next: [Environments](primitives.md#environments).

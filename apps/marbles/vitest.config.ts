@@ -42,7 +42,7 @@ export default defineConfig({
       {
         extends: true,
         test: {
-          exclude: ["test/**/*.integration.test.ts", "test/package.test.ts"],
+          exclude: ["test/**/*.integration.test.ts", "test/package*.test.ts"],
           include: ["test/**/*.test.{ts,tsx}"],
           name: "unit",
         },
@@ -69,7 +69,7 @@ export default defineConfig({
         extends: true,
         test: {
           exclude: [],
-          include: ["test/package.test.ts"],
+          include: ["test/package*.test.ts"],
           name: "package",
         },
       },
