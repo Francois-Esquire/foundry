@@ -23,7 +23,6 @@ import { gc } from "bun";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readDatabase } from "~/database/open";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
-import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { type Layout, layout, stateDatabase } from "~/layout";
 import type {
   DispatchOptions,
@@ -150,7 +149,6 @@ async function storedTasks(machine: Layout, id: string) {
   return await readDatabase(stateDatabase(machine.state), async (database) => {
     const records = new DatabaseWorkspaceRecords({
       database,
-      liveness: NODE_OWNER_LIVENESS,
       scope: id,
     });
     return {

@@ -15,7 +15,6 @@ import {
 import { isReadOnlySql } from "~/database/read-only-sql";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
 import { WorkspaceRegistry } from "~/database/workspaces";
-import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { stateDatabase } from "~/layout";
 import { insideState, workspaceState } from "~/state/workspace";
 import { withProbeMigrationFolder } from "./helpers/migrations";
@@ -53,11 +52,11 @@ describe("a writer's handle kept open while a newer Marbles migrates", () => {
     try {
       const records = new DatabaseWorkspaceRecords({
         database: host.database,
-        liveness: NODE_OWNER_LIVENESS,
         scope: workspace.id,
       });
       const tasks = new Tasks({ store: records.taskStore });
       const before = await tasks.create({ title: "Before" });
+      await records.claimDelivery();
       await records.deliveries.syncObservers(
         [{ name: "h", source: "tasks", types: null }],
         Date.now()
@@ -92,7 +91,7 @@ describe("a writer's handle kept open while a newer Marbles migrates", () => {
         { migrations: newer }
       );
       expect(stored).toEqual([{ title: "Before" }]);
-      await records.close();
+      await expect(records.close()).rejects.toSatisfy(incompatible);
     } finally {
       host.close();
     }
