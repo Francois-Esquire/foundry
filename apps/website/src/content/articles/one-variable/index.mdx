@@ -12,6 +12,7 @@ published: 2026-12-21
 illustration: /art/pencil-box.svg
 ---
 
+import InkCode from "../../../components/ink-code.astro";
 import Practice from "../../../components/notes/practice.astro";
 import MarginNote from "../../../components/notes/margin-note.astro";
 import Snippet from "../../../components/marbles-snippet.astro";
@@ -51,9 +52,15 @@ The agent has to quote the sentence of the brief it judged against, and code loo
 
 `button-decide` puts the critic's verdict in a **[`run.ask.approval`](https://francois-esquire.github.io/foundry/marbles/core/runtime/approvals)** request that names the draft by its version ID. After a yes, it checks that the accepted button hasn't moved since the draft. If someone accepted another change in between, approving this one would quietly undo it, and two variables would have changed after all.
 
+That check only holds if two approvals can't run it at the same moment. The workflow runs in a **[pool](https://francois-esquire.github.io/foundry/marbles/core/configuration#concurrency-pools)** of one, so a second approved draft waits while the first reads and writes. A run waiting for your answer gives up its place in the pool, so other drafts can still reach you for review.
+
 ## Change one token
 
-Configure a [provider](https://francois-esquire.github.io/foundry/marbles/get-started/installation#install-a-provider-adapter), then save this as `.foundry/marbles/button.ts`. The agent runs on your coding harness, so try it in a repository you can afford to make a mess of.
+Configure a [provider](https://francois-esquire.github.io/foundry/marbles/get-started/installation#install-a-provider-adapter) and declare the pool in `.foundry/marbles/index.ts`. If that file already has pools, add `button: 1` to them.
+
+<InkCode code={'import { defineConfig } from "@foundry.sh/marbles";\n\nexport default defineConfig({\n  pools: { button: 1 },\n});'} />
+
+Then save this as `.foundry/marbles/button.ts`. The agent runs on your coding harness, so try it in a repository you can afford to make a mess of.
 
 <Snippet source={source} download="button.ts" />
 

@@ -1,5 +1,6 @@
 ---
 import SiteLayout from "../../layouts/site-layout.astro";
+import { fieldNotesDescription as description } from "../../notes";
 import "../../styles/notes.css";
 
 const pages = [
@@ -7,8 +8,6 @@ const pages = [
   ["/field-notes/try/", "Things to try"],
   ["/field-notes/topics/", "Index"],
 ];
-const description =
-  "A handbook for running coding agents on your own machine without lowering your standards. Twelve notes build one working folder, a part and a habit at a time. A few more take the same parts to design and research work.";
 const title =
   pages.find(([url]) => url === Astro.url.pathname)?.[1] ?? "Contents";
 ---

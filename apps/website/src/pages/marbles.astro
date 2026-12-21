@@ -1,12 +1,10 @@
 ---
 import Arrow from "../components/arrow.astro";
+import InlineCode from "../components/inline-code.astro";
 import InstallCommand from "../components/install-command.astro";
 import Snippet from "../components/marbles-snippet.astro";
 import OperatorWalkthrough from "../components/operator-walkthrough/index.astro";
-import {
-  destinations,
-  search,
-} from "../components/operator-walkthrough/scenario";
+import { destinations } from "../components/operator-walkthrough/scenario";
 import PrePush from "../components/pre-push.astro";
 import ProductHeader from "../components/product-header.astro";
 import ReleaseRun from "../components/release-run/index.astro";
@@ -134,10 +132,10 @@ const uses = [
         </div>
       </div>
       <dl class="entries">
-        {[...destinations, search].map(({ name, key, description }) => (
+        {Object.values(destinations).map(({ name, key, description }) => (
           <div>
             <dt>{name} {key && <kbd>{key}</kbd>}</dt>
-            <dd set:html={description} />
+            <dd><InlineCode text={description} /></dd>
           </div>
         ))}
       </dl>
@@ -216,6 +214,7 @@ const uses = [
   #sandbox img { display: block; width: 100%; height: auto; }
   #sandbox summary { font: italic clamp(21px, 1.8vw, 28px) / 1.2 var(--book); }
   #dashboard { align-items: start; }
+  #dashboard > :global(.walkthrough) { grid-column: 1 / -1; }
   .day {
     display: grid;
     grid-column: 1 / -1;

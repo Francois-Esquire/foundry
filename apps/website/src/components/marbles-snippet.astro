@@ -1,4 +1,5 @@
 ---
+import { findSourceRange } from "../lib/source-range";
 import { site } from "../site";
 import Arrow from "./arrow.astro";
 import InkCode from "./ink-code.astro";
@@ -26,18 +27,11 @@ const {
   label = download ?? path?.split("/").at(-1),
 } = Astro.props;
 const lines = source.trimEnd().split("\n");
-const first = start
-  ? lines.findIndex((line) => line.trimStart().startsWith(start))
-  : 0;
-const indent = lines[first]?.search(/\S/) ?? 0;
-const last = end
-  ? lines.findIndex((line, i) => i >= first && line.startsWith(end, indent))
-  : lines.length - 1;
-if (first < 0 || last < first) {
-  throw new Error(
-    `Missing excerpt in ${download ?? path ?? "passage"}: ${start} to ${end}`
-  );
-}
+const { first, indent, last } = findSourceRange(lines, {
+  end,
+  label: download ?? path ?? "passage",
+  start,
+});
 
 const excerpt = lines.slice(first, last + 1);
 const code = excerpt.map((line) => line.slice(indent)).join("\n");

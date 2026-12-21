@@ -8,27 +8,21 @@ import {
   chapterName,
   headline,
   type Note,
+  neighborsOf,
   noteUrl,
   numberOf,
   publishedNotes,
-  stageNames,
+  stages,
 } from "../../notes";
 import { libraries } from "../../site";
 import "../../styles/notes.css";
 
 export async function getStaticPaths() {
   const notes = await publishedNotes();
-  const standalone = ({ data }: Note) => data.stage === "Elsewhere";
-  return notes.map((entry) => {
-    const series = notes.filter(
-      (other) => standalone(other) === standalone(entry)
-    );
-    const i = series.indexOf(entry);
-    return {
-      params: { slug: entry.id },
-      props: { next: series[i + 1], note: entry, previous: series[i - 1] },
-    };
-  });
+  return notes.map((entry) => ({
+    params: { slug: entry.id },
+    props: { note: entry, ...neighborsOf(notes, entry) },
+  }));
 }
 interface Props {
   next?: Note;
@@ -49,7 +43,7 @@ const sections = [
     <header class:list={["cover",{"panoramic":panorama}]}>
       <div class="wrap">
         <div>
-          <a class="back text-link" href={`/field-notes/#${stage.toLowerCase()}`}><Arrow /> Field Notes <span class="folio"> / {numberOf(note)} · {stageNames[stage]}</span></a>
+          <a class="back text-link" href={`/field-notes/#${stage.toLowerCase()}`}><Arrow /> Field Notes <span class="folio"> / {numberOf(note)} · {stages[stage].name}</span></a>
           <h1>{title} {subtitle && <em>{subtitle}</em>}</h1>
           <p class="deck">{description}</p>
         </div>

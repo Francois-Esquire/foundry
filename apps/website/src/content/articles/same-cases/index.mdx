@@ -63,7 +63,7 @@ The totals are the headline, and `worse` is the part to read. A candidate can wi
 
 Every run writes the cases, both prompts and every answer to one **[artifact](https://francois-esquire.github.io/foundry/marbles/core/artifacts)**, then posts the score to the [Feed](https://francois-esquire.github.io/foundry/marbles/core/runtime/feed).
 
-<Snippet passage source={source} start="const version" end="});" />
+<Snippet passage source={source} start="const version" end="return" />
 
 Writing to the same artifact again adds a version and keeps the earlier one, and the step returns the new version's id. When someone asks why the prompt changed, the answer is that id. `artifact.readFile(id, "results.json")` reads that exact version back, with the cases and words that were compared.
 

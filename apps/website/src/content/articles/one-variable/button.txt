@@ -125,6 +125,7 @@ const decide = step("button-decide")
   });
 
 export const oneVariable = workflow("one-variable")
+  .config({ pool: "button" })
   .input(change)
   .next(draft)
   .next(review)
