@@ -109,3 +109,5 @@ Builders on this ranch never share a checkout, and they don't talk to each other
 That holds while tasks are independent. Two tasks that edit the same file will both pass on their own and then conflict at the gate. When you can see that coming, file the second task with a dependency on the first, and it won't be ready until the first is complete. The [tasks reference](https://francois-esquire.github.io/foundry/marbles/core/tasks) covers dependencies.
 
 Don't raise the pool to clear a backlog. A backlog at the gate means you are the constraint, and more builders make it longer. Either the changes are too big to read quickly, or the checks are letting through things you then have to catch by eye. Fix whichever it is.
+
+The docs build the same loop out from a GitHub issue to a pull request in [Software Factory](https://francois-esquire.github.io/foundry/marbles/use-cases/software-factory).

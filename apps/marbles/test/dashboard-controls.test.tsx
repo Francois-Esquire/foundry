@@ -271,7 +271,6 @@ test("a settled run offers no controls and its keys do nothing", async () => {
   const { actions, calls } = recordingActions();
   const ui = await render(dashboardSnapshot, actions);
   await press(ui, "3");
-  await press(ui, "ARROW_DOWN");
   await press(ui, "RETURN");
   const frame = ui.captureCharFrame();
   expect(frame).toContain("check-api");

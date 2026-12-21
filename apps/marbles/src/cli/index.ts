@@ -9,6 +9,7 @@ import {
   type UsageEntry,
 } from "~/cli/command";
 import { dashboardCommand } from "~/cli/commands/dashboard";
+import { docsCommand } from "~/cli/commands/docs";
 import { listCommand } from "~/cli/commands/list";
 import { mcpCommand } from "~/cli/commands/mcp";
 import { askYes, providersCommand } from "~/cli/commands/providers";
@@ -20,6 +21,7 @@ import {
 } from "~/cli/commands/resources";
 import { settingsCommand } from "~/cli/commands/settings";
 import { setupCommand } from "~/cli/commands/setup";
+import { skillCommand } from "~/cli/commands/skill";
 import { startCommand } from "~/cli/commands/start";
 import { stopCommand } from "~/cli/commands/stop";
 import { tasksCommand } from "~/cli/commands/tasks";
@@ -74,6 +76,8 @@ export const COMMAND_LIST = [
   listCommand,
   triggerCommand,
   watchCommand,
+  docsCommand,
+  skillCommand,
   helpCommand,
   versionCommand,
   workspacesCommand,
@@ -92,6 +96,7 @@ export const COMMAND_LIST = [
 export const COMMANDS = {
   artifacts: artifactsCommand,
   dashboard: dashboardCommand,
+  docs: docsCommand,
   help: helpCommand,
   list: listCommand,
   mcp: mcpCommand,
@@ -101,6 +106,7 @@ export const COMMANDS = {
   sessions: sessionsCommand,
   settings: settingsCommand,
   setup: setupCommand,
+  skill: skillCommand,
   start: startCommand,
   stop: stopCommand,
   tasks: tasksCommand,

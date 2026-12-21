@@ -11,14 +11,14 @@ import {
   selectionKey,
   triggerSelection,
 } from "../dashboard-model";
-import { type CatalogSelection, scopedRuns } from "../dashboard-tree";
 import { feedKey, feedMeta } from "../feed-model";
 import { duration, operatingStats, workflowRankings } from "../operating-model";
 import { costCell, costLabel, tokensLabel } from "../usage-format";
 import { ownedElsewhere } from "../workspace-scope";
+import { type RunTriage, triageRuns } from "./attention";
 import type { InventoryItem } from "./inventory";
 import type { Destination, Page } from "./navigation";
-import { signal } from "./workflow";
+import { focusOf, signal } from "./workflow";
 
 export type RoomColor =
   | "primary"
@@ -93,10 +93,7 @@ export function inspectRow({
 export function runRow(run: RunSnapshot): RoomRow {
   const state = signal(run);
   const steps = flattenSteps(run.steps).map(({ step }) => step);
-  const current =
-    steps.findLast((step) => step.attention) ??
-    steps.findLast((step) => step.status === "running") ??
-    steps.find((step) => step.error);
+  const current = focusOf(steps);
   const work = current?.work?.[0];
   const actor = work?.kind === "agent" ? work.agent : work?.command;
   const path =
@@ -366,14 +363,10 @@ export function activityRows(
 }
 
 export function workRows(
-  snapshot: DashboardSnapshot,
-  filter?: CatalogSelection
+  runs: readonly RunSnapshot[],
+  triage: RunTriage
 ): RoomRow[] {
-  return scopedRuns(snapshot, filter)
-    .toSorted(
-      (a, b) => Number(isTerminal(a.status)) - Number(isTerminal(b.status))
-    )
-    .map(runRow);
+  return runs.toSorted(triage.byUrgency).map(runRow);
 }
 
 const SEGMENT_COLORS = ["info", "accent", "secondary", "warning"] as const;
@@ -562,6 +555,7 @@ export function agentRows(
 export function inProgress(snapshot: DashboardSnapshot): RoomRow[] {
   const runs = snapshot.runs
     .filter((run) => !isTerminal(run.status))
+    .toSorted(triageRuns(snapshot.runs).byUrgency)
     .map(runRow);
   const schedules = horizonRows({
     ...snapshot,

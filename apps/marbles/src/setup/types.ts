@@ -7,18 +7,6 @@ export function toProviderScope(scope: SetupScope): ProviderScope {
   return scope === "global" ? "machine" : "workspace";
 }
 
-export interface SetupCommandResult {
-  readonly code: number;
-  readonly stderr: string;
-  readonly stdout: string;
-}
-
-export type SetupCommandRunner = (
-  command: string,
-  args: readonly string[],
-  options: { readonly cwd: string; readonly signal?: AbortSignal }
-) => Promise<SetupCommandResult>;
-
 export interface SetupProviderItem {
   readonly default?: boolean;
   readonly enabled: boolean;
@@ -143,7 +131,6 @@ export interface NonInteractiveSetupOptions extends InspectSetupOptions {
   readonly draft?: SetupDraft;
   readonly installMcp?: boolean;
   readonly installSkills?: boolean;
-  readonly runner?: SetupCommandRunner;
   readonly scope?: SetupScope;
 }
 

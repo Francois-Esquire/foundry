@@ -28,6 +28,7 @@ added, load and validate them through Varlock.
 - WebGPU animates the sky and the toy sailboat in the pond. The responsive far bank frames the sides of the full-width pond. Pointer input and the boat share the same downward projection. Without it, `sky.jpg` and the two water stills supply the scenery. Without JavaScript, the responsive `kite*.jpg` stills include the kite. Capture these stills without the foreground, birds, copy or navigation. For the pond, capture only the canvas with the park illustration hidden. Reduced motion stops continuous movement and keeps manual input available.
 - `src/site.ts` supplies the product list, footer links, library descriptions, and external destinations. Each of the three footer columns contains three links. Research is the home for Works and Spyglass.
 - `src/components/release-run/` takes the Marbles walkthrough from a trigger through a task to an approval. Without JavaScript the page shows every stage and its TypeScript excerpt.
+- `src/components/operator-walkthrough/` pairs a small workflow with a simulated terminal run in six beats. `scenario.ts` holds the dashboard destinations, keys and screens, and each beat names the lines of `release-notes.txt` it highlights. The build fails if those lines disappear. Without JavaScript the page lists every beat.
 - `src/components/harnesses.astro` lists the opt-in coding harnesses, API gateways, and custom provider plugins supported on `/tools/#harnesses`. The provider icons live in `public/art/harnesses.svg`.
 - `src/components/dialects.astro` and `src/components/prompt-comparison.astro` render the example for each harness at build time. On the Prompts page, the same renderer handles edits in the browser. Switching harnesses still works without JavaScript.
 - `src/components/prompt-page.ts` highlights the editable fields with the Prompts parser and updates the TypeScript download. The skill example uses the same checker as the VS Code extension. Update the VSIX link in `src/components/prompt-editor.astro` when a new extension ships.
@@ -78,8 +79,8 @@ Run `git worktree list` and count the ones nobody is using.
   `panorama: /art/range.webp` with a 5:1 drawing. Use `subtitle` for an
   italic second headline line and `shortTitle` for a shorter name in the
   contents and page links.
-- Choose a `stage` from `Machine`, `Change` and `Herd`, the three parts in the
-  editorial plan. Keep chapters of the same stage together. The Contents
+- Choose a `stage` from `Machine`, `Change` and `Herd`, the three parts of the
+  handbook in the editorial plan, or `Elsewhere` for a standalone note in Other work. Keep chapters of the same stage together. The Contents
   groups them in reading order.
 - Give every chapter a `practice` line and one `Practice` block whose `title`
   repeats it. The Index lists each practice and links to the block.

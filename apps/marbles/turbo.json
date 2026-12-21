@@ -7,7 +7,12 @@
     },
     "build": {
       "dependsOn": ["^build", "db:generate"],
-      "outputs": ["dist/**", ".cache/tsbuildinfo.json"]
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/apps/documentation/marbles/**",
+        "$TURBO_ROOT$/skills/marbles/**"
+      ],
+      "outputs": ["dist/**", ".cache/tsbuildinfo.json", "llms.txt", "skills/**"]
     },
     "typecheck": {
       "dependsOn": ["^build", "db:generate"],

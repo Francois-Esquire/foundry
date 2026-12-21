@@ -50,4 +50,7 @@ export type Destination =
   | { readonly kind: "inspect"; readonly selection: DashboardSelection }
   | { readonly kind: "post"; readonly key: string }
   | { readonly kind: "detail"; readonly key: string; readonly page?: Page }
-  | { readonly kind: "scope"; readonly id: string };
+  | { readonly kind: "scope"; readonly id: string }
+  | { readonly kind: "action"; readonly action: MenuAction };
+
+export type MenuAction = "workspaces" | "wizard";
