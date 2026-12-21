@@ -15,8 +15,8 @@ keeps your workspace hosted.
 | --- | --- |
 | Runs waiting on you, failed, or live | Runs (`3`), empty Command K (`Ctrl+K`), `marbles runs` |
 | One run's steps, logs, and live agent turns | Run inspector, or `marbles watch <runId>` |
-| Open approvals and questions | Feed reader (`Shift+F`), or `i` on a waiting run |
-| Reports and saved artifacts | Feed reader, `marbles artifacts` |
+| Open approvals and questions | Activity (`Shift+F`), or `i` on a waiting run |
+| Reports and saved artifacts | Activity and its Feed reader, `marbles artifacts` |
 | Registered steps, workflows, schedules, monitors, observers | Library (`m`), `marbles list` |
 | Hosted workspaces and daemon status | `marbles workspaces` |
 | Task backlog | `marbles tasks list`, `marbles tasks list --ready` |

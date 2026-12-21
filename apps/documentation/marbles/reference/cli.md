@@ -135,7 +135,7 @@ for a walkthrough of every view.
 | --- | --- |
 | `Ctrl+K` / `⌘K` | Open Command K: runs that need you first, then destinations, Workspaces, Settings, and Ask the Wizard. |
 | `h` or `Shift+D` / `3` / `m` / `Shift+U` / `d` or `Shift+L` | Go to Dashboard, Runs, Library, Usage, or Diagnostics. |
-| `Shift+F` / `Shift+S` | Open the Feed reader or Settings. |
+| `Shift+F` / `Shift+S` | Open Activity (Feed posts, approvals, and questions) or Settings. |
 | `Enter` | Open the selected run, step, or item (live agent turns render as a thread). |
 | `l` / `r` | Launch the selected step or workflow in Library, or roll a selected schedule now. |
 | `s` / `p` / `k` | Inside a live run: steer, pause or resume, or cancel. |

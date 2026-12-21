@@ -24,7 +24,8 @@ key:
 | Usage | `Shift+U` | Spend, tokens, cost drivers, and provider limits; `u` opens the run usage breakdown. |
 | Diagnostics | `d` or `Shift+L` | Host and run logs, then Infrastructure and Agent coverage (`Tab`). |
 
-Settings (`Shift+S`) and the Feed reader (`Shift+F`) open from anywhere too.
+Settings (`Shift+S`) and Activity (`Shift+F`), where Feed posts, approvals,
+and questions arrive, open from anywhere too.
 Press `?` at any time for context-sensitive shortcuts, and `Esc` to step back
 from an inspector, drawer, or search bar.
 
@@ -56,7 +57,8 @@ were.
 - **Library (`m`).** Press `l` on any step or workflow to launch it; definitions with a Zod `.input()`
   schema open an interactive input form. Press `r` on a schedule to roll it
   immediately without waiting for its next slot.
-- **Feed reader (`Shift+F`).** Open an entry with `Enter` to read reports or artifacts
+- **Activity (`Shift+F`).** Open an entry with `Enter` in the Feed reader to
+  read reports or artifacts
   from [`feed.post`](/marbles/core/runtime/feed).
   When a run pauses on [`run.ask.approval` or `run.ask.question`](/marbles/core/runtime/approvals),
   press `1`-`9` to pick a choice (approvals accept an optional note) or `a` to
