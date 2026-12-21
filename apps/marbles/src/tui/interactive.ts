@@ -25,6 +25,7 @@ import { openDashboard } from "~/tui/app";
 import type { HostedWorkspace } from "~/tui/state/use-dashboard";
 import { applyTheme } from "~/tui/theme";
 import type { SetupHubActions } from "~/tui/views/setup";
+import { startFirstRun } from "~/wizard/onboarding";
 import { Diagnostics } from "~/workspace/diagnostics";
 import { findWorkspace } from "~/workspace/open";
 import {
@@ -97,11 +98,12 @@ function setupHubActionsFor(
       const { root } = currentWorkspace();
       return Promise.resolve(removeMcpTarget({ root, targetId }).message);
     },
-    async scaffoldWorkspace(draft) {
+    async scaffoldWorkspace(draft, starter) {
       const { configPath } = currentWorkspace();
       const result = await scaffoldWorkspace({
         configPath,
         draft,
+        ...(starter === undefined ? {} : { starter }),
       });
       return result.message;
     },
@@ -272,6 +274,7 @@ async function runAutoSetup(
 ): Promise<{
   readonly aborted: boolean;
   readonly draft?: SetupDraft;
+  readonly firstRun?: string;
   readonly snapshot: SetupSnapshot;
 }> {
   if (!needsAutoSetup(initialSetup)) {
@@ -310,8 +313,22 @@ async function runAutoSetup(
     ...(result.createdDraft === undefined
       ? {}
       : { draft: result.createdDraft }),
+    ...(result.firstRun === undefined ? {} : { firstRun: result.firstRun }),
     snapshot: after,
   };
+}
+
+async function handOffFirstRun(
+  connection: WorkspaceConnection,
+  name: string,
+  local: LocalState
+): Promise<void> {
+  const handoff = await startFirstRun(connection, name);
+  if (handoff.error === undefined) {
+    local.report(`[wizard] started ${name} · run ${handoff.runId ?? ""}`);
+    return;
+  }
+  local.report(`[wizard] could not start ${name}: ${handoff.error}`, "warn");
 }
 
 async function runRemote(
@@ -353,6 +370,13 @@ async function runRemote(
     await session.refresh();
     if (!(await terminal.entry)) {
       return;
+    }
+    if (autoSetup.firstRun !== undefined) {
+      await handOffFirstRun(
+        client.workspace(attached),
+        autoSetup.firstRun,
+        local
+      );
     }
     const aborted = new Promise<"quit">((resolve) =>
       controller.signal.addEventListener("abort", () => resolve("quit"), {
