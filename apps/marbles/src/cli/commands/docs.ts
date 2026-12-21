@@ -1,10 +1,10 @@
-import { join } from "node:path";
 import { defineCommand } from "~/cli/command";
 import { UsageError } from "~/cli/errors";
 import {
   type BundledDoc,
   getBundledVersion,
   listDocs,
+  llmsPath,
   readDoc,
   resolvePackageRoot,
   UnknownDocError,
@@ -21,7 +21,7 @@ interface DocsListing {
 }
 
 function formatListing({ docs, index, version }: DocsListing): string {
-  const width = Math.max(...docs.map((doc) => doc.topic.length)) + 2;
+  const width = Math.max(0, ...docs.map((doc) => doc.topic.length)) + 2;
   return [
     `Marbles ${version} docs, bundled with this install (index: ${index})`,
     "",
@@ -59,7 +59,7 @@ export const docsCommand = defineCommand({
       ctx.output(
         {
           docs: listDocs(root),
-          index: join(root, "llms.txt"),
+          index: llmsPath(root),
           version: getBundledVersion(root),
         },
         formatListing

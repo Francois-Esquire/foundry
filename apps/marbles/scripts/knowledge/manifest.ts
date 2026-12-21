@@ -1,4 +1,15 @@
+import { join, resolve } from "node:path";
+
+export const PACKAGE_NAME = "@foundry.sh/marbles";
 export const DOCUMENTATION_SITE = "https://francois-esquire.github.io/foundry";
+export const SKILL_DIRECTORY = "skills/marbles";
+export const INDEX_FILE = "llms.txt";
+
+export const PACKAGE_ROOT = resolve(import.meta.dirname, "../..");
+const REPO_ROOT = resolve(PACKAGE_ROOT, "../..");
+export const DOCS_ROOT = join(REPO_ROOT, "apps/documentation/marbles");
+export const INCLUDES_ROOT = join(REPO_ROOT, "packages/assets/examples");
+export const SKILL_ROOT = join(REPO_ROOT, SKILL_DIRECTORY);
 
 export interface KnowledgeFile {
   readonly file: string;
@@ -8,7 +19,6 @@ export interface KnowledgeFile {
 
 export interface GeneratedReference extends KnowledgeFile {
   readonly exportIndex?: true;
-  readonly preferred?: readonly string[];
   readonly sources: readonly string[];
 }
 
@@ -39,7 +49,6 @@ export const GENERATED_REFERENCES: readonly GeneratedReference[] = [
   },
   {
     file: "references/primitives.md",
-    preferred: ["primitives.md"],
     sources: [
       "core/workflows/index.md",
       "core/triggers/index.md",
@@ -121,3 +130,19 @@ export const GENERATED_REFERENCES: readonly GeneratedReference[] = [
     title: "Recipe: Skill Evolution",
   },
 ];
+
+const RECIPES = "references/recipes/";
+
+export const INDEXED_REFERENCES: readonly KnowledgeFile[] = [
+  ...GENERATED_REFERENCES.filter(({ file }) => !file.startsWith(RECIPES)),
+  ...AUTHORED_REFERENCES,
+];
+
+export const INDEXED_RECIPES: readonly KnowledgeFile[] =
+  GENERATED_REFERENCES.filter(({ file }) => file.startsWith(RECIPES));
+
+export const SKILL_FILES: readonly string[] = [
+  SKILL_FILE,
+  ...INDEXED_REFERENCES,
+  ...INDEXED_RECIPES,
+].map(({ file }) => file);

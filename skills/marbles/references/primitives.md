@@ -93,11 +93,41 @@ by name when called, so one module can trigger another without importing it.
 
 Save the build as `.foundry/marbles/package-build.ts`:
 
-<include>/_shared/marbles/core/workflows/package-build.ts</include>
+```ts
+import { run, step } from "@foundry.sh/marbles";
+import { z } from "zod";
+
+export const packageBuild = step("package-build")
+  .input(z.object({ commit: z.string() }))
+  .do(async ({ commit }) => {
+    const built = await run.exec(["bun", "run", "build"], {
+      throwOnError: false,
+    });
+    return { commit, ok: built.exitCode === 0 };
+  });
+```
 
 and the release, which never imports it, as `.foundry/marbles/release.ts`:
 
-<include>/_shared/marbles/core/workflows/release.ts</include>
+```ts
+import { feed, run, step } from "@foundry.sh/marbles";
+import { z } from "zod";
+
+export const release = step("release")
+  .input(z.object({ ref: z.string() }))
+  .do(async ({ ref }) => {
+    const resolved = await run.exec(["git", "rev-parse", "--verify", ref]);
+    const commit = resolved.stdout.trim();
+    const { id, result } = await run.enqueue<{ commit: string; ok: boolean }>(
+      "package-build",
+      { commit },
+      { key: `package-build:${commit}` }
+    );
+    feed.log("Building", commit, "in run", id);
+    const build = await result;
+    return { build: id, released: build.ok };
+  });
+```
 
 Run `marbles trigger release --input '{"ref":"main"}'`. The release resolves
 `main` to a commit, enqueues `package-build` keyed by that commit, and awaits
@@ -161,7 +191,7 @@ retry repeats a failed attempt inside one run.
 ### Direct launch vs. the outer loop
 
 Every trigger can either launch work directly or feed the workspace
-[backlog](primitives.md):
+[backlog](#tasks):
 
 - **Direct launch** fits independent rituals, such as `schedule(weekly).at(...)`
   or a `monitor` given a workflow (`monitor(source).do(review)`).
@@ -184,7 +214,7 @@ automatically to whatever run is currently executing:
 | Export | Role |
 | --- | --- |
 | [`run`](https://francois-esquire.github.io/foundry/marbles/core/runtime/execution) | Control and inspect the active run (`exec`, `ask`, `invoke`, `enqueue`, `stats`, and metadata), plus query history (`get`, `list`). |
-| [`durable`](operations.md) | Memoize a JSON-returning work block across retries, replays, callback schedules, and restarts. |
+| [`durable`](operations.md#durable--bail) | Memoize a JSON-returning work block across retries, replays, callback schedules, and restarts. |
 | [`bail`](operations.md#bail) | Fail a step immediately without triggering its retry policy. |
 | [`feed`](https://francois-esquire.github.io/foundry/marbles/core/runtime/feed) | Post milestones, results, linked artifacts, and structured logs to the run and dashboard Feed. |
 
@@ -228,8 +258,8 @@ In observers or plain scripts where no run is active (`run.active === false`):
 
 Explore each piece:
 - [Run controls](https://francois-esquire.github.io/foundry/marbles/core/runtime/execution)
-- [Approvals & questions](operations.md)
-- [Durable & bail](operations.md)
+- [Approvals & questions](operations.md#approvals--questions)
+- [Durable & bail](operations.md#durable--bail)
 - [Feed](https://francois-esquire.github.io/foundry/marbles/core/runtime/feed)
 
 ## Agents
@@ -373,7 +403,7 @@ Explore the rest of this pillar:
 - [Sessions](https://francois-esquire.github.io/foundry/marbles/core/agents/sessions)
 - [Prompts and skills](https://francois-esquire.github.io/foundry/marbles/core/agents/prompts-and-skills)
 - [Models and usage](https://francois-esquire.github.io/foundry/marbles/core/agents/models-and-usage)
-- [Providers](configuration.md)
+- [Providers](configuration.md#providers)
 
 ## Environments
 
@@ -399,7 +429,7 @@ Exports in this pillar: `workspace`, `sandbox`.
 ### Shared run environments
 
 You can set default environments at the workspace level in
-[`.foundry/marbles/index.ts`](configuration.md) or per workflow via
+[`.foundry/marbles/index.ts`](configuration.md#configuration) or per workflow via
 `workflow().config(...)`:
 
 ```ts
@@ -572,7 +602,7 @@ Manage tasks from the shell with `marbles tasks`, or expose them to external
 coding agents over the [MCP server](https://francois-esquire.github.io/foundry/marbles/reference/mcp). See
 [The outer loop](https://francois-esquire.github.io/foundry/marbles/get-started/outer-loop) for a complete walkthrough.
 
-Next: [Artifacts](primitives.md).
+Next: [Artifacts](#artifacts).
 
 ## Artifacts
 
@@ -702,4 +732,4 @@ export const watchArtifacts = observe(
 );
 ```
 
-Next: [Configuration](configuration.md).
+Next: [Configuration](configuration.md#configuration).

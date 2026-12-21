@@ -155,7 +155,7 @@ branch or deploying) in a following step or after the final `run.ask`. That
 guarantees nothing expensive or non-repeatable runs twice during replay. See
 [Durability](https://francois-esquire.github.io/foundry/marbles/concepts/durability#replay-is-different-from-retry).
 
-Next: [Durable & bail](operations.md).
+Next: [Durable & bail](#durable--bail).
 
 ## CLI reference
 

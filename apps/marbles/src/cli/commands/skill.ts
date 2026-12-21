@@ -1,12 +1,10 @@
-import { join } from "node:path";
 import { defineCommand } from "~/cli/command";
 import { UsageError } from "~/cli/errors";
 import {
   getBundledVersion,
-  MissingKnowledgeError,
   readSkill,
-  resolveBundledSkillDir,
   resolvePackageRoot,
+  skillPath,
 } from "~/knowledge";
 import {
   installMarblesSkill,
@@ -31,22 +29,39 @@ const TARGETS: Readonly<Record<string, readonly SkillTarget[]>> = {
   claude: ["claude"],
 };
 
-const DESCRIPTION = /^description:\s*(.+)$/m;
-
 function isAction(word: string): word is SkillAction {
   return ACTIONS.has(word);
 }
 
+function targetsOf(names: readonly string[]): readonly SkillTarget[] {
+  if (names.length === 0) {
+    return SKILL_TARGETS;
+  }
+  const chosen = new Set<SkillTarget>();
+  for (const name of names) {
+    const targets = TARGETS[name];
+    if (targets === undefined) {
+      throw new UsageError(
+        `skill install: --target is agents, claude, or all, not "${name}"`
+      );
+    }
+    for (const target of targets) {
+      chosen.add(target);
+    }
+  }
+  return SKILL_TARGETS.filter((target) => chosen.has(target));
+}
+
 function parseSkill(positionals: readonly string[]): SkillArgs {
   const scopes = new Set<SetupScope>();
-  let target: string | undefined;
+  const targets: string[] = [];
   const words: string[] = [];
   const tokens = positionals.values();
   for (const word of tokens) {
     if (word === "--local" || word === "--global") {
       scopes.add(word === "--local" ? "local" : "global");
     } else if (word === "--target") {
-      target = tokens.next().value;
+      targets.push(tokens.next().value ?? "");
     } else {
       words.push(word);
     }
@@ -54,13 +69,13 @@ function parseSkill(positionals: readonly string[]): SkillArgs {
   const [action = "show", ...extra] = words;
   if (!isAction(action)) {
     throw new UsageError(
-      `skill: unknown action "${action}"; use skill, skill path, or skill install`
+      `skill: unknown action "${action}"; use skill, skill show, skill path, or skill install`
     );
   }
   if (extra.length > 0) {
     throw new UsageError(`skill ${action} takes no arguments`);
   }
-  if (action !== "install" && (scopes.size > 0 || target !== undefined)) {
+  if (action !== "install" && (scopes.size > 0 || targets.length > 0)) {
     throw new UsageError(
       "skill: --local, --global, and --target apply to skill install"
     );
@@ -68,22 +83,11 @@ function parseSkill(positionals: readonly string[]): SkillArgs {
   if (scopes.size > 1) {
     throw new UsageError("skill install: choose --local or --global, not both");
   }
-  const targets = TARGETS[target ?? "all"];
-  if (targets === undefined) {
-    throw new UsageError(
-      `skill install: --target is agents, claude, or all, not "${target}"`
-    );
-  }
-  return { action, scope: [...scopes][0] ?? "local", targets };
-}
-
-function bundledSkill(): { readonly path: string; readonly root: string } {
-  const root = resolvePackageRoot();
-  const directory = resolveBundledSkillDir(root);
-  if (directory === undefined) {
-    throw new MissingKnowledgeError(root);
-  }
-  return { path: join(directory, "SKILL.md"), root };
+  return {
+    action,
+    scope: [...scopes][0] ?? "local",
+    targets: targetsOf(targets),
+  };
 }
 
 function formatSummary(summary: {
@@ -99,7 +103,7 @@ function formatSummary(summary: {
     "Install it offline from this package:",
     "  marbles skill install           into .agents/skills/marbles and .claude/skills/marbles here",
     "  marbles skill install --global  into the same folders under your home directory",
-    "  --target agents|claude|all      choose the folders (default all)",
+    "  --target agents|claude|all      choose the folders (default all; repeat to combine)",
   ].join("\n");
 }
 
@@ -113,35 +117,41 @@ export const skillCommand = defineCommand({
   needs: "none",
   parse: parseSkill,
   async run(ctx, { action, scope, targets }) {
-    const { path, root } = bundledSkill();
+    const root = resolvePackageRoot();
     if (action === "path") {
-      ctx.output({ path }, (value) => value.path);
+      ctx.output({ path: skillPath(root) }, (value) => value.path);
       return;
     }
     if (action === "show") {
+      const skill = readSkill(root);
       ctx.output(
         {
-          description: DESCRIPTION.exec(readSkill(root))?.[1] ?? "",
-          path,
-          version: getBundledVersion(root),
+          description: skill.description,
+          path: skill.path,
+          version: skill.version ?? getBundledVersion(root),
         },
         formatSummary
       );
       return;
     }
-    const result = await installMarblesSkill({
-      packageRoot: root,
-      root:
-        scope === "local"
-          ? ctx.findWorkspace().workspace.root
-          : ctx.flags.directory,
-      scope,
-      targets,
-    });
-    ctx.output(result, (value) => value.message);
+    const result = await installMarblesSkill(
+      scope === "local"
+        ? {
+            packageRoot: root,
+            root: ctx.findWorkspace().workspace.root,
+            scope,
+            targets,
+          }
+        : { packageRoot: root, scope, targets }
+    );
     if (!result.installed) {
       process.exitCode = 1;
     }
+    if (ctx.flags.json || result.installed) {
+      ctx.output(result, (value) => value.message);
+      return;
+    }
+    ctx.io.stderr(`marbles: ${result.message}\n`);
   },
   summary: "show, locate, or install the agent skill bundled with this version",
   usage: [

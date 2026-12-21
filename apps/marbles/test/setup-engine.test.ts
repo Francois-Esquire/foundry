@@ -11,7 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Provider } from "@foundry/models";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
   inspectSetup,
@@ -31,8 +31,7 @@ import {
   removeSetupProvider,
   toggleSetupProvider,
 } from "~/setup/providers";
-import { installMarblesSkill, skillInstallArgs } from "~/setup/skills";
-import type { SetupCommandRunner } from "~/setup/types";
+import { installMarblesSkill } from "~/setup/skills";
 import { scaffoldWorkspace } from "~/setup/workspace";
 import { workspaceAt } from "~/state/workspace";
 import { pluginOf } from "./helpers/plugins";
@@ -332,65 +331,28 @@ describe("shared setup engine", () => {
     expect(codexAfterRemove).toContain("[mcp_servers.other]");
     expect(codexAfterRemove).not.toContain("[mcp_servers.marbles]");
 
-    // 6. Skills: command invocation with mocked runner + filesystem detection
-    const calls: {
-      readonly args: readonly string[];
-      readonly command: string;
-      readonly cwd: string;
-    }[] = [];
-    const runner: SetupCommandRunner = vi.fn(async (command, args, opts) => {
-      calls.push({ args, command, cwd: opts.cwd });
-      return { code: 0, stderr: "", stdout: "ok" };
-    });
-
     const localSkill = await installMarblesSkill({
-      packageRoot: workspaceDir,
       root: workspaceDir,
-      runner,
       scope: "local",
+      targets: ["agents"],
     });
-    expect(localSkill.installed).toBe(true);
-    expect(calls[0]).toEqual({
-      args: skillInstallArgs("local"),
-      command: "npx",
-      cwd: workspaceDir,
-    });
-    expect(calls[0]?.args).toEqual([
-      "--yes",
-      "skills",
-      "add",
-      "Francois-Esquire/foundry",
-      "--skill",
-      "marbles",
-      "-y",
+    expect(localSkill.installed, localSkill.message).toBe(true);
+    expect(localSkill.args).toEqual([
+      "skill",
+      "install",
+      "--local",
+      "--target",
+      "agents",
     ]);
-
     const globalSkill = await installMarblesSkill({
       homeDir,
-      packageRoot: workspaceDir,
-      root: workspaceDir,
-      runner,
       scope: "global",
+      targets: ["claude"],
     });
-    expect(globalSkill.installed).toBe(true);
-    expect(calls[1]?.cwd).toBe(homeDir);
-    expect(calls[1]?.args).toEqual([
-      "--yes",
-      "skills",
-      "add",
-      "Francois-Esquire/foundry",
-      "--skill",
-      "marbles",
-      "-g",
-      "-y",
-    ]);
-
-    await mkdir(join(workspaceDir, ".agents", "skills", "marbles"), {
-      recursive: true,
-    });
-    await mkdir(join(homeDir, ".claude", "skills", "marbles"), {
-      recursive: true,
-    });
+    expect(globalSkill.installed, globalSkill.message).toBe(true);
+    expect(globalSkill.stdout).toBe(
+      `${join(homeDir, ".claude", "skills", "marbles")}\n`
+    );
     const afterSkills = await inspect();
     expect(afterSkills.skills.local.installed).toBe(true);
     expect(afterSkills.skills.global.installed).toBe(true);
@@ -626,48 +588,23 @@ describe("shared setup engine", () => {
       "deleted source triggers auto-setup"
     ).toBe(true);
 
-    // 5. Skill install propagates AbortSignal
     const controller = new AbortController();
     controller.abort();
-    let seenSignal: AbortSignal | undefined;
-    const abortRunner: SetupCommandRunner = async (_cmd, _args, opts) => {
-      seenSignal = opts.signal;
-      return { code: 130, stderr: "aborted", stdout: "" };
-    };
     const aborted = await installMarblesSkill({
-      packageRoot: workspaceDir,
       root: workspaceDir,
-      runner: abortRunner,
       scope: "local",
       signal: controller.signal,
     });
-    expect(seenSignal).toBe(controller.signal);
     expect(aborted.installed).toBe(false);
+    expect(aborted.message).toContain("aborted");
 
-    // 6. Local skill install refuses shadowed workspace node_modules/.bin/skills
-    const shadowedRoot = join(root, "shadowed-repo");
-    await mkdir(join(shadowedRoot, "node_modules", ".bin"), {
-      recursive: true,
-    });
-    await writeFile(
-      join(shadowedRoot, "node_modules", ".bin", "skills"),
-      "#!/bin/sh\nexit 0\n",
-      "utf8"
-    );
-    const shadowedRunner = vi.fn(async () => ({
-      code: 0,
-      stderr: "",
-      stdout: "",
-    }));
-    const shadowed = await installMarblesSkill({
+    const unbundled = await installMarblesSkill({
       packageRoot: workspaceDir,
-      root: shadowedRoot,
-      runner: shadowedRunner,
+      root: workspaceDir,
       scope: "local",
     });
-    expect(shadowed.installed).toBe(false);
-    expect(shadowed.message).toContain("shadow");
-    expect(shadowedRunner).not.toHaveBeenCalled();
+    expect(unbundled.installed).toBe(false);
+    expect(unbundled.message).toContain("has no bundled docs or skill");
 
     // 7. Local .mcp.json symlink cannot write outside workspace
     const outsideTarget = join(root, "outside-host.json");

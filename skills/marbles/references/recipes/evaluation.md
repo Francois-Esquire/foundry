@@ -61,9 +61,9 @@ provides sessions; [Models](https://github.com/Francois-Esquire/foundry/blob/mai
 resolves their routes. [Artifacts](https://github.com/Francois-Esquire/foundry/blob/main/packages/artifacts/README.md)
 keeps the trial records and comparisons.
 
-Continue with [model and harness comparisons](evaluation.md),
+Continue with [model and harness comparisons](#compare-models-and-harnesses),
 then [test a skill](skill-evolution.md) and
-[run checks when it changes](evaluation.md).
+[run checks when it changes](#run-checks-when-files-change).
 
 ## Compare models and harnesses
 
