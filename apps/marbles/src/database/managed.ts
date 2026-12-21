@@ -24,7 +24,6 @@ import { DatabaseTriggerStore } from "~/database/triggers";
 import type { StoreDatabase } from "~/database/types";
 import { DatabaseUsageStore } from "~/database/usage";
 import { parentScopeInDatabase } from "~/database/workspaces";
-import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import type { AutomationRecord } from "~/lib/automation";
 import type {
   AutomationStore,
@@ -392,7 +391,6 @@ class ManagedWorkspaceRecords implements WorkspaceRecords {
       const built = new DatabaseWorkspaceRecords({
         changes,
         database: opened.database,
-        liveness: NODE_OWNER_LIVENESS,
         scope: changes.scope,
       });
       this.#scopeUnsubscribe?.();
@@ -413,6 +411,8 @@ class ManagedWorkspaceRecords implements WorkspaceRecords {
         this.#gate.run(async () =>
           (await deliveries()).addReceiver(target, receiver, now)
         ),
+      claimLease: (now, ttlMs) =>
+        this.#gate.run(async () => (await deliveries()).claimLease(now, ttlMs)),
       claimNext: (key, now) =>
         this.#gate.run(async () => (await deliveries()).claimNext(key, now)),
       failed: () => this.#gate.run(async () => (await deliveries()).failed()),
@@ -422,6 +422,10 @@ class ManagedWorkspaceRecords implements WorkspaceRecords {
         this.#gate.run(async () =>
           (await deliveries()).pruneFailed(before, now)
         ),
+      record: (source, events, receivers, recordedAt) =>
+        this.#gate.run(async () =>
+          (await deliveries()).record(source, events, receivers, recordedAt)
+        ),
       recordOutcome: (key, target, outcome, now) =>
         this.#gate.run(async () =>
           (await deliveries()).recordOutcome(key, target, outcome, now)
@@ -430,6 +434,11 @@ class ManagedWorkspaceRecords implements WorkspaceRecords {
         this.#gate.run(async () =>
           (await deliveries()).releaseClaim(key, target, attempts, now)
         ),
+      releaseLease: () =>
+        this.#gate.run(async () => (await deliveries()).releaseLease()),
+      renewLease: (now, ttlMs) =>
+        this.#gate.run(async () => (await deliveries()).renewLease(now, ttlMs)),
+      status: () => this.#gate.run(async () => (await deliveries()).status()),
       syncObservers: (declared, now) =>
         this.#gate.run(async () =>
           (await deliveries()).syncObservers(declared, now)
@@ -483,9 +492,15 @@ class ManagedWorkspaceRecords implements WorkspaceRecords {
     );
   }
 
-  claimDelivery(): Promise<string | undefined> {
+  claimDelivery(now?: number, ttlMs?: number): Promise<string | undefined> {
     return this.#gate.run(async () =>
-      (await this.#records.get()).claimDelivery()
+      (await this.#records.get()).claimDelivery(now, ttlMs)
+    );
+  }
+
+  renewDelivery(now?: number, ttlMs?: number): Promise<boolean> {
+    return this.#gate.run(async () =>
+      (await this.#records.get()).renewDelivery(now, ttlMs)
     );
   }
 

@@ -787,7 +787,6 @@ function databaseStoresFor(
     ? undefined
     : assembleSqliteWorkspaceStores(database, options.workspaceId, {
         changes: new ChangeRecorder(options.workspaceId),
-        liveness: options.liveness ?? NODE_OWNER_LIVENESS,
         ...(options.artifacts === undefined
           ? {}
           : {

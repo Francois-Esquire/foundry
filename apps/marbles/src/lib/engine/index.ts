@@ -397,6 +397,7 @@ export class Engine {
     this.#delivery = new Delivery({
       context: this.context,
       handlerTimeout: options.handlerTimeout,
+      leaseTtlMs: options.leaseTtlMs,
       parentScope: options.parentScope,
       print,
       records: this.#records,
