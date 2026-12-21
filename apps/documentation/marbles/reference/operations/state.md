@@ -144,27 +144,30 @@ with no Marbles process running makes and migrates the database under
 
 Every change event a workspace's stores commit (its tasks, workflow Runs,
 artifacts, sandbox containers, agent sessions and workspace catalogue) that
-matches at least one persisted observer in `marbles_observers` is written as one
-JSON-shaped delivery record in `marbles_deliveries` in the same transaction as
-the change. The record holds the event, a `receivers` array of scopes, an
-`accepted` array of scopes that have finished with it, and per-observer delivery
-state. There is never a second copy of an event, and an observer added after an
-event was recorded gets nothing for that event. Once all of a scope's observers are done with an event, that scope is added to
+matches at least one persisted observer in `marbles_observers` is written as
+normalized rows across `marbles_events` (one row per event with an explicit
+`sequence` ordering column), `marbles_event_receivers` (one row per receiving
+scope and state), and `marbles_event_deliveries` (one row per observer) in the
+same transaction as the change. There is never a second copy of an event, and
+an observer added after an event was recorded gets nothing for that event. Once
+all of a scope's observers are done with an event, that receiver row moves to
 `accepted`; when every receiver has accepted and no observer failed for good,
-the row is deleted immediately. Calling `event.propagate()` adds the nearest
-enclosing registered workspace (found by comparing whole path segments on real
-paths from `marbles_workspaces`) to `receivers` on that same row as soon as it
-is called, deduplicating by receiver so retries never redeliver. If that
-workspace is not running, it remains on the row until its next start, and
-periodic cleanup drops receivers that remain undelivered after seven days.
+the event, receiver, and delivery rows are deleted immediately. Calling
+`event.propagate()` adds a receiver row for the nearest enclosing registered
+workspace (found by comparing whole path segments on real paths from
+`marbles_workspaces`) on that same event as soon as it is called, deduplicating
+by receiver so retries never redeliver. If that workspace has never synced its
+observers (`marbles_observer_scopes`), its receiver row stays `unassigned`
+until its next start, and periodic cleanup drops receivers that remain
+undelivered after seven days.
 
 One engine delivers a workspace's events to its observers at a time: the
-one whose claim the workspace's row of `marbles_delivery_claims` holds,
-from its start until it stops. A claim is a transaction that reads the row
-and takes it; a claim whose process has exited holds nothing. A second
-host of the same workspace reads and writes the workspace, prints
-`[observe] not delivering here`, and takes delivery over within a second of the
-first letting go.
+one holding the workspace's active lease row in `marbles_delivery_leases`,
+renewed on a heartbeat while it runs and released when it stops. If the holder
+disappears without releasing, its lease expires after `leaseTtlMs` (default 30
+seconds) so another process or machine can take over. A second host of the same
+workspace reads and writes the workspace, prints `[observe] not delivering
+here`, and takes delivery over once the first releases or its lease expires.
 
 Each observer runs independently over its own async generator, up to
 `concurrency` calls at a time (default `1`). Each attempt is recorded before the
