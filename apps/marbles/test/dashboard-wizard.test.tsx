@@ -95,8 +95,11 @@ function setupAccess(initial: SetupSnapshot = freshSetup()) {
       current = codexEnabled(current);
       return Promise.resolve();
     }),
+    reset: () => {
+      current = initial;
+    },
     setup: () => current,
-  } satisfies WizardSetupAccess;
+  } satisfies WizardSetupAccess & { reset: () => void };
 }
 
 function twoFailures(snapshot: DashboardSnapshot): DashboardSnapshot {
@@ -278,7 +281,6 @@ test("runs an approved proposal through the workspace connection, and only for i
   );
   expect(shown, "but not started from here").not.toContain(RUN_AGAIN);
   expect(shown, "nor handed to an agent").not.toContain(SECOND_OPINION);
-  expect(access.openSetup, "nor sent to setup").not.toHaveBeenCalled();
 });
 
 test("asks about the run and step the operator chose, and leaves another workspace's setup out", () => {
@@ -333,13 +335,27 @@ test("refreshes an open report after a provider is enabled and approves nothing 
   expect(await frameWith(ui, ENABLE_CODEX), "enable offered").toContain(
     ENABLE_CODEX
   );
+  await press(ui, "ESCAPE");
+  await act(() => access.refresh());
+  await commandK(ui, "wizard");
+  const reopened = await frameWith(ui, "Why Marbles could not load");
+  expect(
+    reopened,
+    "setup changed elsewhere is read on reopening"
+  ).not.toContain(ENABLE_CODEX);
+  await press(ui, "ESCAPE");
+  access.reset();
+  await commandK(ui, "wizard");
+  expect(await frameWith(ui, ENABLE_CODEX), "offered again").toContain(
+    ENABLE_CODEX
+  );
   await choose(ui, "Adds exactly Codex");
   await press(ui, "y");
   await frameWith(ui, "Enabled Codex");
   expect(access.hub.applyDetectedProviders).toHaveBeenCalledWith("global", [
     "codex",
   ]);
-  expect(access.refresh, "setup read again").toHaveBeenCalledTimes(1);
+  expect(access.refresh, "setup read again").toHaveBeenCalledTimes(2);
   const refreshed = ui.captureCharFrame();
   expect(refreshed, "report rebuilt from the new setup").not.toContain(
     ENABLE_CODEX

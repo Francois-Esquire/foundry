@@ -47,8 +47,9 @@ starts from the load error instead.
 
 The Wizard separates what it observed from what it infers. A proposal that
 changes something, such as running a workflow again, enabling a detected
-provider, installing the Marbles skill, or asking an agent for a read-only
-second opinion, runs only after you press `y`. While it is open the dashboard
+provider, or asking an agent for a read-only second opinion, runs only after
+you press `y`. A run from another workspace is explained but not changed from
+here. While it is open the dashboard
 behind it ignores keys. `Esc` or `Ctrl+C` closes it and leaves you where you
 were.
 

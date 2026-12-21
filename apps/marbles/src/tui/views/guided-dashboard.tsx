@@ -58,7 +58,7 @@ export function GuidedDashboard({
   const changed = useCallback(() => setRevision((count) => count + 1), []);
   const setup = useMemo(
     () => host?.setup?.(),
-    [host, revision, snapshot.settings]
+    [host, request, revision, snapshot.settings]
   );
   const opening = useMemo(
     () =>
