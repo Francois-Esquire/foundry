@@ -15,13 +15,14 @@ import { installMcpTarget, removeMcpTarget } from "~/setup/mcp";
 import { needsAutoSetup } from "~/setup/needs";
 import { applyDetectedProviders, toggleSetupProvider } from "~/setup/providers";
 import { installMarblesSkill } from "~/setup/skills";
-import type { SetupSnapshot } from "~/setup/types";
+import type { SetupSection, SetupSnapshot } from "~/setup/types";
 import { scaffoldWorkspace } from "~/setup/workspace";
 import { workspaceAt } from "~/state/workspace";
 import { openDashboard } from "~/tui/app";
 import type { HostedWorkspace } from "~/tui/state/use-dashboard";
 import { applyTheme } from "~/tui/theme";
 import type { SetupHubActions } from "~/tui/views/setup";
+import { bundledKnowledge } from "~/wizard/bundled-knowledge";
 import { startFirstRun } from "~/wizard/onboarding";
 import { envSecrets, redact } from "~/wizard/redact";
 import { Diagnostics } from "~/workspace/diagnostics";
@@ -32,6 +33,7 @@ import {
 } from "~/workspace/provider-setup";
 import type { SetupDraft } from "~/workspace/templates";
 import { clientInventory } from "./client-inventory";
+import { type WizardSetupAccess, wizardHost } from "./wizard-host";
 
 const ACTIVE_REFRESH_MS = 500;
 const IDLE_REFRESH_MS = 2000;
@@ -39,6 +41,7 @@ const WORKSPACES_REFRESH_MS = 3000;
 const OFFLINE_STATUS = "daemon offline — reconnecting...";
 
 type Terminal = Awaited<ReturnType<typeof openDashboard>>;
+type WizardAccess = (own: boolean) => WizardSetupAccess | undefined;
 
 function setupHubActionsFor(
   args: GlobalFlags,
@@ -327,7 +330,7 @@ async function handOffFirstRun(
   name: string,
   local: LocalState,
   refresh: () => Promise<void>
-): Promise<void> {
+): Promise<string | undefined> {
   const handoff = await startFirstRun(connection, name);
   if (handoff.error === undefined) {
     local.report(`[wizard] started ${name} · run ${handoff.runId ?? ""}`);
@@ -338,6 +341,35 @@ async function handOffFirstRun(
     );
   }
   await refresh().catch(() => undefined);
+  return handoff.runId;
+}
+
+function wizardAccess(
+  terminal: Terminal,
+  local: LocalState,
+  args: GlobalFlags,
+  signal: AbortSignal,
+  setup: SetupSnapshot
+): WizardAccess {
+  const hub = setupHubActionsFor(args, signal);
+  const openSetup = (section: SetupSection) => {
+    hub
+      .refresh()
+      .then((initialSnapshot) =>
+        terminal.setupHub({
+          actions: hub,
+          initialSection: section,
+          initialSnapshot,
+          mode: "standalone",
+        })
+      )
+      .then(local.refreshProviders)
+      .catch((error: unknown) =>
+        local.report(`[wizard] could not open setup: ${String(error)}`, "warn")
+      );
+  };
+  const access = { hub, openSetup, refresh: local.refreshProviders, setup };
+  return (own) => (own ? access : undefined);
 }
 
 async function runRemote(
@@ -375,18 +407,27 @@ async function runRemote(
       return;
     }
     await local.refreshProviders();
-    session = remoteSession(client, attached, terminal, local);
+    session = remoteSession(
+      client,
+      attached,
+      terminal,
+      local,
+      wizardAccess(terminal, local, args, controller.signal, autoSetup.snapshot)
+    );
     await session.refresh();
     if (!(await terminal.entry)) {
       return;
     }
     if (autoSetup.firstRun !== undefined) {
-      await handOffFirstRun(
+      const runId = await handOffFirstRun(
         client.workspace(attached),
         autoSetup.firstRun,
         local,
         session.refresh
       );
+      if (runId !== undefined) {
+        terminal.showRun(runId);
+      }
     }
     const aborted = new Promise<"quit">((resolve) =>
       controller.signal.addEventListener("abort", () => resolve("quit"), {
@@ -455,8 +496,10 @@ function remoteSession(
   initialClient: MarblesClient,
   attached: WorkspaceSummary,
   terminal: Terminal,
-  local: LocalState
+  local: LocalState,
+  wizardSetup: WizardAccess
 ) {
+  const knowledge = bundledKnowledge();
   let client = initialClient;
   let offline = false;
   let workspaces: readonly WorkspaceSummary[] = [attached];
@@ -585,6 +628,11 @@ function remoteSession(
       rollSchedule: (key) => rollSchedule(bound, key),
       settings,
       switchWorkspace,
+      wizard: wizardHost(
+        bound,
+        knowledge,
+        wizardSetup(currentId === attached.id)
+      ),
     });
   };
 

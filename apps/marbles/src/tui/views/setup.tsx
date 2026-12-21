@@ -423,7 +423,7 @@ function SkillsSection({
           value="global"
         >
           <text fg={theme.colors.foreground}>
-            {`${snapshot.skills.global.installed ? "[x]" : "[ ]"} Global user skill (-g) `}
+            {`${snapshot.skills.global.installed ? "[x]" : "[ ]"} Global user skill (--global) `}
             <span fg={theme.colors.mutedForeground}>
               {snapshot.skills.global.installed
                 ? `installed (${snapshot.skills.global.paths[0] ?? ""})`

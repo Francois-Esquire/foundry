@@ -112,7 +112,7 @@ function proposals(setup: SetupSnapshot): readonly WizardProposal[] {
           {
             action: { kind: "install-skill", scope: "local" },
             explanation:
-              "Runs `npx skills add Francois-Esquire/foundry --skill marbles` in the workspace so coding agents learn the Marbles API. It downloads the skill from the network.",
+              "Copies the Marbles skill bundled with this version into the workspace's `.agents/skills` and `.claude/skills`, as `marbles skill install --local` does, so coding agents learn the Marbles API. Nothing is downloaded; an earlier copy there is replaced.",
             id: "skill:install",
             title: "Install the Marbles skill for coding agents",
           } satisfies WizardProposal,

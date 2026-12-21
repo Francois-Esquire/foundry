@@ -124,7 +124,7 @@ export function DashboardView({
             {ui.search && <BrowseSearch search={ui.search} />}
             {state.help && (
               <KeyboardHelp
-                active={!ui.quit.quitting}
+                active={!ui.paused}
                 sections={helpSections(options.onOpenWizard ? ["wizard"] : [])}
               />
             )}
@@ -139,7 +139,7 @@ export function DashboardView({
             {state.prompt && (
               <PromptBar
                 draft={state.draft}
-                focused={!ui.quit.quitting}
+                focused={!ui.paused}
                 labels={promptLabels(state.prompt)}
                 onInput={ui.setDraft}
                 onSubmit={ui.submitPrompt}

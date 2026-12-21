@@ -1,6 +1,13 @@
 import type { StepSnapshot } from "~/model/dashboard";
+import type { SetupSnapshot } from "~/setup/types";
+import { runContext, type WizardContext } from "~/wizard/context";
 import { hasFailed, isBlocked } from "./control-room/workflow";
-import { flattenSteps, type ResolvedSelection } from "./dashboard-model";
+import {
+  type DashboardSnapshot,
+  flattenSteps,
+  type ResolvedSelection,
+} from "./dashboard-model";
+import type { HostedWorkspace } from "./use-dashboard";
 
 interface WizardRun {
   readonly runId: string;
@@ -12,12 +19,20 @@ export type WizardRunContext =
   | (WizardRun & { readonly error?: string; readonly trigger: "run-failure" })
   | (WizardRun & { readonly trigger: "run-blocked" });
 
-type WizardContext =
+export type WizardRequest =
   | { readonly trigger: "command-k" }
   | { readonly run?: WizardRunContext; readonly trigger: "help" }
   | WizardRunContext;
 
-export type WizardOpener = (context: WizardContext) => void;
+export type WizardOpener = (request: WizardRequest) => void;
+
+export interface WizardScene {
+  readonly hosted?: HostedWorkspace;
+  readonly setup?: SetupSnapshot;
+  readonly snapshot: DashboardSnapshot;
+}
+
+const FAILED_LOAD = "The workspace failed to load.";
 
 function stepWhere(
   resolved: Extract<ResolvedSelection, { kind: "run" }>,
@@ -60,4 +75,47 @@ export function runWizardContext(
       trigger: "run-blocked",
     };
   }
+}
+
+function workspaceContext({
+  hosted,
+  setup,
+  snapshot,
+}: WizardScene): WizardContext {
+  if (hosted?.state !== "failed") {
+    return { kind: "help" };
+  }
+  const summary = hosted.workspaces?.find(
+    (item) => item.id === snapshot.workspaceId
+  );
+  return {
+    kind: "config-error",
+    message: hosted.error ?? FAILED_LOAD,
+    ...(setup === undefined ? {} : { setup }),
+    workspace: summary?.root ?? snapshot.workspace,
+  };
+}
+
+function runFor(
+  { runId, workspaceId }: WizardRunContext,
+  snapshot: DashboardSnapshot
+) {
+  return snapshot.runs.find(
+    (run) =>
+      run.id === runId &&
+      (workspaceId === undefined ||
+        (run.workspace?.id ?? snapshot.workspaceId) === workspaceId)
+  );
+}
+
+export function wizardContextFor(
+  request: WizardRequest,
+  scene: WizardScene
+): WizardContext {
+  const target = request.trigger === "command-k" ? undefined : request;
+  const run =
+    target?.trigger === "help"
+      ? target.run && runFor(target.run, scene.snapshot)
+      : target && runFor(target, scene.snapshot);
+  return run ? runContext(run, scene.setup) : workspaceContext(scene);
 }
