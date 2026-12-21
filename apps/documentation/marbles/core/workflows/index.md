@@ -59,13 +59,15 @@ queued.
 Pass `{ key }` to start at most one run per definition name and key:
 
 ```ts
-import { run } from "@foundry.sh/marbles";
+import { run, step } from "@foundry.sh/marbles";
+import { z } from "zod";
 
-const { id } = await run.enqueue(
-  build,
-  { task: task.id },
-  { key: `build:${task.id}` }
-);
+export const build = step("build")
+  .input(z.object({ task: z.string() }))
+  .exec("bun run build");
+
+const task = "task-42";
+const { id } = await run.enqueue(build, { task }, { key: `build:${task}` });
 ```
 
 Marbles matches `(definitionName, key)` across every engine sharing the

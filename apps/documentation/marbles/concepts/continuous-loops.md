@@ -60,7 +60,7 @@ export const dispatch = observe(tasks, async () => {
   for (const task of ready.items) {
     const attempt = Number(task.metadata.attempt ?? 0);
     await run.enqueue(
-      reviewWorkflow,
+      "review",
       { task: task.id },
       { key: `review:${task.id}:attempt-${attempt}` }
     );

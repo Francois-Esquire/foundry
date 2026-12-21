@@ -24,6 +24,15 @@
         "$TURBO_ROOT$/packages/prompts/src/**"
       ]
     },
+    "test": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/apps/marbles/src/**",
+        "$TURBO_ROOT$/apps/marbles/tsconfig.json",
+        "$TURBO_ROOT$/packages/*/src/**",
+        "$TURBO_ROOT$/packages/assets/examples/marbles/**"
+      ]
+    },
     "docs:check": {
       "inputs": [
         "$TURBO_DEFAULT$",

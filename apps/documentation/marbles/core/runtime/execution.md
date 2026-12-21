@@ -84,8 +84,8 @@ Read past and active runs from inside steps, observers, or monitor handlers:
 ```ts
 import { run } from "@foundry.sh/marbles";
 
-const current = await run.get(runId);
 const failed = await run.list({ name: "check-task", status: "failed" });
+const latest = failed[0] ? await run.get(failed[0].id) : undefined;
 ```
 
 `run.get(id)` returns a `RunView | null`. `run.list({ name?, status? })`
