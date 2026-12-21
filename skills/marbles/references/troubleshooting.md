@@ -72,7 +72,8 @@ provider is unavailable, register it in `.foundry/marbles/index.ts` under
 
 For sandbox sessions, verify the optional `microsandbox` peer and host runtime,
 image, trusted mount root, network allowlist, and credentials. Do not combine
-host `cwd` with `sandbox`, and do not pass `profile` on host sessions. See
+host `cwd` with `sandbox`, and pass `apiKey` or `oauthToken` only on sandbox
+sessions. See
 [Agent sessions](https://francois-esquire.github.io/foundry/marbles/reference/operations/agent-sessions).
 
 ## A run is waiting on a question

@@ -510,7 +510,10 @@ Source responsibilities and dependency boundaries:
   `trigger <name>` runs one thing now and waits (or queues it with `--async`
   and `--key`), `watch <runId>` follows a run's output, `mcp` serves a global
   stdio MCP server across workspaces, `settings` reads/writes `settings.json`
-  (including `theme`), and the resource nouns (`workspaces`, `tasks`, `runs`,
+  (including `theme`), `docs [topic]` prints the docs bundled with this
+  version and `skill [show|path|install]` describes, locates or installs the
+  bundled agent skill (`--local`, `--global`, `--target`), all offline,
+  and the resource nouns (`workspaces`, `tasks`, `runs`,
   `sessions`, `artifacts`, `sandboxes`) provide uniform `list`/`get` with
   `--workspace <id|dir>` / `--all` scoping (plus `tasks create`/`update`);
   `settings.ts`, the settings file `marbles settings` reads and writes;
@@ -521,8 +524,25 @@ Source responsibilities and dependency boundaries:
   interactive status UI, lazy-imported by `src/cli/` only on a TTY:
   `interactive.ts` and `app.tsx`, the dashboard and its renderer; `views/`,
   the screens; `state/`, their models, reducers and hooks; `hooks/`, the shared
-  React hooks; `theme.ts`, theme-to-palette resolution; and `views/status.ts`),
-  `src/components/`, `src/mcp/`. The dashboard is a client of the process.
+  React hooks; `theme.ts`, theme-to-palette resolution; `wizard-host.ts`, the
+  Wizard's effects over the current workspace connection; and
+  `views/status.ts`), `src/components/`, `src/mcp/`. The dashboard is a
+  client of the process.
+  `src/wizard/` is the Marbles Wizard: `context.ts` (`WizardContext`, what it
+  is asked about), `diagnose.ts` (a pure `WizardReport` of observed facts,
+  inferences and proposals, with no `node:*` imports, enforced by
+  `test/wizard-governance.test.ts`), `proposals.ts` (`WizardEffects` and the
+  approval each changing proposal needs before it runs), `onboarding.ts`,
+  `runs.ts`, `errors.ts`, `redact.ts`, `assistant.ts` (a read-only agent
+  asked through the connection's dispatch) and `bundled-knowledge.ts`.
+  `src/knowledge/` reads the `llms.txt`, skill and references the build
+  bundles into the package (`resolvePackageRoot`, `readLlmsIndex`,
+  `readSkill`, `listDocs`, `readDoc`); `marbles docs`, `marbles skill`, the
+  skill installer in `src/setup/skills.ts` and the Wizard read through it.
+  `scripts/prepare-distribution.ts` renders them from the documentation
+  pages `scripts/knowledge/manifest.ts` names (`build` bundles them,
+  `knowledge:sync` writes the committed `skills/marbles/`, `knowledge:check`
+  fails on drift).
   `src/mcp/stdio.ts` is the `marbles mcp` server, which `cli.ts` loads
   only when that command runs. `src/mcp/relay.ts` runs it in a child
   process whose stdout is the relay's stderr. Protocol frames go out on
@@ -578,7 +598,10 @@ and directories are excluded from discovery but can be imported, and the
 source watcher digests them too. The workspace root stays above `.foundry`.
 
 Control Room is the sole dashboard shell (`tui/views/dashboard.tsx`,
-`tui/views/control-room.tsx`, `tui/views/workflow.tsx`). Keys, footer hints,
+`tui/views/control-room.tsx`, `tui/views/workflow.tsx`), with five
+destinations: Dashboard, Runs, Library, Usage and Diagnostics.
+`tui/views/guided-dashboard.tsx` lays the Wizard overlay over it and holds
+the dashboard's keys while the overlay is open. Keys, footer hints,
 and keyboard help come from modular command tables in `tui/state/commands/`
 (`drawer.ts`, `feed.ts`, `navigation.ts`, `room.ts`, `run.ts`, `types.ts`)
 composed by `tui/state/dashboard-commands.ts`, and state changes in a pure
@@ -589,7 +612,8 @@ components, and types from `model/` (from `lib/` only where `model/` has none),
 and nothing from `cli/` or `tui/`; `test/components-imports.test.ts` holds it
 there. Lookups, filtering, selection, statistics, eligibility, inventory
 loading, and usage formatting live in `tui/` (`tui/client-inventory.ts`,
-`tui/state/control-room/{pages,model,reducer,rows,summary,inventory,navigation,workflow,use-activity}.ts`,
+`tui/state/control-room/{attention,pages,model,reducer,rows,search,summary,inventory,navigation,workflow,use-activity}.ts`,
+`tui/state/wizard.ts` (what opens the Wizard, resolved to a `WizardContext`),
 `tui/state/dashboard-rows.ts`, `tui/state/dashboard-metrics.ts`,
 `tui/state/dashboard-views.ts`, `tui/state/feed-model.ts`,
 `tui/state/feed-answer.ts`, `tui/state/inspector.ts`,

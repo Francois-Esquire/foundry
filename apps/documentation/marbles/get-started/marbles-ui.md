@@ -13,35 +13,38 @@ keeps your workspace hosted.
 
 | What you want to see | Where to look |
 | --- | --- |
-| Active, waiting, or failed runs | Dashboard view, `marbles runs` |
+| Runs waiting on you, failed, or live | Runs (`3`), empty Command K (`Ctrl+K`), `marbles runs` |
 | One run's steps, logs, and live agent turns | Run inspector, or `marbles watch <runId>` |
-| Open approvals and questions | Feed view, or `i` on a waiting run |
-| Reports and saved artifacts | Feed view, `marbles artifacts` |
-| Registered steps, workflows, schedules, monitors, observers | Catalog view, `marbles list` |
+| Open approvals and questions | Feed reader (`Shift+F`), or `i` on a waiting run |
+| Reports and saved artifacts | Feed reader, `marbles artifacts` |
+| Registered steps, workflows, schedules, monitors, observers | Library (`m`), `marbles list` |
 | Hosted workspaces and daemon status | `marbles workspaces` |
 | Task backlog | `marbles tasks list`, `marbles tasks list --ready` |
 | Agent conversations | `marbles sessions` |
-| Spend, workflow counts, and provider limits | `u` on Dashboard, or Usage view (`Shift+U`) |
+| Spend, workflow counts, and provider limits | Usage (`Shift+U`), or `u` for the run usage breakdown |
+| Why something failed, and what to do next | The Marbles Wizard (`Shift+W`) |
 
 ## Navigate the dashboard
 
-Switch top-level views with `Shift` plus the view letter:
+The header names five destinations. Click one, press its key, or find it in
+Command K:
 
-- **Dashboard (`Shift+D`).** Active runs, runs needing attention, success rate,
-  workflow spend and invocation rankings, upcoming triggers, and run history.
-- **Catalog (`Shift+C`).** Every exported step, workflow, and trigger. Press
-  `l` to launch any item; definitions with an `.input()` schema open a form.
-- **Feed (`Shift+F`).** Published `feed.post` entries and
-  open `run.ask` prompts waiting for a decision.
-- **Usage (`Shift+U`).** Live subscription limits across signed-in provider
-  accounts and per-model list prices (`Tab` switches tabs, `r` refreshes).
-- **Diagnostics (`Shift+L`) and Settings (`Shift+S`).** Live host and run
-  logs, theme preferences, and multi-workspace controls.
+- **Dashboard (`h`).** Activity across your runs, what is in progress, and
+  what finished.
+- **Runs (`3`).** Runs that need you first, then failures, live work, the
+  queue, and history.
+- **Library (`m`).** Every exported step, workflow, and trigger. Press `l` to
+  launch any item; definitions with an `.input()` schema open a form.
+- **Usage (`Shift+U`).** Spend, tokens, cost drivers, and live provider
+  limits; `u` opens the run usage breakdown.
+- **Diagnostics (`d`).** Live host and run logs, then Infrastructure and Agent
+  coverage.
 
-Inside Dashboard and Catalog, `1`, `2`, and `3` focus Triggers, Marbles, and
-Runs. Press `Enter` on any run to open its inspector, where agent turns stream
-as a live thread of text, tool calls, media blocks, and approval requests.
-While a step is running:
+`Ctrl+K` opens Command K. Before you type, it lists the runs that need you,
+then failures and live work, then the destinations and **Ask the Wizard**.
+Press `Enter` on any run to open its inspector, where agent turns stream as a
+live thread of text, tool calls, media blocks, and approval requests. While a
+step is running:
 
 | Key | Action |
 | --- | --- |
@@ -50,6 +53,11 @@ While a step is running:
 | `k` | Cancel the run |
 | `i` | Jump to the Feed prompt this step is waiting on |
 | `d` | View logs in Diagnostics |
+
+On a failed or blocked run, `Shift+W` opens the
+[Marbles Wizard](/marbles/dashboard#the-marbles-wizard) with that run. It
+explains what it observed, what it infers, and the next step it proposes, and
+changes nothing until you approve.
 
 Press `?` for every shortcut, or see the [Dashboard guide](/marbles/dashboard)
 for the full view reference, [Economics & usage](/marbles/dashboard/economics),
@@ -80,16 +88,17 @@ export const gatedDeploy = step("gated-deploy").do(async () => {
 ```
 
 When `gated-deploy` reaches `run.ask.approval`, Marbles saves the run as
-`suspended`, releases its pool slot, and posts the prompt in the Feed. Press a
+`suspended`, releases its pool slot, posts the prompt in the Feed, and lists
+the run first in Runs and Command K. Press a
 number key to approve or reject (with an optional note). The run resumes and
 continues automatically, even if you quit the dashboard or restarted the daemon
 in the meantime.
 
 ## Track spend and route around limits
 
-Press `u` on the Dashboard view for a per-workflow and per-agent spend and
-token breakdown, or press `Shift+U` to open the Usage view for live
-subscription headroom and model prices without leaving the terminal. See
+Press `Shift+U` to open Usage for spend, tokens, cost drivers, live
+subscription headroom, and model prices, or `u` for the per-run breakdown,
+without leaving the terminal. See
 [Economics & usage](/marbles/dashboard/economics) for how workflow rankings,
 run counts, and provider limits fit together.
 

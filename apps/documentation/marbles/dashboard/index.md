@@ -1,6 +1,6 @@
 ---
 title: Dashboard overview
-description: Run and inspect Marbles workflows in the terminal dashboard, browse the catalog, follow the Feed, and check provider usage and settings.
+description: Find runs that need you, launch and inspect Marbles workflows, read the Feed, check usage, and ask the Marbles Wizard from the terminal dashboard.
 sidebar:
   label: Overview
 ---
@@ -11,34 +11,57 @@ UI connects to the local background daemon that hosts your workspace; pressing
 stops the daemon, and `marbles stop --workspace` detaches only the current
 project).
 
-## Six views, one keyboard
+## Five destinations
 
-Switch top-level views from anywhere with `Shift` plus the view letter:
+The header names five places. Click one, find it in Command K, or press its
+key:
 
-| Shortcut | View | What it shows |
+| Destination | Key | What it shows |
 | --- | --- | --- |
-| `Shift+D` | Dashboard | Run counts, success rate, median run and queue times, tracked spend, workflow rankings, Latest activity, upcoming schedule, and the run tree. |
-| `Shift+C` | Catalog | Every exported step, workflow, schedule, monitor, and observer discovered from `.foundry/marbles/`. |
-| `Shift+F` | Feed | Published `feed.post` reports and open `run.ask` prompts waiting on a human. |
-| `Shift+U` | Usage | Provider accounts, live subscription limits, and per-model list prices. |
-| `Shift+L` | Diagnostics | Live host and run logs with level, source, and text filters. |
-| `Shift+S` | Settings | Persistent TUI theme and workspace rail toggle. |
+| Dashboard | `h` or `Shift+D` | Activity across your runs, what is in progress, and what finished. |
+| Runs | `3` | Runs that need you first, then failures, live work, the queue, and history. |
+| Library | `m` | Every exported workflow, step, schedule, monitor, and observer, with launch and roll. |
+| Usage | `Shift+U` | Spend, tokens, cost drivers, and provider limits; `u` opens the run usage breakdown. |
+| Diagnostics | `d` or `Shift+L` | Host and run logs, then Infrastructure and Agent coverage (`Tab`). |
 
+Settings (`Shift+S`) and the Feed reader (`Shift+F`) open from anywhere too.
 Press `?` at any time for context-sensitive shortcuts, and `Esc` to step back
 from an inspector, drawer, or search bar.
 
+## Command K
+
+`Ctrl+K` (or `⌘K`) opens one search over pages and resources. Before you type,
+it lists what needs your attention: runs waiting on an approval or answer,
+then failures, then live work and the next queued runs. The five
+destinations, Workspaces, Settings, and **Ask the Wizard** follow. Type to
+search every page and resource; `Tab` previews a match and `Enter` opens it.
+
+## The Marbles Wizard
+
+The Wizard explains what Marbles sees and proposes the next step. Open it
+with **Ask the Wizard** in Command K, or with `Shift+W` from keyboard help.
+On a failed or blocked run, `Shift+W` opens it with that run: the failed step,
+its error, and recent logs. When the daemon could not load the workspace, it
+starts from the load error instead.
+
+The Wizard separates what it observed from what it infers. A proposal that
+changes something, such as running a workflow again, enabling a detected
+provider, installing the Marbles skill, or asking an agent for a read-only
+second opinion, runs only after you press `y`. While it is open the dashboard
+behind it ignores keys. `Esc` or `Ctrl+C` closes it and leaves you where you
+were.
+
 ## Launching and answering work
 
-- **Catalog (`Shift+C`).** Use `1` and `2` to focus Triggers and Marbles. Press
-  `l` on any step or workflow to launch it; definitions with a Zod `.input()`
+- **Library (`m`).** Press `l` on any step or workflow to launch it; definitions with a Zod `.input()`
   schema open an interactive input form. Press `r` on a schedule to roll it
   immediately without waiting for its next slot.
-- **Feed (`Shift+F`).** Open an entry with `Enter` to read reports or artifacts
+- **Feed reader (`Shift+F`).** Open an entry with `Enter` to read reports or artifacts
   from [`feed.post`](/marbles/core/runtime/feed).
   When a run pauses on [`run.ask.approval` or `run.ask.question`](/marbles/core/runtime/approvals),
   press `1`-`9` to pick a choice (approvals accept an optional note) or `a` to
   type a free-text reply. The suspended run resumes automatically.
-- **Diagnostics (`Shift+L` or `d`).** Press `v` to raise the minimum log level
+- **Diagnostics (`d` or `Shift+L`).** Press `v` to raise the minimum log level
   (`debug`, `info`, `warn`, `error`), `o` to switch between all lines, run
   lines, and host lines, `/` to search, `f` to toggle follow mode, and `Enter`
   on any run log line to jump straight into that run's inspector.

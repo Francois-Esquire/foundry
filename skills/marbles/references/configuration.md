@@ -60,6 +60,8 @@ import { defineConfig } from "@foundry.sh/marbles";
 export default defineConfig({ pool: "review" });
 ```
 
+- To route one step or workflow rather than a whole module, set
+  `.config({ pool: "review" })` on it. A module's `pool` takes precedence.
 - Pool limits must be positive integers or `Infinity`.
 - Suspended runs (`run.ask`) release their pool slot while waiting and reclaim
   one on resume.
@@ -270,6 +272,7 @@ Use `defineProvider` from `@foundry.sh/marbles/providers` to wrap any custom
 
 ```ts
 import { defineProvider } from "@foundry.sh/marbles/providers";
+import { vercelProvider } from "@foundry.sh/marbles/providers/vercel";
 import { z } from "zod";
 
 export const internalLlm = defineProvider({
@@ -281,12 +284,16 @@ export const internalLlm = defineProvider({
   }),
   secrets: ["apiKey"],
   catalog: () => [
-    { id: "internal-fast", kind: "text", label: "Internal Fast" },
+    {
+      id: "internal-fast",
+      kind: "text",
+      label: "Internal Fast",
+      modelId: "fast-v2",
+    },
   ],
   create: ({ defaults, env, id, models, settings }) => ({
-    provider: myAiSdkProvider({
-      apiKey: env[settings.apiKey],
-      baseURL: settings.baseURL,
+    provider: vercelProvider({
+      config: { apiKey: env[settings.apiKey], baseURL: settings.baseURL },
       id,
       models: [...models],
       ...(defaults ? { defaults } : {}),
@@ -300,4 +307,4 @@ hooks on `ProviderPlugin` include `detect({ env })` for auto-discovery,
 `list({ env, settings, signal })` for live catalog refreshes, `dialect` for
 prompt rendering, and `usage` for tracking quota or metered spend.
 
-Next: [Environments](primitives.md#environments).
+Next: [Environments](https://francois-esquire.github.io/foundry/marbles/core/environments).

@@ -1,735 +1,797 @@
 # Primitives
 
-> Generated for offline use from `apps/documentation/marbles/core/workflows/index.md`, `apps/documentation/marbles/core/triggers/index.md`, `apps/documentation/marbles/core/runtime/index.md`, `apps/documentation/marbles/core/agents/index.md`, `apps/documentation/marbles/core/environments/index.md`, `apps/documentation/marbles/core/tasks.md`, `apps/documentation/marbles/core/artifacts.md`. Do not edit this copy; edit the documentation and run `bun run --cwd apps/marbles knowledge:sync`.
+> Generated for offline use from `apps/documentation/marbles/primitives.md`. Do not edit this copy; edit the documentation and run `bun run --cwd apps/marbles knowledge:sync`.
 
-## Workflows
+Marbles has a small set of primitives. Each one does one job, and an
+automation is a TypeScript module that combines a few of them. This page
+explains what each primitive is for and how they fit together. For every
+option and return shape, see the [API reference](API.md).
 
-A `step` owns one piece of work. A `workflow` gives a set of steps a name,
-launch input, and an optional shared execution environment. Each stage
-receives the results of the stages before it as typed input.
-
-Exports in this pillar: `step`, `workflow`.
-
-### How steps and workflows fit together
-
-- **[Steps](https://francois-esquire.github.io/foundry/marbles/core/workflows/steps).** Declare typed work with
-  `step("name", fn)`, `.do()`, or one-command `.exec()`, retries, and timeouts.
-- **[Composition](https://francois-esquire.github.io/foundry/marbles/core/workflows/composition).** Wire steps in
-  series or in parallel, nest workflows, configure shared run environments,
-  and read `workflow.results`, `workflow.sessions`, and `workflow.stats`.
-
-### Choose what belongs in a step
-
-Make an operation a child step when its result, failure, or progress should be
-visible on its own. Keep ordinary calculations inside a step body. Make a group
-of steps a `workflow` when you want to launch it directly and also use it
-inside larger workflows.
-
-There are no race, branch, or loop combinators. Write a workflow as a chain of
-`.next(...)` and `.parallel(...)` stages, or as one body with
-`workflow("name").do(async (input) => ...)` that awaits steps in ordinary
-TypeScript. A workflow with no input can use the short form
-`workflow("name", async () => ...)`.
-
-### Run, enqueue, or nest
-
-The same definition can be composed into a workflow, executed inline, or queued
-as an independent run:
-
-| Form | Separate run? | Waits? | Use it for |
-| --- | --- | --- | --- |
-| Nest as a stage: `.next(review)` or `.parallel({ review, tests })` | No, a node in this run | The parent waits | Work whose result the parent needs, visible in the run tree. |
-| `await run.invoke(review, input?)` | No, runs inside the caller | Yes | Inline helper calls inside a step or observer. |
-| `await run.enqueue(review, input?, { key? })` | Yes, a top-level run | No | Handing off work from an observer or a step. |
-| `await run.enqueue("review", input?, { key? })` | Yes, a top-level run | No | Handing off work by name without importing the definition. |
-
-Nest a workflow when the parent needs its result and cancellation should stay
-coupled. Enqueue a workflow when the work should outlive the code that started
-it, such as an approval flow that waits for hours.
-
-`run.enqueue(...)` admits a run on the engine and resolves with
-`{ id, result }` before the run finishes. Keep `id` to inspect it later with `run.get(id)`, or
-await `result` for its output. An unawaited `result` never raises an unhandled
-rejection. Input that fails the schema rejects `enqueue` before the run is
-queued.
-
-### Enqueue once per key
-
-Pass `{ key }` to start at most one run per definition name and key:
+All of them come from one import:
 
 ```ts
-import { run } from "@foundry.sh/marbles";
+import { step, workflow } from "@foundry.sh/marbles";
 
-const { id } = await run.enqueue(
-  build,
-  { task: task.id },
-  { key: `build:${task.id}` }
-);
+export const lint = step("lint").exec("bun run lint");
+export const tests = step("tests").exec("bun run test");
+
+export const check = workflow("check").parallel({ lint, tests });
 ```
 
-Marbles matches `(definitionName, key)` across every engine sharing the
-workspace store. A second enqueue with the same name and key returns the first
-run's `{ id, result }` regardless of its state (`queued`, `running`,
-`suspended`, `complete`, `failed`, or `cancelled`). The second call's input is
-ignored.
+Save a module like this under `.foundry/marbles/`, and `marbles trigger check`
+runs it. Everything else on this page builds on that pattern.
 
-Choose the key from what should happen once:
+## The model in one picture
 
-- **Once per task.** `key: task.id`, or `` key: `build:${task.id}` `` when
-  several definitions serve one task.
-- **Once per attempt:** When a task can be retried after failure or revision,
-  include a counter that advances each time:
-  `` key: `build:${task.id}:attempt-${attempt}` ``. Reusing a key after a failed
-  run returns that failure instead of starting a new run.
-
-A blank key throws, and a key requires a named definition registered in the
-workspace catalog. `run.enqueue` and
-`marbles trigger <name> --async --key <key>` share the same key space.
-
-### Enqueue by name
-
-`run.enqueue(name, input?, options?)` looks up a registered step or workflow
-by name when called, so one module can trigger another without importing it.
-
-Save the build as `.foundry/marbles/package-build.ts`:
-
-```ts
-import { run, step } from "@foundry.sh/marbles";
-import { z } from "zod";
-
-export const packageBuild = step("package-build")
-  .input(z.object({ commit: z.string() }))
-  .do(async ({ commit }) => {
-    const built = await run.exec(["bun", "run", "build"], {
-      throwOnError: false,
-    });
-    return { commit, ok: built.exitCode === 0 };
-  });
+```text
+                 Automation: schedule · monitor · observe
+                         │  decides when work starts
+                         ▼
+ Composition: step · workflow  ──▶  Execution: run · durable · bail
+   what the work is                  how a run behaves, pauses, and recovers
+          │                                        │
+          ├── Intelligence: agent · prompt · skills · models
+          │     judgment where code runs out
+          ├── Environments: workspace · worktree · sandbox · git
+          │     where commands and agents run
+          └── Coordination: tasks · feed · artifact
+                what other runs and people see
+                         ▲
+ Economics and configuration: usage · budget · defineConfig
+   how much may run, and with what defaults
 ```
 
-and the release, which never imports it, as `.foundry/marbles/release.ts`:
+Read it from the middle. A **step** or **workflow** describes the work. A
+**run** is one execution of it, and Marbles records each step in the run so
+the run can retry, pause for a person, and resume after a restart. Triggers
+start runs without you. Agents supply judgment inside steps. Environments
+decide where commands and agents run. Tasks, the Feed, and artifacts carry
+results between runs and to the people responsible for them. Usage and budgets
+decide how much may run.
 
-```ts
-import { feed, run, step } from "@foundry.sh/marbles";
-import { z } from "zod";
+Three rules hold for every primitive:
 
-export const release = step("release")
-  .input(z.object({ ref: z.string() }))
-  .do(async ({ ref }) => {
-    const resolved = await run.exec(["git", "rev-parse", "--verify", ref]);
-    const commit = resolved.stdout.trim();
-    const { id, result } = await run.enqueue<{ commit: string; ok: boolean }>(
-      "package-build",
-      { commit },
-      { key: `package-build:${commit}` }
-    );
-    feed.log("Building", commit, "in run", id);
-    const build = await result;
-    return { build: id, released: build.ok };
-  });
-```
+- **Export to register.** Marbles discovers what a module exports. An
+  unexported step, trigger, or observer does not exist as far as
+  `marbles list` is concerned.
+- **Code owns the routine, agents own the judgment.** Use a command or plain
+  code wherever a check can be written down, and an agent only where it can't.
+- **The workflow decides what is done.** An exit code, a schema, or a person's
+  approval ends a stage. An agent saying "done" does not.
 
-Run `marbles trigger release --input '{"ref":"main"}'`. The release resolves
-`main` to a commit, enqueues `package-build` keyed by that commit, and awaits
-its result. Releasing the same commit again reuses the build.
-
-- **One key space.** By-name enqueues, enqueues by definition, and CLI
-  `--async --key` share one key per definition name.
-- **Typing.** By-name input is checked by the target's schema at launch. Pass a
-  type argument for the output, such as
-  `run.enqueue<{ ok: boolean }>("package-build")`.
-
-### Enqueue from a step
-
-Inside a step body, enqueueing records the run in the step's replay ledger. A
-replayed body (after `run.ask` or a pause) receives the same run back for the
-same definition at that call position. The ledger covers replay, not a retried
-attempt. Pass a `{ key }` when a step with `retry` must enqueue only once.
-
-Awaiting a separately enqueued run holds the caller's pool slot. Use
-`run.invoke(...)` for inline work, or route the enqueued definition to a
-different pool in [Configuration](configuration.md#concurrency-pools).
-
-## Triggers
-
-Triggers are how behavior happens without you typing a command. Marbles gives
-you three trigger primitives covering every reason an automation starts:
-
-| Trigger | Driven by | Typical job |
+| Family | Primitives | Answers |
 | --- | --- | --- |
-| [`schedule`](https://francois-esquire.github.io/foundry/marbles/core/triggers/schedules) | **Time** (calendar slots & intervals) | Nightly reviews, weekly reports, periodic heartbeats, inline scheduled callbacks. |
-| [`monitor`](https://francois-esquire.github.io/foundry/marbles/core/triggers/monitors) | **The world** (file globs & HTTP URLs) | Watch docs or configs for edits, patrol upstream releases or status pages. |
-| [`observe`](https://francois-esquire.github.io/foundry/marbles/core/triggers/observers) | **Workspace state** (committed events) | Dispatch ready `tasks`, react to failed runs, react to shared artifacts or new sessions. |
+| [Composition](#composition) | [`step`](#step), [`workflow`](#workflow) | What is the work? |
+| [Automation](#automation) | [`schedule`](#schedule), [`monitor`](#monitor), [`observe`](#observe) | When does it start? |
+| [Execution](#execution) | [`run`](#run), [`durable`](#durable), [`bail`](#bail) | How does a run behave, wait, and recover? |
+| [Intelligence](#intelligence) | [`agent`](#agent), [`prompt`](#prompt), [`skills`](#skills), [`models`](#models) | Where is judgment needed, and from whom? |
+| [Environments](#environments) | [`workspace`](#workspace), [`worktree`](#worktree), [`sandbox`](#sandbox), [`git`](#git) | Where do commands and agents run? |
+| [Coordination](#coordination) | [`tasks`](#tasks), [`feed`](#feed), [`artifact`](#artifact) | What do other runs and people see? |
+| [Economics and configuration](#economics-and-configuration) | [`usage`](#usage), [`budget`](#budget), [`defineConfig`](#defineconfig) | How much may run, and with what defaults? |
 
-Exports in this pillar: `schedule`, `monitor`, `observe`.
+## Composition
 
-### Export to register
+### `step`
 
-Every trigger must be exported (`export const ...`) at module top level.
-Unexported schedules, monitors, and observers are never registered and produce a
-load warning in `marbles list`:
+A step is a named unit of work: a shell command, or a function with an
+optional input schema. Marbles records each step's input and result, applies
+its timeout and retry policy, and shows it in the dashboard. A step is the
+smallest thing you can trigger, schedule, or retry on its own.
 
-```ts
-import { monitor, observe, run, schedule } from "@foundry.sh/marbles";
-
-export const nightly = schedule(audit).at({ hour: 2 });
-export const docsWatch = monitor("docs/**/*.md").name("docs").every("5m").do(handleDocs);
-export const onFailure = observe(run, handleFailure, { types: ["run.failed"] });
-```
-
-### How triggers connect to the daemon
-
-Triggers run continuously whenever the workspace is hosted by the Marbles daemon
-(`marbles` or `marbles start`). You can also test any schedule or monitor on
-demand with `marbles trigger <key>`, or inspect all registered triggers and
-observers with `marbles list` and `marbles workspaces`.
-
-Trigger continuity is distinct from [run durability](https://francois-esquire.github.io/foundry/marbles/concepts/durability):
-a later poll, clock tick, or event starts a new run or handler call, while a
-retry repeats a failed attempt inside one run.
-
-### Direct launch vs. the outer loop
-
-Every trigger can either launch work directly or feed the workspace
-[backlog](#tasks):
-
-- **Direct launch** fits independent rituals, such as `schedule(weekly).at(...)`
-  or a `monitor` given a workflow (`monitor(source).do(review)`).
-- **Task-driven dispatch** fits work that should wait on dependencies, carry
-  metadata, or stay visible in the backlog. Have a `schedule` or `monitor`
-  call `tasks.create(...)` and let an `observe(tasks, ...)` handler enqueue
-  runs with `{ key }`.
-
-Start with:
-- [Schedules](https://francois-esquire.github.io/foundry/marbles/core/triggers/schedules)
-- [Monitors](https://francois-esquire.github.io/foundry/marbles/core/triggers/monitors)
-- [Observers](https://francois-esquire.github.io/foundry/marbles/core/triggers/observers)
-
-## Runtime
-
-Marbles callbacks receive only their own data, with no `ctx` parameter to
-plumb through helper functions. Instead, four ambient runtime exports bind
-automatically to whatever run is currently executing:
-
-| Export | Role |
-| --- | --- |
-| [`run`](https://francois-esquire.github.io/foundry/marbles/core/runtime/execution) | Control and inspect the active run (`exec`, `ask`, `invoke`, `enqueue`, `stats`, and metadata), plus query history (`get`, `list`). |
-| [`durable`](operations.md#durable--bail) | Memoize a JSON-returning work block across retries, replays, callback schedules, and restarts. |
-| [`bail`](operations.md#bail) | Fail a step immediately without triggering its retry policy. |
-| [`feed`](https://francois-esquire.github.io/foundry/marbles/core/runtime/feed) | Post milestones, results, linked artifacts, and structured logs to the run and dashboard Feed. |
-
-Exports in this pillar: `run`, `durable`, `bail`, `feed`.
-
-### Works inside helpers automatically
-
-Because `run`, `feed`, `durable`, and `bail` read the active async context, you
-can call them inside plain TypeScript helper functions without passing a
-context object:
+- **Use it when** you have one action worth a record: a check, a build, one
+  agent turn, a push.
+- **Composes with** `workflow` (as a stage), `schedule` and `monitor` (as a
+  target), and `run.invoke` or `run.enqueue` (to call it from code).
 
 ```ts
-import { feed, run } from "@foundry.sh/marbles";
-
-export async function currentCommit(): Promise<string> {
-  const result = await run.exec(["git", "rev-parse", "HEAD"]);
-  const sha = result.stdout.trim();
-  feed.log("Resolved commit", sha);
-  return sha;
-}
-```
-
-Any step that calls `currentCommit()` automatically gives it that step's
-working directory (or worktree), sandbox, output stream, and cancellation
-signal.
-
-### Safe defaults outside a run
-
-In observers or plain scripts where no run is active (`run.active === false`):
-
-- Metadata getters (`run.id`, `run.path`, `run.signal`, `run.cwd`) return
-  `null`, so patterns like
-  `fetch(url, { signal: run.signal })` work everywhere.
-- `run.sessions` returns an empty collection and `run.stats` returns zeroed
-  counters.
-- `run.get()` and `run.list()` still query run history, and `run.invoke()` /
-  `run.enqueue()` start runs on the active host.
-- `feed.log(...)` falls back cleanly to host logging.
-- Run-only operations (`run.exec`, `run.ask.*`, `feed.post`) fail with a
-  clear error if called outside a run.
-
-Explore each piece:
-- [Run controls](https://francois-esquire.github.io/foundry/marbles/core/runtime/execution)
-- [Approvals & questions](operations.md#approvals--questions)
-- [Durable & bail](operations.md#durable--bail)
-- [Feed](https://francois-esquire.github.io/foundry/marbles/core/runtime/feed)
-
-## Agents
-
-An `agent` pairs instructions (`prompt`) with capabilities (`skills` and `mcp`
-servers) and an optional model route. The workflow still decides when work
-runs and what happens to its output; the agent supplies judgment inside a step
-the way a command supplies a test result.
-
-Exports in this pillar: `agent`, `prompt`, `skills`, `models`, `usage`.
-
-### Declare a static agent
-
-```ts
-import { agent, skills, step } from "@foundry.sh/marbles";
-
-export const reviewer = agent({
-  name: "readme-reviewer",
-  prompt:
-    "Review README.md for clarity. Report findings without editing files.",
-  skills: skills.load().pick("code-review"),
-  mcp: [
-    {
-      id: "issues",
-      transport: {
-        args: ["--read-only"],
-        command: "issues-mcp",
-        kind: "stdio",
-      },
-    },
-  ],
-});
-
-export const reviewReadme = step("review-readme").do(async () => {
-  const reply = await reviewer.generate(
-    "Which instructions need clarification?"
-  );
-  return reply.text;
-});
-```
-
-- **Export to keep a stable ID.** Tool grants and agent-created triggers key
-  off the agent's ID (`name`, else the export identifier, else a digest of its
-  prompt). Exporting `reviewer` (or passing `name`) keeps its identity stable
-  across prompt edits.
-- **Single turn vs. multi-turn.** `reviewer.generate(input, turn?)` and
-  `reviewer.stream(input, turn?)` run one turn on a fresh session. Use
-  [`reviewer.session()`](https://francois-esquire.github.io/foundry/marbles/core/agents/sessions) for multi-turn
-  conversations.
-- **MCP servers.** Declared under `mcp`, exposing `<id>__<tool>` tools for the
-  duration of each host session (sandbox sessions currently reject MCP
-  servers).
-
-### Choose or change the route with `extend()`
-
-`reviewer.extend({ provider?, model?, settings?, input? })` returns a new agent
-handle keeping the same ID, prompt, and skills:
-
-```ts
-const fastReviewer = reviewer.extend({
-  provider: "codex",
-  settings: { temperature: 0 },
-});
-```
-
-`settings` deep-merge over the base agent's settings (`output` and arrays
-replace whole). When `extend()` changes `provider` without also specifying
-`model`, any inherited `model` from the previous provider is cleared
-automatically. Because the ID is preserved, approved grants still apply on the
-new route.
-
-### Define an agent with a function
-
-Pass a function (`agent(fn)` or `agent(name, fn)`) to build the agent
-definition lazily whenever a session opens, which works well for reading live
-[`usage`](https://francois-esquire.github.io/foundry/marbles/core/agents/models-and-usage), checking
-[`models.available()`](https://francois-esquire.github.io/foundry/marbles/core/agents/models-and-usage), or tailoring
-prompts per `input`:
-
-```ts
-import { agent, step } from "@foundry.sh/marbles";
+import { step } from "@foundry.sh/marbles";
 import { z } from "zod";
 
-export const specialist = agent(
-  "specialist",
-  async (route, input?: { area: string }) => ({
-    prompt: `Audit the ${input?.area ?? "general"} subsystem without editing.`,
-    provider: route.provider,
-  })
-);
+export const changed = step("changed-files")
+  .input(z.object({ base: z.string() }))
+  .config({ timeout: "30s" })
+  .exec("git diff --name-only $base");
 
-export const audit = step("audit")
-  .input(z.object({ area: z.string() }))
-  .do(async ({ area }) => {
-    const reply = await specialist
-      .extend({ input: { area } })
-      .generate("List the top risks.");
-    return reply.text;
-  });
+export const count = step("count-changed")
+  .input(z.object({ files: z.array(z.string()) }))
+  .do(({ files }) => files.length);
 ```
 
-- Runs once per opened session (never at module load, never on `extend()`).
-- `route` carries any `provider` or `model` locked by `extend()`, MCP dispatch,
-  or session replay; returning a conflicting route fails the opening.
-- `input` must be plain JSON (`extend({ input })` freezes a copy) and is
-  recorded on `session.ref` for deterministic replay and resume.
-- When creating deferred agents inside a helper factory, pass an explicit first
-  `name` argument (`agent(\`reviewer-\${team}\`, fn)`) so each instance has its
-  own ID.
+`.exec` splits the command into arguments without a shell and fills `$base`
+from the validated input. A nonzero exit fails the step.
+[Steps guide](https://francois-esquire.github.io/foundry/marbles/core/workflows/steps) ·
+[API](API.md#step)
 
-### Structured output
+### `workflow`
 
-Pass any Standard JSON Schema (such as Zod v4, ArkType, or Valibot with a JSON
-Schema converter) directly to `output` in turn options or agent `settings` —
-`reply.output` is validated and inferred directly from the schema:
+A workflow joins steps and other workflows into one run, either as a chain of
+stages (`.parallel`, `.next`) or as one function body that awaits steps. It
+can give every step a shared environment with `.config({ worktree, sandbox })`.
 
-```ts
-import { agent, step } from "@foundry.sh/marbles";
-import { z } from "zod";
-
-export const triage = agent({ prompt: "Triage issues for this repository." });
-
-const verdict = z.object({
-  labels: z.array(z.string()),
-  severity: z.enum(["low", "medium", "high"]),
-});
-
-export const triageIssue = step("triage")
-  .input(z.object({ issue: z.string() }))
-  .do(async ({ issue }) => {
-    const { output } = await triage.generate(issue, { output: verdict });
-    return output;
-  });
-```
-
-AI SDK `Output` adapters (`Output.object`, `Output.array`, `Output.choice`,
-`Output.json` from `"ai"`) remain supported as well. Claude Code, Codex, and
-direct API providers receive the schema and Marbles validates the parsed reply.
-
-Explore the rest of this pillar:
-- [Sessions](https://francois-esquire.github.io/foundry/marbles/core/agents/sessions)
-- [Prompts and skills](https://francois-esquire.github.io/foundry/marbles/core/agents/prompts-and-skills)
-- [Models and usage](https://francois-esquire.github.io/foundry/marbles/core/agents/models-and-usage)
-- [Providers](configuration.md#providers)
-
-## Environments
-
-An environment decides where files live and where commands and agent sessions
-execute. Marbles gives you two environment primitives:
-
-| Export | What it represents |
-| --- | --- |
-| [`workspace`](https://francois-esquire.github.io/foundry/marbles/core/environments/workspaces) | A project directory on disk, with file inventory and Git worktree operations. |
-| [`sandbox`](https://francois-esquire.github.io/foundry/marbles/core/environments/sandboxes) | An isolated container that mounts a workspace or boots from seed files. |
-
-Exports in this pillar: `workspace`, `sandbox`.
-
-### Choose the right environment
-
-| Need | Use |
-| --- | --- |
-| Read or inspect the current project | `workspace` |
-| Work on a sibling repository | `workspace({ path: "../website" })` |
-| Isolate edits on a throwaway Git checkout | `worktree` policy in `defineConfig` / `workflow().config(...)`, or `worktree.create(...)` |
-| Isolate command execution and network access | `sandbox(...)` configured on the run, workflow, or step |
-
-### Shared run environments
-
-You can set default environments at the workspace level in
-[`.foundry/marbles/index.ts`](configuration.md#configuration) or per workflow via
-`workflow().config(...)`:
+- **Use it when** several steps make one result together, or you want them
+  to share a checkout or sandbox.
+- **Composes with** steps and nested workflows; `run.invoke` from a body;
+  triggers that launch it.
 
 ```ts
-import { sandbox, step, workflow, workspace } from "@foundry.sh/marbles";
+import { step, workflow } from "@foundry.sh/marbles";
 
-const api = workspace({ path: "../api" });
-const box = sandbox({ image: "docker.io/oven/bun:1-slim", mount: "." });
+const lint = step("lint").exec("bun run lint");
+const tests = step("tests").exec("bun run test");
 
 export const verify = workflow("verify")
-  .config({
-    workspace: api,
-    worktree: { base: "main", cleanup: "on-success" },
-    sandbox: box,
-  })
-  .next(runChecks);
+  .parallel({ lint, tests })
+  .next(
+    step("verdict", ({ lint, tests }) => ({
+      passed: lint.exitCode === 0 && tests.exitCode === 0,
+    }))
+  );
 ```
 
-Once configured on a run or workflow:
+Each `.parallel` branch runs at the same time, and the next stage receives
+their results keyed by name. Define that next step inline in `.next(...)` so
+TypeScript infers its input from the stage before it. Use a chain when the shape is fixed and a body
+(`workflow(name).do(async (input) => ...)`) when the next step depends on a
+result. [Workflows guide](https://francois-esquire.github.io/foundry/marbles/core/workflows) ·
+[Composition](https://francois-esquire.github.io/foundry/marbles/core/workflows/composition) ·
+[API](API.md#workflow)
 
-- `workspace`, `worktree.current`, `run.cwd`, and `sandbox.current`
-  expose the active environment to every step and nested workflow.
-- `run.exec(...)`, `step("name").exec(...)`, and `agent.session(...)` automatically
-  inherit the active worktree directory and auto-drill into the active sandbox.
-- A workflow's `sandbox: box` is lazily booted on first use and shared across
-  steps in that workflow run. Pass `sandbox: false` in `defineConfig` (for
-  example in CI) or in `run.exec(..., { sandbox: false })` to opt out.
+## Automation
 
-Explore each piece:
-- [Workspaces](https://francois-esquire.github.io/foundry/marbles/core/environments/workspaces)
-- [Sandboxes](https://francois-esquire.github.io/foundry/marbles/core/environments/sandboxes)
+Triggers decide when work starts. They run while the workspace is hosted
+(`marbles` or `marbles start`), and you can fire a schedule or monitor once by
+hand with `marbles trigger <name>`.
 
-## Tasks
+### `schedule`
 
-`tasks` is the workspace's durable backlog, backed by
-[Tasks](https://github.com/Francois-Esquire/foundry/blob/main/packages/tasks/README.md)
-and stored in the Marbles database. Every process on the machine (steps,
-observers, monitors, `marbles tasks`, and the MCP server) reads and writes the
-same graph.
+A schedule launches a step or workflow on an interval (`"30m"`) or at
+calendar slots in local time.
 
-Exports in this pillar: `tasks`.
-
-### Why tasks sit at the center of the outer loop
-
-A single run ends; a **task** outlives its runs. A feature or incident might go
-through triage, implementation, verification, human approval, and revision
-across many separate runs. `tasks` models that durable unit of work, its
-dependencies, and its tags, while [`observe(tasks, ...)`](https://francois-esquire.github.io/foundry/marbles/core/triggers/observers)
-reacts whenever the graph changes and dispatches the next ready run.
-
-### Creating and querying tasks
-
-Every task has a `title`, optional `description`, `tags`, JSON `metadata` you
-own, a `status` (`open`, `active`, `completed`, `cancelled`), and a `revision`
-concurrency token:
+- **Use it when** the work is routine and the clock is the right reason to do
+  it: a morning report, a nightly health check, a weekly audit.
+- **Composes with** any exported step or workflow, or `target.with({ ... })`
+  to launch it with fixed input.
 
 ```ts
-import { tasks } from "@foundry.sh/marbles";
+import { schedule, step } from "@foundry.sh/marbles";
 
-const epic = await tasks.create({
-  title: "Ship v1",
-  tags: ["release"],
-  metadata: { target: "1.0.0" },
-});
+export const health = step("repo-health").exec("bun run validate");
 
-const verify = await tasks.create({
-  title: "Run verification suite",
-  parentId: epic.id,
-  tags: ["checks"],
-});
-
-const publish = await tasks.create({
-  title: "Publish package",
-  parentId: epic.id,
-  dependsOn: [verify.id],
-  tags: ["release"],
+export const weekdays = schedule(health).at({
+  hour: 9,
+  weekday: ["mon", "tue", "wed", "thu", "fri"],
 });
 ```
 
-| Method | Purpose |
-| --- | --- |
-| `tasks.create(input \| inputs)` | Create one task or an atomic batch (supports `parentId`, `dependsOn`, and local batch `key` references). |
-| `tasks.get(id, opts?)` | Read one task (pass `{ depth }` to include nested subtasks). |
-| `tasks.list(query?)` | List tasks filtered by `status`, `parentId`, or `tags: { all, any }`. |
-| `tasks.ready(query?)` | Return `open` tasks with no unsettled dependencies, oldest first. |
-| `tasks.update(id, patch)` / `tasks.update(entries)` | Atomically patch fields, tags, metadata (`null` deletes a key), status, `parentId`, or `dependsOn`. |
-| `tasks.start`, `complete`, `cancel`, `reopen` | Lifecycle transitions over the same atomic store. |
-| `tasks.move`, `addDependency`, `removeDependency`, `delete` | Graph and hierarchy mutations. |
-| `tasks.availability`, `children`, `dependencies`, `getWithRelations` | Inspect readiness and graph edges. |
+[Schedules guide](https://francois-esquire.github.io/foundry/marbles/core/triggers/schedules) ·
+[API](API.md#schedule)
 
-Call `tasks` inside steps, observers, monitors, or schedule callbacks. Marbles
-refuses calls while a module is loading.
+### `monitor`
 
-### Dependency graphs and optimistic concurrency
+A monitor polls a file glob or an HTTP URL and acts when it changes. File
+monitors report which paths were added, modified, or removed; HTTP monitors
+hand you the response.
 
-A dependency edge holds a task out of `tasks.ready(...)` until every dependency
-has settled (`completed` or `cancelled`, so a cancelled dependency never
-strands downstream work). Cycles and self-dependencies are rejected at write
-time.
-
-Because `tasks.ready(...)` is a read, another worker can claim the task or add
-a dependency before your write lands. Claim work atomically with both
-`expectedRevision` and `requireReady`:
+- **Use it when** a change outside Marbles should start work: an edited
+  manifest, a new upstream release, a status page.
+- **Composes with** a target (`.do(step)`) for a fixed launch, or a handler
+  that inspects the change and calls `run.enqueue`.
 
 ```ts
-import { step, tasks } from "@foundry.sh/marbles";
+import { monitor, run, step } from "@foundry.sh/marbles";
+import { z } from "zod";
 
-export const pickNext = step("pick-next").do(async () => {
-  const { items } = await tasks.ready({
-    limit: 1,
-    tags: { all: ["triage"] },
-  });
-  const next = items[0];
-  if (!next) return null;
+export const install = step("install")
+  .input(z.object({ paths: z.array(z.string()) }))
+  .exec("bun install");
 
-  await tasks.start(next.id, {
-    expectedRevision: next.revision,
-    requireReady: true,
+export const manifests = monitor("**/package.json")
+  .name("manifests")
+  .every("5m")
+  .do(async ({ files }) => {
+    const paths = files ? files.modified.map((file) => file.path) : [];
+    if (paths.length > 0) {
+      await run.enqueue(install, { paths });
+    }
   });
-  return next.id;
-});
 ```
 
-- A stale revision throws `TaskError` with code `revision_conflict`.
-- A task that is no longer ready throws `TaskError` with code `not_ready`.
+A handler's return value launches nothing; launch work with `run.enqueue`.
+[Monitors guide](https://francois-esquire.github.io/foundry/marbles/core/triggers/monitors) ·
+[API](API.md#monitor)
 
-### Driving the outer loop with `observe(tasks, ...)`
+### `observe`
 
-Combine `tasks`, [`observe`](https://francois-esquire.github.io/foundry/marbles/core/triggers/observers), and keyed
-[`run.enqueue`](#enqueue-once-per-key) to dispatch work
-automatically. When a tag marks the stage a task is in, pass
-`{ tags: ["review"] }` so the handler runs once for each task that gains the
-tag; see
-[React when a task gains a tag](https://francois-esquire.github.io/foundry/marbles/core/triggers/observers#react-when-a-task-gains-a-tag).
+An observer reacts to events Marbles itself records: a task changed, a run
+failed, an artifact was written, a session opened. Each observer has its own
+delivery record, so it sees every matching event once, with retries.
 
-When dependencies gate the work, a task can become ready without its tags
-changing. Observe every change and ask for what is ready:
+- **Use it when** one piece of work should follow another: dispatch ready
+  tasks, flag failed runs, react to a new artifact version.
+- **Composes with** `tasks` and `run` (the most common sources), and keyed
+  `run.enqueue` so a retried handler never launches the same run twice.
 
 ```ts
 import { observe, run, tasks } from "@foundry.sh/marbles";
 
+export const failures = observe(
+  run,
+  async (event) => {
+    const view = await run.get(event.data.runId);
+    await tasks.create({
+      description: view?.error ?? "No error recorded.",
+      tags: ["needs-owner"],
+      title: `${view?.name ?? "A run"} failed`,
+    });
+  },
+  { types: ["run.failed"] }
+);
+```
+
+Observers run outside any run, so they should decide and dispatch, not do the
+heavy work. [Observers guide](https://francois-esquire.github.io/foundry/marbles/core/triggers/observers) ·
+[Continuous loops](https://francois-esquire.github.io/foundry/marbles/concepts/continuous-loops) ·
+[API](API.md#observe)
+
+## Execution
+
+### `run`
+
+`run` is the current execution. Inside a step it runs commands
+(`run.exec`), calls other steps (`run.invoke`), queues new runs
+(`run.enqueue`), and pauses for a person (`run.ask.approval`,
+`run.ask.question`). Anywhere, it reads run history (`run.get`, `run.list`).
+
+- **Use it when** a step needs to run a command, wait for a decision, or start
+  other work.
+- **Composes with** everything: it is how steps reach commands, people, and
+  other runs.
+
+```ts
+import { run, step } from "@foundry.sh/marbles";
+
+export const tagRelease = step("tag-release").do(async () => {
+  const head = (await run.exec(["git", "rev-parse", "HEAD"])).stdout.trim();
+  const answer = await run.ask.approval({
+    body: "Approval tags this commit and pushes the tag.",
+    title: `Tag ${head.slice(0, 8)} as v1.2.0?`,
+  });
+  if (!answer.approved) {
+    return { tagged: false, note: answer.note ?? "" };
+  }
+  await run.exec(["git", "tag", "v1.2.0", head]);
+  await run.exec(["git", "push", "origin", "v1.2.0"]);
+  return { tagged: true, note: "" };
+});
+```
+
+An approval suspends the run durably. It survives restarts, frees its
+concurrency slot, and waits in the dashboard until someone answers.
+[Execution](https://francois-esquire.github.io/foundry/marbles/core/runtime/execution) ·
+[Approvals](operations.md#approvals--questions) ·
+[API](API.md#run)
+
+### `durable`
+
+`durable` keeps the result of a piece of work inside a step, so a retry,
+replay, or restart reuses it instead of doing the work again.
+
+- **Use it when** a step does something slow, costly, or not repeatable (a
+  model call, a large fetch, an external write) before a line that can fail.
+- **Composes with** steps that have a `retry` policy, callback schedules, and
+  observer handlers.
+
+```ts
+import { durable, run, step } from "@foundry.sh/marbles";
+
+export const releaseNotes = step("release-notes")
+  .config({ retry: { maxAttempts: 3 } })
+  .do(async () => {
+    const log = await durable(
+      "git-log",
+      async () => {
+        const result = await run.exec(["git", "log", "--oneline", "-n", "50"]);
+        return result.stdout;
+      },
+      [run.id]
+    );
+    await run.exec(["gh", "release", "create", "v1.2.0", "--notes", log]);
+    return { lines: log.split("\n").length };
+  });
+```
+
+The key is the step, the name, the function's source, and the `deps`
+array. It does not include the run, so a later run of the same step reuses
+the stored value. Put `run.id` in `deps` to keep a value for one run only, or
+an input such as a tag to share it across runs. The result must be JSON.
+[Durability](https://francois-esquire.github.io/foundry/marbles/concepts/durability) ·
+[Runtime durability](operations.md#durable--bail) ·
+[API](API.md#durable)
+
+### `bail`
+
+`return bail(reason)` fails a step at once, skipping its retry policy and
+output validation.
+
+- **Use it when** retrying cannot help: wrong branch, missing credentials, no
+  budget left, a precondition a person must fix.
+- **Composes with** `step(...).config({ retry })`, so retries are kept for
+  failures that can pass on a second try.
+
+```ts
+import { bail, git, step } from "@foundry.sh/marbles";
+
+export const deploy = step("deploy")
+  .config({ retry: { maxAttempts: 5 } })
+  .exec("bun run deploy");
+
+export const cleanTree = step("clean-tree").do(async () => {
+  if (await git.isDirty()) {
+    return bail("Commit or stash your changes first.");
+  }
+  return git.head();
+});
+```
+
+[API](API.md#bail)
+
+## Intelligence
+
+### `agent`
+
+An agent is a configured coding agent: a prompt, an optional provider and
+model, skills, and tools. `agent.generate` runs one turn on a fresh session;
+`agent.session()` keeps a conversation across turns. Pass a zod schema as
+`output` to get a typed object instead of prose.
+
+- **Use it when** the work needs judgment that code cannot express: a review,
+  a plan, an explanation of a failure, a draft.
+- **Composes with** steps (each turn belongs to one), `worktree` and
+  `sandbox` (where it works), `skills` and `prompt` (what it knows), and
+  `usage` (which provider to route to).
+
+```ts
+import { agent, step } from "@foundry.sh/marbles";
+import { z } from "zod";
+
+const findings = z.object({
+  bugs: z.array(
+    z.object({ file: z.string(), line: z.number(), problem: z.string() })
+  ),
+});
+
+export const reviewer = agent({
+  name: "reviewer",
+  prompt: "Report bugs by file and line. Do not edit files.",
+});
+
+export const review = step("review").do(async () => {
+  const reply = await reviewer.generate("Review `git diff HEAD`.", {
+    output: findings,
+  });
+  return reply.output.bugs;
+});
+```
+
+Ask an agent only after the machine checks pass, and verify the parts of its
+answer that can be verified. [Agents guide](https://francois-esquire.github.io/foundry/marbles/core/agents) ·
+[Working with agents](https://francois-esquire.github.io/foundry/marbles/concepts/working-with-agents) ·
+[API](API.md#agent)
+
+### `prompt`
+
+`prompt` is a tagged template for instructions that refer to skills, files,
+and other agents. Marbles renders it in each harness's own syntax when a
+session opens, so one prompt works across Claude Code, Codex, OpenCode, and
+the rest.
+
+- **Use it when** a prompt names a skill or another agent, or must work in
+  more than one harness.
+- **Composes with** `agent({ prompt })`, turn input, and `skills.define`.
+
+```ts
+import { agent, prompt, skills } from "@foundry.sh/marbles";
+
+const checklist = skills.define({
+  manifest: `---
+name: review-checklist
+description: Check diffs for regressions and missing tests
+---
+List high-severity issues first, with file paths.`,
+});
+
+export const reviewer = agent({
+  name: "reviewer",
+  prompt: prompt`Follow ${checklist}. Do not edit files.`,
+  skills: skills.none().add(checklist),
+});
+```
+
+[Prompts and skills](https://francois-esquire.github.io/foundry/marbles/core/agents/prompts-and-skills) ·
+[Prompt language](https://francois-esquire.github.io/foundry/prompts) · [API](API.md#prompt)
+
+### `skills`
+
+`skills` builds the set of skills an agent may load: the ones installed on
+your machine and in the repository (`skills.load()`), inline ones
+(`skills.define`), or none. Sets are immutable; `.add` and `.pick` return new
+ones.
+
+- **Use it when** an agent should follow the same written rules in every
+  harness, or a run should pin exactly which skills an agent sees.
+- **Composes with** `agent({ skills })` and `prompt`.
+
+```ts
+import { agent, skills } from "@foundry.sh/marbles";
+
+export const reviewer = agent({
+  name: "reviewer",
+  prompt: "Review the diff with the review skill. Do not edit files.",
+  skills: skills.load().pick("review"),
+});
+```
+
+Treat a skill change like a code change and test it before agents depend on
+it; see [Skill evolution](recipes/skill-evolution.md).
+[Prompts and skills](https://francois-esquire.github.io/foundry/marbles/core/agents/prompts-and-skills#skills-skills-and-promptskill) ·
+[API](API.md#skills)
+
+### `models`
+
+`models.available(selection)` says whether a provider and model are
+configured, from the local catalog, without a network call.
+
+- **Use it when** a step should choose a model by what is installed, rather
+  than fail when one is missing.
+- **Composes with** `agent.extend({ provider, model })` and `usage`.
+
+```ts
+import { agent, models, step } from "@foundry.sh/marbles";
+
+const reviewer = agent({ name: "reviewer", prompt: "Review the diff." });
+
+export const review = step("review").do(async () => {
+  const routed = models.available("codex/sol")
+    ? reviewer.extend({ model: "sol", provider: "codex" })
+    : reviewer;
+  return (await routed.generate("Review `git diff HEAD`.")).text;
+});
+```
+
+It returns `false` until an engine is running, so call it inside a step.
+[Models and usage](https://francois-esquire.github.io/foundry/marbles/core/agents/models-and-usage) ·
+[API](API.md#models)
+
+## Environments
+
+### `workspace`
+
+The workspace is the project the automation belongs to: the folder holding
+`.foundry/marbles/`. `workspace` reads and writes its files;
+`workspace({ path })` declares another repository.
+
+- **Use it when** a step reads project files, or a workflow works on a
+  sibling repository.
+- **Composes with** `workflow(...).config({ workspace })`, `sandbox({ mount })`,
+  and agents, whose sessions start in it by default.
+
+```ts
+import { step, workspace } from "@foundry.sh/marbles";
+
+export const inventory = step("inventory").do(async () => {
+  const files = await workspace.files();
+  const readme = await workspace.readText("README.md");
+  return { files: files.length, hasReadme: Boolean(readme) };
+});
+```
+
+[Workspaces guide](https://francois-esquire.github.io/foundry/marbles/core/environments/workspaces) ·
+[API](API.md#workspace)
+
+### `worktree`
+
+`worktree.create` cuts a Git worktree, a separate checkout that shares the
+repository's history. With `await using`, the worktree is removed when the
+block ends, however it ends. Pass a body instead,
+`worktree.create(options, async (wt) => ...)`, and agent sessions and
+`run.exec` inside the body work in that checkout, not yours.
+
+- **Use it when** an agent edits code, or checks must run on an exact commit
+  in a clean checkout.
+- **Composes with** `agent` (the builder edits inside it), `git` (read its
+  head), and `run.ask.approval` (approve the exact commit it produced).
+
+```ts
+import { run, step, worktree } from "@foundry.sh/marbles";
+
+export const checkCommit = step("check-commit").do(async () => {
+  const head = (await run.exec(["git", "rev-parse", "HEAD"])).stdout.trim();
+  await using wt = await worktree.create({ base: head });
+  await wt.exec(["bun", "install", "--frozen-lockfile"]);
+  const tests = await wt.exec(["bun", "run", "test"], { throwOnError: false });
+  return { commit: head, passed: tests.exitCode === 0 };
+});
+```
+
+[Workspaces and worktrees](https://francois-esquire.github.io/foundry/marbles/core/environments/workspaces) ·
+[API](API.md#worktree)
+
+### `sandbox`
+
+A sandbox is a container for commands and agent sessions. It can mount the
+workspace read-only, read-write, or copy-on-write, so you can try a change and
+read the diff before anything touches your files.
+
+- **Use it when** you run code or an agent you don't fully trust, need a
+  fixed toolchain, or want to limit network access.
+- **Composes with** `workflow(...).config({ sandbox })`, where `run.exec` and
+  sessions in the run go into the container, and `defineConfig({ sandbox })`
+  for a workspace default.
+
+```ts
+import { run, sandbox, workflow } from "@foundry.sh/marbles";
+
+const isolated = sandbox({
+  access: "copy-on-write",
+  image: "docker.io/oven/bun:1-slim",
+  mount: ".",
+});
+
+export const tryLintFix = workflow("try-lint-fix")
+  .config({ sandbox: isolated })
+  .do(async () => {
+    await run.exec(["bun", "run", "lint:fix"]);
+    const tests = await run.exec(["bun", "run", "test"], {
+      throwOnError: false,
+    });
+    const diff = await sandbox.current?.diff?.();
+    return {
+      modified: diff?.modified ?? [],
+      passed: tests.exitCode === 0,
+    };
+  });
+```
+
+Inside the workflow, `run.exec` runs in the container and `sandbox.current`
+is that container; its `diff()` lists what the run changed without touching
+your files. Network access is off unless you set `network`.
+[Sandboxes guide](https://francois-esquire.github.io/foundry/marbles/core/environments/sandboxes) ·
+[Security](https://francois-esquire.github.io/foundry/marbles/concepts/security) ·
+[API](API.md#sandbox)
+
+### `git`
+
+`git` is the repository of the active workspace or worktree: `head()`,
+`isDirty()`, `status()`, and `hasBranch(name)`.
+
+- **Use it when** a step needs a precondition or a commit id without parsing
+  command output.
+- **Composes with** `bail` (refuse a dirty tree), `worktree` (inside one, `git`
+  reads that checkout), and approvals (name the exact commit).
+
+```ts
+import { git, step } from "@foundry.sh/marbles";
+
+export const snapshot = step("snapshot").do(async () => ({
+  dirty: await git.isDirty(),
+  head: await git.head(),
+}));
+```
+
+[Environments](https://francois-esquire.github.io/foundry/marbles/core/environments) ·
+[API](API.md#git)
+
+## Coordination
+
+### `tasks`
+
+`tasks` is the workspace's backlog: tasks with status, tags, metadata,
+parents, and dependencies, stored on disk. Runs, observers, people, and MCP
+clients all read and write the same backlog.
+
+- **Use it when** work should outlive one run: a queue of changes, findings
+  to fix, anything a person or another loop picks up later.
+- **Composes with** `observe(tasks, ...)` to dispatch ready work, task
+  metadata to carry attempts and findings between runs, and the dashboard.
+
+```ts
+import { observe, run, TaskError, tasks } from "@foundry.sh/marbles";
+
+const conflicts = ["revision_conflict", "not_ready"];
+
 export const dispatch = observe(tasks, async () => {
   const ready = await tasks.ready({ tags: { all: ["review"] } });
   for (const task of ready.items) {
-    await run.enqueue(
-      reviewWorkflow,
-      { task: task.id },
-      { key: `review:${task.id}` }
-    );
-    await tasks.start(task.id, {
-      expectedRevision: task.revision,
-      requireReady: true,
-    });
+    try {
+      const claimed = await tasks.start(task.id, {
+        expectedRevision: task.revision,
+        requireReady: true,
+      });
+      await run.enqueue(
+        "review",
+        { task: task.id },
+        { key: `review:${task.id}:${claimed.revision}` }
+      );
+    } catch (error) {
+      if (!(error instanceof TaskError && conflicts.includes(error.code))) {
+        throw error;
+      }
+    }
   }
 });
 ```
 
-- Pass `task.id` in both the run input and the deduplication `key`. If a
-  handler enqueues and then throws before returning, a retry sees the same
-  `tasks.changed` event and gets the existing run back instead of launching a
-  duplicate.
-- Task IDs are globally unique across workspaces, and every task carries its
-  owning workspace ID in `task.scope`.
-- If a task can re-enter a stage (for example after review feedback), increment
-  an attempt counter in `task.metadata` and include it in the key
-  (`` `review:${task.id}:attempt-${attempt}` ``).
-- When you don't want to import the workflow directly, enqueue by name with
-  `run.enqueue("review", { task: task.id }, { key: ... })`.
+Claim the task first, so two observers never dispatch the same task, and put
+the claimed revision in the key, so a reopened task gets a new run instead of
+the old one.
 
-Manage tasks from the shell with `marbles tasks`, or expose them to external
-coding agents over the [MCP server](https://francois-esquire.github.io/foundry/marbles/reference/mcp). See
-[The outer loop](https://francois-esquire.github.io/foundry/marbles/get-started/outer-loop) for a complete walkthrough.
+The task is the record of the work. Keep what each run learned in its
+metadata, and the request and acceptance criteria in its description.
+[Tasks guide](https://francois-esquire.github.io/foundry/marbles/core/tasks) ·
+[API](API.md#tasks)
 
-Next: [Artifacts](#artifacts).
+### `feed`
 
-## Artifacts
+The Feed is the run's notice board in the dashboard. `feed.post` publishes a
+result or milestone, optionally linked to an artifact; `feed.log` writes to
+the run's log stream.
 
-An `artifact` is a named output that keeps its files and their history, backed by
-[Artifacts](https://github.com/Francois-Esquire/foundry/blob/main/packages/artifacts/README.md).
-Use artifacts for reports, verification evidence, generated files, and saved
-state that must outlive a temporary Git worktree, sandbox container, or single
-run.
-
-Exports in this pillar: `artifact`.
-
-### Declare and write an artifact
+- **Use it when** a person should notice an outcome without opening the run.
+- **Composes with** `artifact` (link the evidence) and any step.
 
 ```ts
-import { artifact, step, workspace } from "@foundry.sh/marbles";
+import { artifact, feed, step } from "@foundry.sh/marbles";
 
-export const weeklyReport = artifact({
-  name: "Weekly report",
+export const report = step("report").do(async () => {
+  await artifact.write("summary.md", "# 3 checks passed");
+  await feed.post({ artifact, title: "Nightly checks passed" });
+  feed.log.info("Report posted.");
+});
+```
+
+[Feed guide](https://francois-esquire.github.io/foundry/marbles/core/runtime/feed) ·
+[API](API.md#feed)
+
+### `artifact`
+
+An artifact is a versioned set of files: evidence, reports, trial results,
+drafts. Declare a named artifact to keep versions across runs, or use the
+`artifact` word for the current run's own files.
+
+- **Use it when** a result is bigger than a return value, must be compared
+  with an earlier version, or is the evidence a person approves.
+- **Composes with** `feed.post({ artifact })`, approvals that cite a version
+  id, and `observe(artifact, ...)`.
+
+```ts
+import { artifact, step } from "@foundry.sh/marbles";
+
+export const evidence = artifact({
+  name: "verification",
   type: "text/markdown",
 });
 
-export const writeReport = step("write-report").do(async () => {
-  const files = await workspace.files();
-  await weeklyReport.write({
-    "report.md": `# Weekly report\n\nTracked ${files.length} files.\n`,
-  });
-  return { files: files.length };
+export const record = step("record").do(async () => {
+  const previous = await evidence.latest();
+  const before = (await previous?.text("verdict.md")) ?? "none";
+  const version = await evidence.write({ "verdict.md": "Tests passed." });
+  return { before, version: version.id };
 });
 ```
 
-- **Stable identity across runs.** Identity derives from the workspace and
-  declared `name`. Keeping `name` stable means each run writes to the same
-  artifact rather than creating an unrelated record.
-- **Publish to the dashboard Feed.** Pass the artifact to
-  [`feed.post({ artifact: weeklyReport, title, caption })`](https://francois-esquire.github.io/foundry/marbles/core/runtime/feed)
-  when you want a summary entry in the dashboard Feed linked to what you just
-  wrote. The post appears in the Feed, not in `marbles artifacts list`.
-- **Provenance.** Writes inside a run automatically record the owning run and
-  session IDs in metadata.
+[Artifacts guide](https://francois-esquire.github.io/foundry/marbles/core/artifacts) ·
+[API](API.md#artifacts)
 
-### The run's artifact
+## Economics and configuration
 
-Every run has an artifact of its own, shared by all of its steps and created
-on first write. The `artifact` word reads and writes it directly, so a step
-that only needs to keep a file does not declare anything:
+### `usage`
+
+`usage` reads how much of each account's allowance is left: subscription
+quotas for signed-in harnesses and dollar budgets for metered ones. It reads
+the numbers without spending tokens.
+
+- **Use it when** a step should skip, defer, or reroute model calls when an
+  allowance runs low.
+- **Composes with** `bail` (stop early), `agent.extend` (route elsewhere), and
+  `budget` (dollar caps).
 
 ```ts
-import { artifact, feed, step, workspace } from "@foundry.sh/marbles";
+import { agent, step, usage } from "@foundry.sh/marbles";
 
-export const inventory = step("inventory").do(async () => {
-  const files = await workspace.files();
-  await artifact.write("inventory.md", `Tracked ${files.length} files.\n`);
-  await feed.post({ artifact, title: "Inventory" });
-  return { files: files.length };
+const reviewer = agent({ name: "reviewer", prompt: "Review the diff." });
+
+export const review = step("review").do(async () => {
+  const left = await usage.share("claude-code", "weekly");
+  const routed =
+    left !== undefined && left < 0.2
+      ? reviewer.extend({ provider: "codex" })
+      : reviewer;
+  return (await routed.generate("Review `git diff HEAD`.")).text;
 });
 ```
 
-| Member | Behavior |
-| --- | --- |
-| `artifact.write(path, content)` | Writes one file to the run's artifact. |
-| `artifact.write(files)` | Writes several files, merged with what earlier steps wrote. |
-| `artifact.read(path)`, `artifact.readText(path)` | Reads a file as bytes or text. `undefined` when the file is absent. |
-| `artifact.files()` | Lists the paths written so far. |
-| `artifact.id` | The artifact's ID, or `null` outside a run. |
-| `artifact.populated` | `true` once the run has written to it. |
-| `artifact.latest()` | `{ version, text(path), bytes(path) }` for the run's artifact, or `undefined` before the first write. |
-| `artifact.get()` | The stored artifact record, or `null` when there is none yet. |
+[Budgets and routing](https://francois-esquire.github.io/foundry/marbles/concepts/budgets-and-routing) ·
+[Models and usage](https://francois-esquire.github.io/foundry/marbles/core/agents/models-and-usage) ·
+[API](API.md#usage)
 
-`artifact.write` requires an active run. The readers return empty results
-outside one.
+### `budget`
 
-### Read an artifact across runs
+`budget(name, options)` declares a dollar budget, read from your gateway (a
+LiteLLM-style endpoint) or from a function, and attaches it to the providers
+it covers. Export it, or list it in `defineConfig({ budgets })`, and its spend
+shows in `usage.budget(name)` and the dashboard.
 
-Read what was last written with `.latest()`:
+- **Use it when** a team or gateway sets a spending cap that should bound
+  every provider it covers.
+- **Composes with** `usage.budget(name)` in steps, and provider usage in the
+  dashboard's Economics view.
 
 ```ts
-const latest = await weeklyReport.latest();
-if (latest) {
-  const markdown = await latest.text("report.md");
-  const rawBytes = await latest.bytes("report.md");
-}
-```
+import { bail, budget, step, usage } from "@foundry.sh/marbles";
 
-`latest()` returns `undefined` before the first write. You work with the
-current content unless you name a version. Every write also returns a version
-record with an `id`. Pass that ID between steps (for example from
-verification to approval) when downstream work must inspect exact evidence
-rather than whatever was written most recently.
-
-### Static helpers
-
-`artifact` also exposes static helpers for reading or managing artifacts by
-reference or version ID:
-
-- `artifact.create(...)`
-- `artifact.get(ref)`
-- `artifact.latest(ref)`
-- `artifact.listContents(ref)`
-- `artifact.getContent(versionId)`
-- `artifact.readFile(versionId, path)`
-- `artifact.readRoot(versionId)`
-- `artifact.write(def, files, options?)`
-
-### Storage and events
-
-Artifact content lives in `$FOUNDRY_ROOT/artifacts/` (default
-`~/.foundry/artifacts/`), separate from workspace run and session records in
-`marbles/marbles.db`.
-
-Read a file's current content from the CLI with
-`marbles artifacts get <id> --file <path>`. See the
-[CLI reference](operations.md#resource-commands).
-
-`artifact` is observable via [`observe(artifact, ...)`](https://francois-esquire.github.io/foundry/marbles/core/triggers/observers)
-for `artifact.created`, `artifact.written`, `artifact.shared`, and
-`artifact.unshared`:
-
-```ts
-import { artifact, feed, observe } from "@foundry.sh/marbles";
-
-export const watchArtifacts = observe(
-  artifact,
-  (event) => {
-    feed.log("Artifact event:", event.type, event.data.artifactId);
+export const gateway = budget("team-gateway", {
+  endpoint: {
+    apiKey: "LITELLM_API_KEY",
+    url: "https://litellm.example.com/key/info",
   },
-  { types: ["artifact.created", "artifact.written"] }
-);
+  providers: ["claude-code", "codex"],
+});
+
+export const guard = step("budget-guard").do(async () => {
+  const spend = await usage.budget("team-gateway");
+  if (spend && spend.share < 0.1) {
+    return bail("Less than 10% of the team budget is left.");
+  }
+  return { remaining: spend?.remaining ?? null };
+});
 ```
 
-Next: [Configuration](configuration.md#configuration).
+`endpoint.apiKey` names an environment variable; Marbles reads it when it
+queries the endpoint. An embedding host that registers accounts itself can
+build the same account without declaring it, with
+[`budgetAccount`](API.md#budgetaccount) and `usage.add`.
+[API](API.md#budget)
+
+### `defineConfig`
+
+`defineConfig` sets workspace-wide defaults when it is the default export of
+`.foundry/marbles/index.ts`: concurrency pools, providers, budgets, a default
+sandbox or worktree policy, and which files to load. As the default export of
+another module it sets that module's pool.
+
+- **Use it when** you want to cap how much runs at once, register a gateway
+  provider or budget, or give every run the same isolation.
+- **Composes with** every run in the workspace.
+
+```ts
+import { defineConfig } from "@foundry.sh/marbles";
+
+export default defineConfig({
+  exclude: ["drafts/"],
+  pools: { default: 2, review: 1 },
+  worktree: { base: "HEAD", cleanup: "always" },
+});
+```
+
+Cap the pools at what one person can review.
+[Configuration guide](configuration.md#configuration) ·
+[API](API.md#configuration)
+
+## Put them together
+
+The [Solutions](https://francois-esquire.github.io/foundry/marbles/use-cases) combine these primitives into complete
+systems. The [Software factory](recipes/software-factory.md#software-factory), for
+example, uses all seven families:
+
+| Family | In the factory |
+| --- | --- |
+| Composition | `factory-change` and `factory-verify` workflows of named steps |
+| Automation | `observe(tasks)` dispatches ready tasks; `observe(run)` flags failures |
+| Execution | `run.enqueue` with a key per attempt; `run.ask.approval` before shipping |
+| Intelligence | A builder and a reviewer agent with structured output |
+| Environments | A worktree per build and per check |
+| Coordination | The task carries attempts and findings; evidence goes in an artifact and the Feed |
+| Economics and configuration | A pool limit of two caps the builds in flight |
+
+Start with one step you run by hand, add a trigger once its results are
+useful, and add an agent only where a check cannot be written down.

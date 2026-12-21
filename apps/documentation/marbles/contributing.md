@@ -72,6 +72,8 @@ are derived from the canonical pages (`primitives.md`, `reference/api.md`, and
 the Solutions) by the skills sync generator; do not edit them by hand. Public
 docs and current source own the supported contract, so change the page, then
 regenerate the references.
+An installed package carries the same skill for its own version;
+`marbles skill install` copies it into a workspace offline.
 The repository's own `.agents/skills` and `skills-lock.json` are skills
 installed *from* elsewhere and are managed by the CLI, not by hand.
 
