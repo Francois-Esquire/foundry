@@ -13,6 +13,8 @@ const notes = await publishedNotes();
 const promises: Record<Note["data"]["stage"], string> = {
   Change:
     "A task goes from filed to shipped, and a machine checks it before a model or a person does.",
+  Elsewhere:
+    "The same parts on design and research work. Each note stands alone.",
   Herd: "Several agents work at once, inside what you can review and afford.",
   Machine:
     "Your checks, one agent and its limits, written down as code you can run.",

@@ -18,10 +18,17 @@ import "../../styles/notes.css";
 
 export async function getStaticPaths() {
   const notes = await publishedNotes();
-  return notes.map((entry, i) => ({
-    params: { slug: entry.id },
-    props: { next: notes[i + 1], note: entry, previous: notes[i - 1] },
-  }));
+  const standalone = ({ data }: Note) => data.stage === "Elsewhere";
+  return notes.map((entry) => {
+    const series = notes.filter(
+      (other) => standalone(other) === standalone(entry)
+    );
+    const i = series.indexOf(entry);
+    return {
+      params: { slug: entry.id },
+      props: { next: series[i + 1], note: entry, previous: series[i - 1] },
+    };
+  });
 }
 interface Props {
   next?: Note;

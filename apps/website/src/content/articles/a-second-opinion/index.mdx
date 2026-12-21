@@ -42,7 +42,7 @@ The file defines two reviewers that differ in one line.
 They share a brief and the `review-rules` skill from [The whistle](/field-notes/the-whistle/). Only the provider changes. Two models trained by different companies are less likely to miss the same thing than one model asked twice. That is a bet, not a measurement, and you can test it on your own repository by counting which reviewer's findings you end up fixing.
 
 <MarginNote label="One vendor" side="left">
-  If you have one provider installed, delete the other reviewer and its branch of `parallel`. One fresh reader is still better than the builder reviewing itself.
+  If you have one provider installed, delete the other reviewer, its branch of `parallel` and its key in `combine`. One fresh reader is still better than the builder reviewing itself.
 </MarginNote>
 
 The brief says "try to break this commit," and asks only for defects that should stop it from shipping. A reviewer asked whether a change looks good tends to answer yes. A reviewer asked to break it has to produce a file and a line.
