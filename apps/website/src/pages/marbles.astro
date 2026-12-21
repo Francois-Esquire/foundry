@@ -33,41 +33,48 @@ export const tryEdit = step("try-edit").do(async () => {
   return { added, modified };
 });`;
 
-const uses = [
+const solutions = [
   {
     description:
-      "A filed task becomes a checked, reviewed pull request that waits for your approval.",
+      "A filed task comes back as a checked, reviewed pull request that waits for your approval.",
     guide: "software-factory",
     name: "Software factory",
   },
   {
     description:
-      "Compare models, harnesses and skills on the same recorded cases, and keep the evidence.",
-    guide: "evaluations",
-    name: "Evaluations",
+      "UI components built in their own checkout and gated on tests, visual, accessibility and token checks before a person looks.",
+    guide: "component-factory",
+    name: "Component factory",
   },
   {
     description:
-      "Carry a brief through wireframes and iterations to handoff, with a person deciding each change.",
-    guide: "design",
-    name: "Design",
+      "A versioned suite scored in code first and compared with an approved baseline, so you know whether a change helped.",
+    guide: "evaluations/pipeline",
+    name: "Evaluation pipelines",
   },
   {
     description:
-      "Build a morning briefing from GitHub, Slack and your documents on a calendar schedule.",
-    guide: "productivity",
-    name: "Productivity",
+      "Skill changes proposed on a branch, tested on held-out cases and adopted only after a person approves.",
+    guide: "skill-evolution",
+    name: "Skill evolution",
   },
   {
     description:
-      "Flag README and instruction lines that a code change made untrue.",
-    guide: "docs-drift",
-    name: "Docs drift watcher",
+      "Dead code, type errors and outdated packages measured each week and turned into small maintenance tasks.",
+    guide: "codebase-stewardship",
+    name: "Codebase stewardship",
   },
   {
-    description: "Turn upstream releases into upgrade tasks.",
-    guide: "release-patrol",
-    name: "Release patrol",
+    description:
+      "Recurring research that keeps only claims whose quotes check out and says what changed since the last brief.",
+    guide: "research-pipeline",
+    name: "Research pipelines",
+  },
+  {
+    description:
+      "Docs, links and commands that drifted from the code, each fixed in a checked change you approve.",
+    guide: "knowledge-maintenance",
+    name: "Knowledge maintenance",
   },
 ];
 ---
@@ -123,7 +130,7 @@ const uses = [
       <div>
         <h2 id="dashboard-heading">Watch it run <em>from the terminal.</em></h2>
         <p>You write workflows in TypeScript. You operate them from the terminal. Run <code>marbles</code> from your project root to open the dashboard. A background daemon does the running, so you can close the dashboard anytime and your runs keep going.</p>
-        <p>Routine work stays quiet. A run that needs you moves to the top. Open it to follow streaming agent turns, press <code>s</code> to steer, <code>p</code> to pause, or <code>i</code> to answer the approval it is waiting on.</p>
+        <p>Routine work stays quiet. A run that needs you goes to the top of Runs and of Command K. Press Enter to open it and follow streaming agent turns. Inside the run, press <code>s</code> to steer, <code>p</code> to pause, <code>i</code> to answer the approval it is waiting on, or Esc to go back to Runs. The Shift keys work anywhere, and <kbd>3</kbd> and <kbd>m</kbd> switch to Runs and Library from a list.</p>
         <p>The walkthrough below takes the release notes from the marble run one step further. An agent drafts them, and you answer the approval from the terminal.</p>
         <div class="product-page-links">
           <a class="text-link" href={`${docs}/get-started/marbles-ui`}>Dashboard and approvals <Arrow /></a>
@@ -132,9 +139,9 @@ const uses = [
         </div>
       </div>
       <dl class="entries">
-        {Object.values(destinations).map(({ name, key, description }) => (
+        {destinations.map(({ name, key, description }) => (
           <div>
-            <dt>{name} {key && <kbd>{key}</kbd>}</dt>
+            <dt>{name} <kbd>{key}</kbd></dt>
             <dd><InlineCode text={description} /></dd>
           </div>
         ))}
@@ -158,16 +165,16 @@ const uses = [
     <section id="uses" aria-labelledby="uses-heading">
       <div>
         <h2 id="uses-heading">One set of parts, <em>many kinds of work.</em></h2>
-        <p>A software factory, where a filed task comes back as a reviewed pull request, is one thing you can build with Marbles. The same steps, agents, triggers, artifacts and approvals also run evaluations, carry a design to handoff or write your morning briefing.</p>
-        <p>Each blueprint in the docs is a runnable recipe. Field Notes tells the longer story of how the parts fit and the habits that keep the work good.</p>
+        <p>A software factory, where a filed task comes back as a reviewed pull request, is one thing you can build with Marbles. The same steps, agents, triggers, artifacts and approvals also build components, run evaluations, improve skills, look after a codebase and keep research and docs honest.</p>
+        <p>Each solution in the docs is a complete system with its modules, and smaller recipes make good first automations. Field Notes tells the longer story of how the parts fit and the habits that keep the work good.</p>
         <div class="product-page-links">
-          <a class="text-link" href={primitives}>Map of the parts <Arrow /></a>
-          <a class="text-link" href={`${docs}/use-cases`}>All blueprints <Arrow /></a>
+          <a class="text-link" href={primitives}>The primitives <Arrow /></a>
+          <a class="text-link" href={`${docs}/use-cases`}>All solutions and recipes <Arrow /></a>
           <a class="text-link" href="/field-notes/">Field Notes <Arrow /></a>
         </div>
       </div>
       <dl class="entries">
-        {uses.map(({ name, guide, description }) => (
+        {solutions.map(({ name, guide, description }) => (
           <div>
             <dt><a href={`${docs}/use-cases/${guide}`}>{name}</a></dt>
             <dd>{description}</dd>
