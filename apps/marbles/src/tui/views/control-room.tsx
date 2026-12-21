@@ -16,10 +16,16 @@ import { cellWidth } from "~/components/ui/cells";
 import { theme } from "~/components/ui/theme";
 import type { HintItem } from "../state/commands/types";
 import type { RoomModel } from "../state/control-room/model";
+import { PAGES, PRIMARY_PAGES } from "../state/control-room/pages";
 import type { RoomRow } from "../state/control-room/rows";
 import type { DashboardHandle } from "../state/use-dashboard";
 import { DashboardMain } from "./dashboard-main";
 import { WorkflowView } from "./workflow";
+
+const DESTINATIONS = PRIMARY_PAGES.map((page) => ({
+  id: page,
+  label: PAGES[page].label,
+}));
 
 interface Frame {
   readonly height: number;
@@ -275,8 +281,22 @@ export function Header({ room, ui, width }: Frame) {
       ui.openScopes();
     }
   }, [active, ui]);
+  const openDestination = useCallback(
+    (id: string) => {
+      const page = PRIMARY_PAGES.find((item) => item === id);
+      if (active && page) {
+        ui.go(page);
+      }
+    },
+    [active, ui]
+  );
   return (
     <RoomHeader
+      destinations={{
+        current: ui.state.drawer === "logs" ? "logs" : room.nav.page,
+        items: DESTINATIONS,
+        open: openDestination,
+      }}
       home={goDashboard}
       scope={room.scope}
       search={openSearch}

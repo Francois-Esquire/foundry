@@ -730,5 +730,15 @@ describe("keyboard help", () => {
       key: "v on a trigger",
       value: "Show or hide the selected trigger's configuration",
     });
+    expect(
+      helpSections({ wizard: true }).find(({ title }) => title === "Wizard")
+        ?.items
+    ).toEqual([
+      {
+        key: "Shift+W",
+        value:
+          "Ask the Wizard; on a failed or blocked run it starts from that run",
+      },
+    ]);
   });
 });

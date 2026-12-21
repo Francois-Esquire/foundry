@@ -37,6 +37,19 @@ export const HELP_COMMANDS: readonly Command[] = [
     section: "Anywhere",
     when: (context) => context.state.help && !writing(context),
   },
+  {
+    help: "Ask the Wizard; on a failed or blocked run it starts from that run",
+    key: "Shift+W",
+    keys: (key) => workspaceShortcut(key, true),
+    label: "W wizard",
+    run: (dashboard) => {
+      dashboard.send({ open: false, type: "help" });
+      dashboard.wizard?.({ trigger: "help" });
+    },
+    section: "Wizard",
+    when: (context) =>
+      context.state.help && context.wizard !== undefined && !writing(context),
+  },
 ];
 
 export const PICKER_COMMANDS: readonly Command[] = [
@@ -113,7 +126,7 @@ export const NAVIGATION_COMMANDS: readonly Command[] = [
   },
 
   {
-    help: "Open triggers, definitions, or Work",
+    help: "Open triggers, definitions, or Runs",
     key: "1 / 2 / 3",
     keys: (key) => isPaneKey(key.name),
     run: (dashboard, key) => {

@@ -1,27 +1,21 @@
-import type { WorkspaceSummary } from "~/model/connection";
 import type { DashboardSnapshot } from "~/model/dashboard";
-import { flattenSteps, runSelection } from "../dashboard-model";
-import { workspaceRows } from "../dashboard-rows";
 import { type CatalogSelection, scopedRuns } from "../dashboard-tree";
 import { nextSchedule, operatingStats } from "../operating-model";
 import { costCell, tokensLabel } from "../usage-format";
+import { triageRuns } from "./attention";
 import type { InventoryItem, InventoryKind } from "./inventory";
-import type { Page, Search } from "./navigation";
+import type { Page } from "./navigation";
 import {
   activityRows,
   agentRows,
-  buildRow,
   comparisonRows,
   costRows,
   definitionItemRows,
   horizonRows,
   insightRows,
-  inspectRow,
   inventoryRows,
-  postRows,
   projects,
   type RoomRow,
-  runRow,
   runSpendRows,
   usageRows,
   workRows,
@@ -54,6 +48,7 @@ export interface PageProjection {
 
 export interface PageSpec {
   readonly clearFiltersOnEnter?: boolean;
+  readonly destination?: string;
   readonly inventory?: InventoryKind;
   readonly label: string;
   readonly listShortcut?: string;
@@ -166,6 +161,7 @@ export const PAGES: Readonly<Record<Page, PageSpec>> = {
       `Cost drivers   /   ranked USD spend · ${workspace}`,
   },
   dashboard: {
+    destination: "Overview, activity and what is in progress",
     label: "Dashboard",
     project: ({ global, section, snapshot }) => ({
       rows: activityRows(snapshot, global, section),
@@ -228,6 +224,7 @@ export const PAGES: Readonly<Record<Page, PageSpec>> = {
       `Insights   /   total execution time · ${workspace}`,
   },
   library: {
+    destination: "Workflows, steps, schedules and monitors",
     label: "Library",
     listShortcut: "m",
     project: ({ snapshot }) => {
@@ -240,6 +237,7 @@ export const PAGES: Readonly<Record<Page, PageSpec>> = {
     surface: { kind: "room" },
   },
   logs: {
+    destination: "Logs, host health and investigation",
     label: "Diagnostics",
     shortcut: "l",
     surface: { drawer: "logs", kind: "drawer" },
@@ -272,7 +270,8 @@ export const PAGES: Readonly<Record<Page, PageSpec>> = {
     surface: { drawer: "settings", kind: "drawer" },
   },
   usage: {
-    label: "Run Usage",
+    destination: "Spend, tokens, cost drivers and limits",
+    label: "Usage",
     project: ({ snapshot }) => {
       const { usage } = snapshot;
       return {
@@ -289,24 +288,31 @@ export const PAGES: Readonly<Record<Page, PageSpec>> = {
     shortcut: "u",
     surface: { kind: "room" },
     title: ({ workspace }) =>
-      `Run Usage   /   per-run token history · ${workspace}`,
+      `Usage   /   per-run token history · ${workspace}`,
   },
   work: {
     clearFiltersOnEnter: true,
-    label: "Work",
+    destination: "Runs that need you, live work and history",
+    label: "Runs",
     listShortcut: "3",
     project: ({ filter, snapshot }) => {
-      const { counts } = operatingStats(scopedRuns(snapshot, filter));
+      const runs = scopedRuns(snapshot, filter);
+      const { counts } = operatingStats(runs);
+      const { needsOperator } = triageRuns(snapshot.runs);
       return {
         rows: workRows(snapshot, filter),
-        summary: `${counts.running} running   ${counts.waiting} waiting   ${counts.queued} queued   ${counts.failed} failed`,
+        summary: `${runs.filter(needsOperator).length} need you   ${counts.running} running   ${counts.queued} queued   ${counts.failed} failed`,
       };
     },
     related: "horizon",
     surface: { kind: "room" },
-    title: ({ filter }) => (filter ? `Work   /   ${filter}` : "Work"),
+    title: ({ filter }) => (filter ? `Runs   /   ${filter}` : "Runs"),
   },
 };
+
+export const PRIMARY_PAGES: readonly Page[] = PAGE_ORDER.filter(
+  (page) => PAGES[page].destination !== undefined
+);
 
 export function pageTitle(page: Page, context: PageTitleContext): string {
   const spec = PAGES[page];
@@ -339,89 +345,4 @@ export function pageRows(
 ): readonly RoomRow[] {
   return projectPage(page, { filter, global, inventory, section, snapshot })
     .rows;
-}
-
-const SPACE = /\s+/;
-
-export function searchRows(
-  search: Search,
-  snapshot: DashboardSnapshot,
-  global: boolean,
-  workspaces: readonly WorkspaceSummary[],
-  inventory: readonly InventoryItem[]
-): RoomRow[] {
-  const terms = search.query.toLowerCase().trim().split(SPACE);
-  const matches = (item: RoomRow) => {
-    const text = [
-      item.title,
-      item.meta,
-      item.note,
-      item.key,
-      item.post?.body,
-      item.post?.lines.join(" "),
-    ]
-      .join(" ")
-      .toLowerCase();
-    return terms.every((term) => text.includes(term));
-  };
-  if (search.scopes) {
-    return [
-      ...workspaceRows(workspaces)
-        .toSorted(
-          (a, b) =>
-            Number(b.id === snapshot.workspaceId) -
-            Number(a.id === snapshot.workspaceId)
-        )
-        .map((item) =>
-          buildRow({
-            key: item.id,
-            meta: item.state,
-            note: item.root,
-            target: { id: item.id, kind: "scope" },
-            title: item.label,
-          })
-        ),
-      buildRow({
-        key: "global",
-        meta: "Runs & triggers",
-        note: "View work across workspaces",
-        target: { id: "", kind: "scope" },
-        title: "Global",
-      }),
-    ].filter(matches);
-  }
-  const routes = PAGE_ORDER.map((page) =>
-    buildRow({
-      color: "accent",
-      key: page,
-      mark: "›",
-      meta: "Page",
-      note: "",
-      target: { kind: "page", page },
-      title: PAGES[page].label,
-    })
-  );
-  if (!search.query) {
-    return routes;
-  }
-  return [
-    ...routes,
-    ...snapshot.runs.flatMap((run) => [
-      runRow(run),
-      ...flattenSteps(run.steps).map(({ step }) =>
-        inspectRow({
-          meta: `Step · ${step.status}`,
-          note: [run.workspace?.name, run.name, run.id, step.id]
-            .filter(Boolean)
-            .join(" · "),
-          selection: runSelection(run, { stepId: step.id }),
-          title: step.name,
-        })
-      ),
-    ]),
-    ...definitionItemRows(snapshot),
-    ...horizonRows(snapshot),
-    ...postRows(snapshot, global),
-    ...inventoryRows(inventory),
-  ].filter(matches);
 }

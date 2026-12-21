@@ -3,6 +3,31 @@ import { TextInput } from "~/components/ui/text-input";
 import { theme } from "~/components/ui/theme";
 import { type ListItem, type ListProps, RoomList } from "./list";
 
+export interface HeaderDestinations {
+  readonly current?: string;
+  readonly items: readonly { readonly id: string; readonly label: string }[];
+  readonly open: (id: string) => void;
+}
+
+const DESTINATIONS_MIN_WIDTH = 110;
+
+function DestinationTabs({ current, items, open }: HeaderDestinations) {
+  return (
+    <box flexDirection="row" flexShrink={0} gap={2}>
+      {items.map((item) => (
+        <Action
+          active={item.id === current}
+          id={`nav:${item.id}`}
+          key={item.id}
+          label={item.label}
+          onAction={open}
+          value={item.id}
+        />
+      ))}
+    </box>
+  );
+}
+
 export function RoomHeader({
   scope,
   width,
@@ -10,7 +35,9 @@ export function RoomHeader({
   search,
   settings,
   workspaces,
+  destinations,
 }: {
+  readonly destinations?: HeaderDestinations;
   readonly scope: string;
   readonly width: number;
   readonly home: () => void;
@@ -54,6 +81,9 @@ export function RoomHeader({
           </text>
         )}
       </box>
+      {destinations && width >= DESTINATIONS_MIN_WIDTH && (
+        <DestinationTabs {...destinations} />
+      )}
       <box flexDirection="row" flexShrink={0} gap={width >= 48 ? 3 : 1}>
         <Action
           color={theme.colors.mutedForeground}

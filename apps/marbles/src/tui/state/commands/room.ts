@@ -62,7 +62,8 @@ function canPreviewMatch(context: CommandContext): boolean {
   return Boolean(
     context.state.room.menu &&
       context.room.match &&
-      context.room.match.target.kind !== "page"
+      context.room.match.target.kind !== "page" &&
+      context.room.match.target.kind !== "action"
   );
 }
 
@@ -370,7 +371,7 @@ export const ROOM_COMMANDS: readonly Command[] = [
       isBrowsingList(context) && context.room.selected?.post !== undefined,
   },
   {
-    help: "Open Library, Work, or Usage breakdown",
+    help: "Open Library, Runs, or Usage breakdown",
     key: "m / 3 / u",
     keys: (key) => pageForListShortcut(key.name) !== undefined,
     preventDefault: true,
