@@ -1,0 +1,103 @@
+---
+title: One variable.
+subtitle: Keep the before picture.
+description: Change one design token per run, keep every version with its picture, measure what can be measured, and let a person accept the change.
+chapter: 13
+stage: Elsewhere
+exercise: Change one token
+practice: Change one thing at a time, and keep the picture of what it replaced.
+topics: [Artifacts, Agents, Structured output, Approvals]
+author: Mike Tobia
+published: 2026-12-21
+illustration: /art/pencil-box.svg
+---
+
+import Practice from "../../../components/notes/practice.astro";
+import MarginNote from "../../../components/notes/margin-note.astro";
+import Snippet from "../../../components/marbles-snippet.astro";
+import source from "./button.txt?raw";
+
+A button looks wrong, so it gets a new color, softer corners and more padding in one pass. The result looks better, or maybe it doesn't. Nobody kept the old one, and nobody can say which of the three changes did the work.
+
+Design work goes wrong the same way a debugging session does. Change several things at once and the outcome teaches you nothing. This note builds a small workflow for one button. It allows one change per run, keeps a picture of before and after, measures what arithmetic can measure, asks a model about the rest, and leaves the decision with a person.
+
+## One change per run
+
+The workflow's input names one token, one value and the reason for trying it.
+
+<Snippet passage source={source} start="const change" end="});" />
+
+`tokens.keyof()` limits `token` to the names the button has. There is no field for a second change, so a run can't make one. Two ideas means two runs and two pictures.
+
+The file draws the button as SVG from its three colors, so the note runs without a browser. The brief sits beside it as a plain string.
+
+## Measure before you ask
+
+The `button-draft` step reads the accepted button, applies the change and measures the label against the background.
+
+<Snippet passage source={source} start="const draft =" end="  });" />
+
+The brief asks for a contrast ratio of at least 4.5 to 1, the WCAG AA level for normal text. That is arithmetic, so code does it. A change that falls short stops here, before the step saves anything or anyone calls a model.
+
+A change that passes becomes a new version of an **[artifact](https://francois-esquire.github.io/foundry/marbles/core/artifacts)**. Each write to a declared artifact makes a new version and keeps the earlier ones. This version holds both pictures and a `change.json` with the reason and the measured ratio. Passing the version record to **[`feed.post`](https://francois-esquire.github.io/foundry/marbles/core/runtime/feed)** links that exact version from the Feed, whatever the artifact holds later.
+
+## A critique code can check
+
+The model gets the question arithmetic can't answer. Is the button still the first thing a person finds on the card? An **[agent](https://francois-esquire.github.io/foundry/marbles/core/agents)** reads the brief, the reason and the SVG of both versions, and answers in a [schema](https://francois-esquire.github.io/foundry/marbles/core/agents#structured-output).
+
+<Snippet passage source={source} start="const review" end="  });" />
+
+The agent has to quote the sentence of the brief it judged against, and code looks the quote up. A critique built on a requirement the brief never stated fails the run. It can still misjudge the button, which is why it doesn't decide.
+
+`button-decide` puts the critic's verdict in a **[`run.ask.approval`](https://francois-esquire.github.io/foundry/marbles/core/runtime/approvals)** request that names the draft by its version ID. After a yes, it checks that the accepted button hasn't moved since the draft. If someone accepted another change in between, approving this one would quietly undo it, and two variables would have changed after all.
+
+## Change one token
+
+Configure a [provider](https://francois-esquire.github.io/foundry/marbles/get-started/installation#install-a-provider-adapter), then save this as `.foundry/marbles/button.ts`. The agent runs on your coding harness, so try it in a repository you can afford to make a mess of.
+
+<Snippet source={source} download="button.ts" />
+
+Start with the change most people reach for first, a yellow background so the button stands out.
+
+```sh
+marbles trigger one-variable --input '{"token":"background","value":"#f2c94c","reason":"The button disappears into the pale card."}'
+```
+
+The run fails in `button-draft`, and the error gives the ratio. The grey label is too faint on yellow. Nothing was saved and no model was asked.
+
+So darken the label first, as a change of its own.
+
+```sh
+marbles trigger one-variable --async --input '{"token":"text","value":"#2b2b2b","reason":"The grey label is faint and has to stay readable on a brighter button."}'
+```
+
+This one passes the check. `--async` hands it to the background, because it will wait for you. Run **`marbles`** to open the dashboard. The Feed shows the draft with its reason, then the request with the critic's verdict. Approve it, and trigger the yellow background again with `--async`. It passes now, and its `before.svg` is the button you just accepted.
+
+<MarginNote label="Order matters" side="left">
+  The yellow background failed on its own and passed after the label changed. One variable at a time also tells you which changes depend on each other.
+</MarginNote>
+
+To see the pictures, find the drafts artifact with `marbles artifacts list` and write its files out.
+
+```sh
+marbles artifacts get <id> --file before.svg > before.svg
+marbles artifacts get <id> --file after.svg > after.svg
+```
+
+`artifacts get` reads the latest version. The earlier drafts are still there. From code, `artifact.listContents` lists them and `artifact.readFile` reads a file from one by its version ID.
+
+<Practice title="Change one thing at a time, and keep the picture of what it replaced.">
+  A design change is an experiment. If the color, the corners and the spacing all move together, a better result can't tell you which change helped, and a worse one leaves you guessing which to undo.
+
+  The before picture matters as much as the after. Without it, a review compares the new version with someone's memory of the old one. Keep both side by side with the reason written down, and the next person can see what was tried and why.
+
+  In `button.ts` the input allows one token per run, each draft is a version that keeps both pictures and the reason, and the accepted button moves only when a person says yes.
+</Practice>
+
+## Where to draw the line
+
+Some variables do move together. When each step stands on its own, take them in order, as the exercise does. When they can't be pulled apart, widen the input to take that pair as one named change and say why in the reason.
+
+A contrast ratio and a model's critique are not the same evidence as watching someone use the screen. A picture shows that pixels changed. It can't show that the new version is easier to use. For a real component, swap `render` for the screenshot tool your project already uses, and keep a person looking at the running product before anything ships.
+
+The [design use case](https://francois-esquire.github.io/foundry/marbles/use-cases/design) is the longer version, from [brief and wireframes](https://francois-esquire.github.io/foundry/marbles/use-cases/design/wireframes) through [adjusting one lever at a time](https://francois-esquire.github.io/foundry/marbles/use-cases/design/iterate) to [building and reviewing](https://francois-esquire.github.io/foundry/marbles/use-cases/design/deliver) what was accepted. The [primitives map](https://francois-esquire.github.io/foundry/marbles/primitives) lists every part used here.

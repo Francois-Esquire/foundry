@@ -1,0 +1,100 @@
+---
+title: Same cases.
+subtitle: Keep an answer about quality current.
+description: Run a baseline and a candidate on the same recorded cases, keep every answer as evidence, and run the comparison again when the cases change.
+chapter: 14
+stage: Elsewhere
+exercise: Compare on the same cases
+practice: Judge a change on the same cases as the thing it replaces.
+topics: [Evaluations, Agents, Structured output, Artifacts, Monitors]
+author: Mike Tobia
+published: 2026-12-21
+illustration: /art/mismatched-swings.svg
+---
+
+import InkCode from "../../../components/ink-code.astro";
+import Practice from "../../../components/notes/practice.astro";
+import MarginNote from "../../../components/notes/margin-note.astro";
+import Snippet from "../../../components/marbles-snippet.astro";
+import source from "./compare.txt?raw";
+
+"The new prompt is better" is a claim with a short life. It was true on the few examples someone tried when it was written. Since then the examples have been forgotten, the model behind the provider may have changed, and the claim is still sitting in a pull request description.
+
+This note keeps that kind of answer current. Write down a few cases you can judge, run the old version and the new one on the same cases, keep what each one said, and run them again whenever the cases change. The parts are an agent, an artifact and a monitor, and the [primitives map](https://francois-esquire.github.io/foundry/marbles/primitives) shows where each one sits.
+
+## Cases you can judge
+
+The example sorts messages from an issue tracker into bug, feature or question. The cases live in a plain file, `evals/cases.json`.
+
+```json
+[
+  { "id": "empty-export", "expected": "bug", "message": "Export to CSV gives me an empty file since the last update." },
+  { "id": "dark-theme", "expected": "feature", "message": "Could the settings page have a dark theme?" },
+  { "id": "api-key", "expected": "question", "message": "Where do I find my API key?" },
+  { "id": "used-to-sync", "expected": "bug", "message": "Didn't the calendar use to sync on its own?" }
+]
+```
+
+Each case is a message and the label you would give it. If you can't decide the label yourself, the case isn't ready, because you won't be able to tell whether a wrong answer is wrong. Keep the easy ones so you notice when they break. Add the awkward ones that made you want to change the prompt in the first place, like the last case above, which is a bug report wearing a question mark.
+
+## One difference
+
+Two **[agents](https://francois-esquire.github.io/foundry/marbles/core/agents)** share a brief and differ by one sentence.
+
+<Snippet passage source={source} start="const brief" end="});" />
+
+That sentence is the thing under test. If you changed the prompt, the model and the provider together and the score went up, you would know the setup improved and nothing about which part did it. To test a model instead, keep one prompt and copy the agent onto another route with [`extend`](https://francois-esquire.github.io/foundry/marbles/core/agents#choose-or-change-the-route-with-extend).
+
+Both answer in a [shape code can read](https://francois-esquire.github.io/foundry/marbles/core/agents#structured-output), a single label from the same three. A call that fails is recorded with its error and counts as a miss, because dropping it would make a flaky setup look accurate. Cancelling the run stops it instead of scoring it.
+
+## Score with code
+
+A label is right or wrong, so plain code does the scoring.
+
+<Snippet passage source={source} start="const right" end="  .map" />
+
+The totals are the headline, and `worse` is the part to read. A candidate can win by two cases and still lose one that mattered. `worse` lists every case the baseline had right and the candidate got wrong.
+
+<MarginNote label="A model as grader" side="left">
+  Some answers have no exact match, such as whether a summary is fair. A model can grade those. Record its rubric with the results and check a sample of its grades against your own.
+</MarginNote>
+
+## Keep the evidence
+
+Every run writes the cases, both prompts and every answer to one **[artifact](https://francois-esquire.github.io/foundry/marbles/core/artifacts)**, then posts the score to the [Feed](https://francois-esquire.github.io/foundry/marbles/core/runtime/feed).
+
+<Snippet passage source={source} start="const version" end="});" />
+
+Writing to the same artifact again adds a version and keeps the earlier one, and the step returns the new version's id. When someone asks why the prompt changed, the answer is that id. `artifact.readFile(id, "results.json")` reads that exact version back, with the cases and words that were compared.
+
+## Compare on the same cases
+
+Configure a [provider](https://francois-esquire.github.io/foundry/marbles/get-started/installation#install-a-provider-adapter), save the cases above as `evals/cases.json`, and save this as `.foundry/marbles/compare.ts`.
+
+<Snippet source={source} download="compare.ts" />
+
+Run **`marbles trigger same-cases`**. The result has a score for each side, the version id and the list of cases that got worse. The Feed shows the same score as a title. `marbles artifacts list` shows **Same cases**, and `marbles artifacts get <id> --file results.json` prints the latest answers next to the expected ones.
+
+The last export in the file is a **[monitor](https://francois-esquire.github.io/foundry/marbles/core/triggers/monitors)** on the cases file. Run `marbles trigger cases-changed` to poll it once. The first poll counts the existing file as new, so it starts a comparison of its own. Run `marbles start` to keep it polling every minute, then add a case and watch a new score arrive in the Feed.
+
+The monitor watches the cases and nothing else. When you edit the candidate's prompt, run `same-cases` yourself. Each case costs two model calls, so a file that changes often is a file that spends often.
+
+Neither agent is asked to change a file. The expected labels sit in the same repository, though, and the brief asking them not to use tools is a request a harness can ignore. [Freeze the comparison](https://francois-esquire.github.io/foundry/marbles/use-cases/evaluations/compare#freeze-the-comparison) explains how to keep answers out of a candidate's reach.
+
+<Practice title="Judge a change on the same cases as the thing it replaces.">
+  A score means something only next to another score on the same questions. Change the cases between runs and a difference could come from the questions as easily as from the answers. Change two things at once and the score can't say which one helped.
+
+  This holds with a spreadsheet and a stopwatch. In `compare.ts` the cases are one file, the change is one sentence, and the artifact keeps both beside the answers, so the claim can be checked later by someone who wasn't there.
+</Practice>
+
+## Where to draw the line
+
+A handful of cases catches regressions. It doesn't prove one prompt is better at everything, and when answers vary between runs, a difference of one case may be noise.
+
+Keep a few cases you never looked at while writing the candidate, and decide what counts as a win before you read the results. Marbles reports the evidence and leaves the decision to you.
+
+Add a [schedule](https://francois-esquire.github.io/foundry/marbles/core/triggers/schedules) only when something outside your files can change the answer, such as a provider moving its default model. Import `schedule` with the others and add one line.
+
+<InkCode code={`export const nightly = schedule(sameCases).every("1d");`} />
+
+Both sides run on every pass, so a drop on both points at the provider and a drop on the candidate alone points at the change. The [evaluation loop](https://francois-esquire.github.io/foundry/marbles/use-cases/evaluations) in the docs covers the longer version, including [testing a skill](https://francois-esquire.github.io/foundry/marbles/use-cases/evaluations/skills) and [running checks when files change](https://francois-esquire.github.io/foundry/marbles/use-cases/evaluations/watch).

@@ -14,6 +14,7 @@ export const numberOf = (note: Note) =>
 
 export const stageNames: Record<Note["data"]["stage"], string> = {
   Change: "One change",
+  Elsewhere: "Other work",
   Herd: "The herd",
   Machine: "Your own machine",
 };
