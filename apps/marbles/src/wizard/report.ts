@@ -1,8 +1,6 @@
 import type { StarterKind } from "~/setup/starters";
-import type { SetupScope } from "~/setup/types";
+import type { SetupScope, SetupSection } from "~/setup/types";
 import type { WizardContextKind } from "~/wizard/context";
-
-export type WizardSetupSection = "providers" | "workspace" | "mcp" | "skills";
 
 type WizardAction =
   | {
@@ -17,8 +15,12 @@ type WizardAction =
     }
   | { readonly kind: "install-skill"; readonly scope: SetupScope }
   | { readonly kind: "run"; readonly name: string }
-  | { readonly kind: "ask-agent"; readonly question: string }
-  | { readonly kind: "open-setup"; readonly section: WizardSetupSection }
+  | {
+      readonly evidence: string;
+      readonly kind: "ask-agent";
+      readonly request: string;
+    }
+  | { readonly kind: "open-setup"; readonly section: SetupSection }
   | { readonly kind: "manual"; readonly steps: readonly string[] };
 
 export interface WizardProposal {

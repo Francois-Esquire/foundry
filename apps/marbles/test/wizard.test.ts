@@ -6,19 +6,17 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { DispatchOptions, RunInfo } from "~/model/connection";
 import type { RunSnapshot } from "~/model/dashboard";
-import {
-  inspectSetup,
-  needsAutoSetup,
-  recordProviderSetupDismissed,
-} from "~/setup/index";
+import { inspectSetup, recordProviderSetupDismissed } from "~/setup/index";
+import { needsAutoSetup } from "~/setup/needs";
 import { applyDetectedProviders } from "~/setup/providers";
 import type { StarterKind } from "~/setup/starters";
 import { scaffoldWorkspace } from "~/setup/workspace";
 import { workspaceAt } from "~/state/workspace";
 import { connectionAssistant } from "~/wizard/assistant";
+import { bundledKnowledge } from "~/wizard/bundled-knowledge";
 import { runContext, type WizardContext } from "~/wizard/context";
 import { diagnose } from "~/wizard/diagnose";
-import { bundledKnowledge, excerpt } from "~/wizard/knowledge";
+import { excerpt } from "~/wizard/knowledge";
 import { startFirstRun } from "~/wizard/onboarding";
 import {
   ApprovalRequiredError,
@@ -188,7 +186,7 @@ describe("the Marbles Wizard", () => {
       expect(
         await readFile(join(configPath, "inventory.ts"), "utf8"),
         "inventory source"
-      ).toContain('run.exec(["ls", "-A"])');
+      ).toContain('readdir(run.cwd ?? ".")');
 
       const firstRun = (await loadAndRun(root, configPath, "inventory")) as {
         readonly value: readonly string[];
@@ -402,6 +400,7 @@ describe("the Marbles Wizard", () => {
       expect(ids(provider), "provider proposals").toEqual([
         "provider:enable",
         "provider:setup",
+        "provider:check",
         "agent:ask",
       ]);
     },
@@ -476,6 +475,7 @@ describe("the Marbles Wizard", () => {
     expect(failure.inferred.join(" "), "provider cause").toContain('"codex"');
     expect(ids(failure), "failure proposals").toEqual([
       "provider:setup",
+      "provider:check",
       "run:again",
       "agent:ask",
     ]);
@@ -623,6 +623,7 @@ describe("the Marbles Wizard", () => {
     ];
     const ask = connectionAssistant(
       {
+        cancelRun: () => Promise.resolve(answered),
         dispatchAgent: (options) => {
           dispatched.push(options);
           return Promise.resolve({
@@ -652,13 +653,21 @@ describe("the Marbles Wizard", () => {
       "Load error"
     );
     expect(dispatched[0]?.instructions, "told to change nothing").toContain(
-      "Do not edit files"
+      "never edit files"
     );
+    expect(dispatched[0]?.readOnly, "dispatched read-only").toBe(true);
     expect(dispatched[0]?.provider, "provider").toBe("claude-code");
 
     const ending = (run: Partial<RunInfo>) =>
       connectionAssistant(
         {
+          cancelRun: () =>
+            Promise.resolve({
+              kind: "agent",
+              name: "wizard",
+              runId: "a2",
+              status: "cancelled",
+            }),
           dispatchAgent: () =>
             Promise.resolve({
               kind: "agent",
@@ -676,7 +685,7 @@ describe("the Marbles Wizard", () => {
             } as RunInfo),
         },
         { knowledge, pollMs: 1, timeoutMs: 5 }
-      )("why?");
+      )({ evidence: "Context: help", request: "why?" });
     await expect(
       ending({ error: "token=abcdef123 refused", status: "failed" }),
       "failed agent"
@@ -684,7 +693,7 @@ describe("the Marbles Wizard", () => {
     await expect(
       ending({ status: "awaiting_approval" }),
       "agent wants approval"
-    ).rejects.toThrow("will not approve it for you");
+    ).rejects.toThrow("only reads");
     await expect(ending({}), "slow agent").rejects.toThrow("in time");
     await expect(
       ending({ output: { ok: true }, status: "completed" }),

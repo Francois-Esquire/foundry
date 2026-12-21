@@ -165,7 +165,7 @@ describe("marbles setup CLI", () => {
         join(workspaceDir, ".foundry", "marbles", "inventory.ts"),
         "utf8"
       )
-    ).toContain('run.exec(["ls", "-A"])');
+    ).toContain('readdir(run.cwd ?? ".")');
 
     for (const [args, refusal] of [
       [["--starter", "inventory", "--name", "x"], "fixed name"],

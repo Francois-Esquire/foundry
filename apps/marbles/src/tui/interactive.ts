@@ -10,12 +10,9 @@ import { isActive } from "~/model/run-status";
 import type { ProviderSettingSnapshot, SettingsChange } from "~/model/settings";
 import { reconnectProcess } from "~/process/access";
 import { connect, type MarblesClient } from "~/process/client";
-import {
-  inspectSetup,
-  needsAutoSetup,
-  recordProviderSetupDismissed,
-} from "~/setup/index";
+import { inspectSetup, recordProviderSetupDismissed } from "~/setup/index";
 import { installMcpTarget, removeMcpTarget } from "~/setup/mcp";
+import { needsAutoSetup } from "~/setup/needs";
 import { applyDetectedProviders, toggleSetupProvider } from "~/setup/providers";
 import { installMarblesSkill } from "~/setup/skills";
 import type { SetupSnapshot } from "~/setup/types";
@@ -26,6 +23,7 @@ import type { HostedWorkspace } from "~/tui/state/use-dashboard";
 import { applyTheme } from "~/tui/theme";
 import type { SetupHubActions } from "~/tui/views/setup";
 import { startFirstRun } from "~/wizard/onboarding";
+import { envSecrets, redact } from "~/wizard/redact";
 import { Diagnostics } from "~/workspace/diagnostics";
 import { findWorkspace } from "~/workspace/open";
 import {
@@ -59,9 +57,10 @@ function setupHubActionsFor(
     };
   };
   return {
-    async applyDetectedProviders(scope) {
+    async applyDetectedProviders(scope, ids) {
       const { providerWorkspace } = currentWorkspace();
       const result = await applyDetectedProviders({
+        ...(ids === undefined ? {} : { ids }),
         scope,
         state: args.state,
         workspace: providerWorkspace,
@@ -286,10 +285,9 @@ async function runAutoSetup(
   if (!needsAutoSetup(initialSetup)) {
     return { aborted: false, snapshot: initialSetup };
   }
-  const result = await terminal.setupHub({
+  const result = await terminal.onboardWizard({
     actions: setupHubActionsFor(args, controller.signal),
     initialSnapshot: initialSetup,
-    mode: "onboarding",
   });
   if (!result.completed || controller.signal.aborted) {
     return { aborted: true, snapshot: initialSetup };
@@ -327,14 +325,19 @@ async function runAutoSetup(
 async function handOffFirstRun(
   connection: WorkspaceConnection,
   name: string,
-  local: LocalState
+  local: LocalState,
+  refresh: () => Promise<void>
 ): Promise<void> {
   const handoff = await startFirstRun(connection, name);
   if (handoff.error === undefined) {
     local.report(`[wizard] started ${name} · run ${handoff.runId ?? ""}`);
-    return;
+  } else {
+    local.report(
+      `[wizard] could not start ${name}: ${redact(handoff.error, envSecrets())}`,
+      "warn"
+    );
   }
-  local.report(`[wizard] could not start ${name}: ${handoff.error}`, "warn");
+  await refresh().catch(() => undefined);
 }
 
 async function runRemote(
@@ -381,7 +384,8 @@ async function runRemote(
       await handOffFirstRun(
         client.workspace(attached),
         autoSetup.firstRun,
-        local
+        local,
+        session.refresh
       );
     }
     const aborted = new Promise<"quit">((resolve) =>

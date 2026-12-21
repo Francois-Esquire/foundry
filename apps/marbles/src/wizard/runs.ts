@@ -1,6 +1,7 @@
 import type { SetupSnapshot } from "~/setup/types";
 import type { WizardRun } from "~/wizard/context";
-import { type Diagnosis, diagnoseError, manual } from "~/wizard/errors";
+import { type Diagnosis, diagnoseError } from "~/wizard/errors";
+import { manual } from "~/wizard/proposals";
 import type { WizardFact, WizardProposal } from "~/wizard/report";
 
 const RECENT_PROBLEMS = 5;

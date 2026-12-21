@@ -2,12 +2,9 @@ import { defineCommand, isFlag } from "~/cli/command";
 import { askYes } from "~/cli/commands/providers";
 import type { CliContext } from "~/cli/context";
 import { UsageError } from "~/cli/errors";
-import {
-  inspectSetup,
-  needsAutoSetup,
-  runNonInteractiveSetup,
-} from "~/setup/index";
+import { inspectSetup, runNonInteractiveSetup } from "~/setup/index";
 import { installMcpTarget, removeMcpTarget } from "~/setup/mcp";
+import { needsAutoSetup } from "~/setup/needs";
 import { applyDetectedProviders } from "~/setup/providers";
 import { installMarblesSkill } from "~/setup/skills";
 import type { StarterKind } from "~/setup/starters";

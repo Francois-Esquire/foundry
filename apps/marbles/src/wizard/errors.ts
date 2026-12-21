@@ -1,5 +1,6 @@
 import type { SetupSnapshot } from "~/setup/types";
-import type { WizardProposal, WizardSetupSection } from "~/wizard/report";
+import { enableDetected, manual, openSetup } from "~/wizard/proposals";
+import type { WizardProposal } from "~/wizard/report";
 
 export interface Diagnosis {
   readonly inferred: readonly string[];
@@ -19,58 +20,6 @@ const LOCATION =
   /((?:\/|\.{1,2}\/)[^\s:"'()]+\.[cm]?[jt]sx?)(?::(\d+))?(?::(\d+))?/;
 const INDEX = ".foundry/marbles/index.ts";
 
-export function manual(
-  id: string,
-  title: string,
-  steps: readonly string[]
-): WizardProposal {
-  return {
-    action: { kind: "manual", steps },
-    explanation:
-      "Marbles does not edit your source for you. Follow these steps, then restart Marbles or run `marbles list` to check.",
-    id,
-    title,
-  };
-}
-
-export function openSetup(
-  id: string,
-  section: WizardSetupSection,
-  title: string
-): WizardProposal {
-  return {
-    action: { kind: "open-setup", section },
-    explanation: `Opens the ${section} section of manual setup, where you choose what to change.`,
-    id,
-    title,
-  };
-}
-
-export function enableDetected(
-  id: string,
-  setup: SetupSnapshot | undefined
-): readonly WizardProposal[] {
-  const offered = (setup?.providers.detected ?? []).filter(
-    (entry) => entry.taken === undefined
-  );
-  if (offered.length === 0) {
-    return [];
-  }
-  const labels = offered.map((entry) => entry.label).join(", ");
-  return [
-    {
-      action: {
-        kind: "enable-providers",
-        providers: offered.map((entry) => entry.id),
-        scope: "global",
-      },
-      explanation: `Adds ${labels} to this machine's provider configuration so agents can use them. Marbles found them installed here. Nothing else changes, and you can turn them off in setup.`,
-      id,
-      title: `Enable ${labels}`,
-    },
-  ];
-}
-
 function providerProblem(provider: string | undefined) {
   return (
     _match: RegExpMatchArray,
@@ -84,6 +33,12 @@ function providerProblem(provider: string | undefined) {
     proposals: [
       ...enableDetected("provider:enable", setup),
       openSetup("provider:setup", "providers", "Review providers"),
+      manual("provider:check", "Check the provider yourself", [
+        "Run `marbles setup providers` to see what is enabled and found on this machine.",
+        provider === undefined
+          ? "Enable a provider, or name one the workspace has in the agent's settings."
+          : `Enable "${provider}", or point the agent at a provider that is enabled.`,
+      ]),
     ],
   });
 }
