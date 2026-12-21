@@ -214,17 +214,20 @@ To keep tasks in memory even when `state` is set, pass
 `records: new MemoryWorkspaceRecords({ scope })` (where `scope` is the nonempty
 workspace ID).
 
-Delivery to observers is claimed through the records. Database-backed records
-claim delivery in a transaction on the workspace's row of
-`marbles_delivery_claims`, so only one engine delivers at a time; others wait
-and take over if the holder releases or exits. In-memory records grant every
-claim.
+Delivery to observers is leased through the delivery store (`records` bridges
+`claimDelivery`, `renewDelivery`, and `releaseDelivery` to it). Database-backed
+records hold an expiring lease on the workspace's row of
+`marbles_delivery_leases`, renewed on a heartbeat while running so only one
+engine delivers at a time; others wait and take over once the holder releases
+or its lease expires. In-memory records enforce the same expiring lease rules
+per scope.
 
 `WorkspaceRecords` is the interface a host implements to keep tasks elsewhere:
-`taskStore`, `deliveries` (including `addReceiver` for `event.propagate()`),
-`watch`, `close`, `claimDelivery`, and `releaseDelivery`. Pass `parentScope` on
-`EngineOptions` to tell delivery how to resolve the nearest enclosing workspace
-ID for `event.propagate()` (the Node host wires this from `marbles_workspaces`
+`taskStore`, `deliveries` (including lease methods and `addReceiver` for
+`event.propagate()`), `watch`, `close`, `claimDelivery`, optional
+`renewDelivery`, and `releaseDelivery`. Pass `parentScope` on `EngineOptions`
+to tell delivery how to resolve the nearest enclosing workspace ID for
+`event.propagate()` (the Node host wires this from `marbles_workspaces`
 automatically).
 
 ## Package instances
