@@ -1,4 +1,5 @@
 import type { BrowserPane } from "../dashboard-state";
+import { runWizardContext } from "../wizard";
 import {
   type Command,
   capturesKeys,
@@ -38,13 +39,17 @@ export const HELP_COMMANDS: readonly Command[] = [
     when: (context) => context.state.help && !writing(context),
   },
   {
-    help: "Ask the Wizard; on a failed or blocked run it starts from that run",
+    help: "Ask the Wizard; from a failed or blocked run it starts with that run",
     key: "Shift+W",
     keys: (key) => workspaceShortcut(key, true),
     label: "W wizard",
+    requires: "wizard",
     run: (dashboard) => {
       dashboard.send({ open: false, type: "help" });
-      dashboard.wizard?.({ trigger: "help" });
+      const run = dashboard.state.inspecting
+        ? runWizardContext(dashboard.resolved, dashboard.snapshotWorkspaceId)
+        : undefined;
+      dashboard.wizard?.({ trigger: "help", ...(run ? { run } : {}) });
     },
     section: "Wizard",
     when: (context) =>

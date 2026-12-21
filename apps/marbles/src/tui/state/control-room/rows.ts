@@ -1,7 +1,7 @@
 import type { ListItem } from "~/components/blocks/control-room/list";
 import type { FeedEntrySnapshot } from "~/lib/feed/read";
 import type { DashboardSnapshot, RunSnapshot } from "~/model/dashboard";
-import { isPaused, isTerminal } from "~/model/run-status";
+import { isTerminal } from "~/model/run-status";
 import type { UsageGroup } from "~/model/usage";
 import {
   type DashboardSelection,
@@ -11,15 +11,14 @@ import {
   selectionKey,
   triggerSelection,
 } from "../dashboard-model";
-import { type CatalogSelection, scopedRuns } from "../dashboard-tree";
 import { feedKey, feedMeta } from "../feed-model";
 import { duration, operatingStats, workflowRankings } from "../operating-model";
 import { costCell, costLabel, tokensLabel } from "../usage-format";
 import { ownedElsewhere } from "../workspace-scope";
-import { triageRuns } from "./attention";
+import { type RunTriage, triageRuns } from "./attention";
 import type { InventoryItem } from "./inventory";
 import type { Destination, Page } from "./navigation";
-import { type Signal, signal } from "./workflow";
+import { focusOf, signal } from "./workflow";
 
 export type RoomColor =
   | "primary"
@@ -92,14 +91,9 @@ export function inspectRow({
 }
 
 export function runRow(run: RunSnapshot): RoomRow {
-  const state: Signal = isPaused(run.status)
-    ? { ...signal(run), color: "warning", mark: "◆" }
-    : signal(run);
+  const state = signal(run);
   const steps = flattenSteps(run.steps).map(({ step }) => step);
-  const current =
-    steps.findLast((step) => step.attention) ??
-    steps.findLast((step) => step.status === "running") ??
-    steps.find((step) => step.error);
+  const current = focusOf(steps);
   const work = current?.work?.[0];
   const actor = work?.kind === "agent" ? work.agent : work?.command;
   const path =
@@ -369,11 +363,10 @@ export function activityRows(
 }
 
 export function workRows(
-  snapshot: DashboardSnapshot,
-  filter?: CatalogSelection
+  runs: readonly RunSnapshot[],
+  triage: RunTriage
 ): RoomRow[] {
-  const { byUrgency } = triageRuns(snapshot.runs);
-  return scopedRuns(snapshot, filter).toSorted(byUrgency).map(runRow);
+  return runs.toSorted(triage.byUrgency).map(runRow);
 }
 
 const SEGMENT_COLORS = ["info", "accent", "secondary", "warning"] as const;

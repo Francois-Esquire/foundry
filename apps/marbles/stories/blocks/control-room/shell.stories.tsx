@@ -21,8 +21,8 @@ export default defineStories({
 });
 
 const sources: MenuSources = {
-  actions: ["workspaces"],
   global: false,
+  hasWizard: false,
   inventory: resources,
   snapshot,
   workspaces: workspaceSummaries,

@@ -1,50 +1,61 @@
 import type { StepSnapshot } from "~/model/dashboard";
-import { isPaused } from "~/model/run-status";
+import { hasFailed, isBlocked } from "./control-room/workflow";
 import { flattenSteps, type ResolvedSelection } from "./dashboard-model";
 
-export interface WizardContext {
-  readonly error?: string;
-  readonly runId?: string;
+interface WizardRun {
+  readonly runId: string;
   readonly stepId?: string;
-  readonly trigger: "command-k" | "help" | "run-failure" | "run-blocked";
+  readonly workspaceId?: string;
 }
+
+export type WizardRunContext =
+  | (WizardRun & { readonly error?: string; readonly trigger: "run-failure" })
+  | (WizardRun & { readonly trigger: "run-blocked" });
+
+type WizardContext =
+  | { readonly trigger: "command-k" }
+  | { readonly run?: WizardRunContext; readonly trigger: "help" }
+  | WizardRunContext;
 
 export type WizardOpener = (context: WizardContext) => void;
 
 function stepWhere(
   resolved: Extract<ResolvedSelection, { kind: "run" }>,
-  test: (step: StepSnapshot) => boolean
+  test: (step: StepSnapshot) => boolean,
+  pick: "first" | "last"
 ): StepSnapshot | undefined {
-  return (
-    resolved.path.at(-1) ??
-    flattenSteps(resolved.run.steps).findLast(({ step }) => test(step))?.step
-  );
+  const focused = resolved.path.at(-1);
+  if (focused && test(focused)) {
+    return focused;
+  }
+  const steps = flattenSteps(resolved.run.steps).map(({ step }) => step);
+  return pick === "first" ? steps.find(test) : steps.findLast(test);
 }
 
 export function runWizardContext(
-  resolved: ResolvedSelection
-): WizardContext | undefined {
+  resolved: ResolvedSelection,
+  fallbackWorkspaceId?: string
+): WizardRunContext | undefined {
   if (resolved.kind !== "run") {
     return;
   }
   const { run } = resolved;
+  const workspaceId = run.workspace?.id ?? fallbackWorkspaceId;
+  const identity = { runId: run.id, ...(workspaceId ? { workspaceId } : {}) };
   if (run.status === "failed") {
-    const step = stepWhere(resolved, (item) => Boolean(item.error));
+    const step = stepWhere(resolved, hasFailed, "first");
     const error = step?.error ?? run.error;
     return {
+      ...identity,
       ...(error ? { error } : {}),
-      runId: run.id,
       ...(step ? { stepId: step.id } : {}),
       trigger: "run-failure",
     };
   }
-  if (run.attention || isPaused(run.status)) {
-    const step = stepWhere(
-      resolved,
-      (item) => Boolean(item.attention) || isPaused(item.status)
-    );
+  if (isBlocked(run)) {
+    const step = stepWhere(resolved, isBlocked, "last");
     return {
-      runId: run.id,
+      ...identity,
       ...(step ? { stepId: step.id } : {}),
       trigger: "run-blocked",
     };

@@ -102,7 +102,7 @@ test("puts runs that need the operator ahead of healthy work and opens the Wizar
 
   await press(ui, "3");
   expect(ui.captureCharFrame(), "Runs summary").toContain(
-    "3 need you   1 running   15 queued   2 failed"
+    "2 need you   1 failed   1 running   15 queued"
   );
   expect(listedRows(ui, "item").slice(0, 4), "Runs order").toEqual([
     expect.stringContaining("◆ approve-release"),
@@ -148,17 +148,22 @@ test("puts runs that need the operator ahead of healthy work and opens the Wizar
   await press(ui, "RETURN");
   expect(ui.captureCharFrame(), "failed run footer").toContain("W wizard");
   await press(ui, "W");
-  expect(wizard, "from a failed run").toHaveBeenLastCalledWith({
+  const failure = {
     error: "Connection refused",
     runId: "run-103",
     stepId: "request",
     trigger: "run-failure",
-  });
+    workspaceId: "ws-foundry",
+  };
+  expect(wizard, "from a failed run").toHaveBeenLastCalledWith(failure);
 
   await press(ui, "?");
   expect(ui.captureCharFrame(), "help offers the Wizard").toContain("W wizard");
   await press(ui, "W");
-  expect(wizard, "from help").toHaveBeenLastCalledWith({ trigger: "help" });
+  expect(wizard, "from help over the failed run").toHaveBeenLastCalledWith({
+    run: failure,
+    trigger: "help",
+  });
   expect(ui.captureCharFrame(), "help closed").not.toContain("Keyboard help");
 
   await click(ui, "nav:work");
@@ -167,6 +172,7 @@ test("puts runs that need the operator ahead of healthy work and opens the Wizar
   expect(wizard, "from a run waiting for approval").toHaveBeenLastCalledWith({
     runId: "run-201",
     trigger: "run-blocked",
+    workspaceId: "ws-foundry",
   });
 
   await search(ui, "workspaces");
@@ -203,4 +209,49 @@ test("offers no Wizard without a host callback and keeps destinations in Command
   expect(ui.captureCharFrame(), "no Wizard hint").not.toContain("W wizard");
   await press(ui, "?");
   expect(ui.captureCharFrame(), "no Wizard in help").not.toContain("W wizard");
+});
+
+test.each([
+  [5, ["Dashboard"]],
+  [8, ["Dashboard", "Runs"]],
+  [
+    12,
+    ["approve-release", "Dashboard", "Runs", "Library", "Usage", "Diagnostics"],
+  ],
+])(
+  "gives Command K's visible rows to the destinations before runs at height %i",
+  async (height, visible) => {
+    const ui = await mount(
+      <DashboardView onClose={close} snapshot={triageSnapshot()} />,
+      { height, width: 100 }
+    );
+    await act(async () => ui.mockInput.pressKey("k", { ctrl: true }));
+    await flush(ui);
+    expect(listedRows(ui, "menu").slice(0, visible.length)).toEqual(
+      visible.map((title) => expect.stringContaining(title))
+    );
+  }
+);
+
+test("Tab walks from Diagnostics through Infrastructure and Agent coverage back to Diagnostics", async () => {
+  const ui = await mount(
+    <DashboardView onClose={close} snapshot={triageSnapshot()} />,
+    { height: 30, width: 100 }
+  );
+  await press(ui, "L");
+  expect(ui.captureCharFrame(), "Diagnostics hint").toContain(
+    "Tab Infrastructure"
+  );
+  await press(ui, "TAB");
+  expect(ui.captureCharFrame(), "Infrastructure").toContain(
+    "Infrastructure   /"
+  );
+  await press(ui, "TAB");
+  expect(ui.captureCharFrame(), "Agent coverage").toContain(
+    "Agent coverage   /"
+  );
+  await press(ui, "TAB");
+  expect(ui.captureCharFrame(), "back to Diagnostics").toContain(
+    "Tab Infrastructure"
+  );
 });

@@ -115,6 +115,8 @@ export interface HintItem {
   readonly priority?: boolean;
 }
 
+export type Capability = "wizard";
+
 interface Described {
   readonly allowModified?: boolean;
   readonly help?: string;
@@ -123,6 +125,7 @@ interface Described {
   readonly lasting?: boolean;
   readonly preventDefault?: boolean;
   readonly priority?: boolean | ((context: CommandContext) => boolean);
+  readonly requires?: Capability;
   readonly section: Section;
 }
 

@@ -2,7 +2,7 @@ import type { WorkspaceSummary } from "~/model/connection";
 import type { DashboardSnapshot } from "~/model/dashboard";
 import { flattenSteps, runSelection, selectionKey } from "../dashboard-model";
 import { workspaceRows } from "../dashboard-rows";
-import { triageRuns } from "./attention";
+import { type RunTriage, triageRuns } from "./attention";
 import type { InventoryItem } from "./inventory";
 import type { MenuAction, Page, Search } from "./navigation";
 import { PAGE_ORDER, PAGES, PRIMARY_PAGES } from "./pages";
@@ -18,16 +18,17 @@ import {
 } from "./rows";
 
 export interface MenuSources {
-  readonly actions: readonly MenuAction[];
   readonly global: boolean;
+  readonly hasWizard: boolean;
   readonly inventory: readonly InventoryItem[];
   readonly snapshot: DashboardSnapshot;
+  readonly visibleRows?: number;
   readonly workspaces: readonly WorkspaceSummary[];
 }
 
 const NEEDS_YOU_LIMIT = 4;
 const ACTIVE_LIMIT = 3;
-const SPACE = /\s+/;
+const SPACES = /\s+/g;
 
 const ACTIONS: Readonly<
   Record<MenuAction, { readonly note: string; readonly title: string }>
@@ -49,17 +50,23 @@ function pageRow(page: Page): RoomRow {
     key: page,
     mark: "›",
     meta: "Page",
-    note: spec.destination ?? "",
+    note: spec.description,
     target: { kind: "page", page },
     title: spec.label,
   });
+}
+
+function offered(sources: MenuSources, action: MenuAction): boolean {
+  return action === "wizard"
+    ? sources.hasWizard
+    : sources.workspaces.length > 0;
 }
 
 function actionRows(
   sources: MenuSources,
   action: MenuAction
 ): readonly RoomRow[] {
-  if (!sources.actions.includes(action)) {
+  if (!offered(sources, action)) {
     return [];
   }
   const { note, title } = ACTIONS[action];
@@ -76,17 +83,23 @@ function actionRows(
   ];
 }
 
-function launchpadRows(sources: MenuSources): RoomRow[] {
-  const { byUrgency, needsOperator, urgency } = triageRuns(
-    sources.snapshot.runs
-  );
-  const runs = sources.snapshot.runs.toSorted(byUrgency);
+function runSlots(visibleRows: number | undefined): number {
+  return visibleRows === undefined
+    ? Number.POSITIVE_INFINITY
+    : Math.max(0, visibleRows - PRIMARY_PAGES.length);
+}
+
+function launchpadRows(sources: MenuSources, triage: RunTriage): RoomRow[] {
+  const runs = sources.snapshot.runs.toSorted(triage.byUrgency);
+  const slots = runSlots(sources.visibleRows);
+  const urgent = runs
+    .filter(triage.needsOperator)
+    .slice(0, Math.min(NEEDS_YOU_LIMIT, slots));
+  const active = runs
+    .filter(triage.isActive)
+    .slice(0, Math.min(ACTIVE_LIMIT, slots - urgent.length));
   return [
-    ...runs.filter(needsOperator).slice(0, NEEDS_YOU_LIMIT).map(runRow),
-    ...runs
-      .filter((run) => ["running", "queued"].includes(urgency(run)))
-      .slice(0, ACTIVE_LIMIT)
-      .map(runRow),
+    ...[...urgent, ...active].map(runRow),
     ...PRIMARY_PAGES.map(pageRow),
     ...actionRows(sources, "workspaces"),
     pageRow("settings"),
@@ -122,27 +135,25 @@ function scopeRows(sources: MenuSources): RoomRow[] {
   ];
 }
 
-function candidateRows(sources: MenuSources): RoomRow[] {
+function candidateRows(sources: MenuSources, triage: RunTriage): RoomRow[] {
   const { global, inventory, snapshot } = sources;
   return [
     ...PAGE_ORDER.map(pageRow),
     ...actionRows(sources, "workspaces"),
     ...actionRows(sources, "wizard"),
-    ...snapshot.runs
-      .toSorted(triageRuns(snapshot.runs).byUrgency)
-      .flatMap((run) => [
-        runRow(run),
-        ...flattenSteps(run.steps).map(({ step }) =>
-          inspectRow({
-            meta: `Step · ${step.status}`,
-            note: [run.workspace?.name, run.name, run.id, step.id]
-              .filter(Boolean)
-              .join(" · "),
-            selection: runSelection(run, { stepId: step.id }),
-            title: step.name,
-          })
-        ),
-      ]),
+    ...snapshot.runs.toSorted(triage.byUrgency).flatMap((run) => [
+      runRow(run),
+      ...flattenSteps(run.steps).map(({ step }) =>
+        inspectRow({
+          meta: `Step · ${step.status}`,
+          note: [run.workspace?.name, run.name, run.id, step.id]
+            .filter(Boolean)
+            .join(" · "),
+          selection: runSelection(run, { stepId: step.id }),
+          title: step.name,
+        })
+      ),
+    ]),
     ...definitionItemRows(snapshot),
     ...horizonRows(snapshot),
     ...postRows(snapshot, global),
@@ -167,7 +178,7 @@ function nameRank(item: RoomRow, query: string): number {
   const names = [
     item.title,
     item.target.kind === "page" ? item.target.page : "",
-  ].map((name) => name.toLowerCase());
+  ].map((name) => name.toLowerCase().replace(SPACES, " "));
   if (names.includes(query)) {
     return 0;
   }
@@ -177,8 +188,8 @@ function nameRank(item: RoomRow, query: string): number {
   if (names.some((name) => name.includes(query))) {
     return 2;
   }
-  const terms = query.split(SPACE);
-  return terms.every((term) => names.join(" ").includes(term)) ? 3 : 4;
+  const joined = names.join(" ");
+  return query.split(" ").every((term) => joined.includes(term)) ? 3 : 4;
 }
 
 function intentRank(item: RoomRow, urgent: ReadonlySet<string>): number {
@@ -191,11 +202,15 @@ function intentRank(item: RoomRow, urgent: ReadonlySet<string>): number {
   return item.target.kind === "action" ? 2 : 3;
 }
 
-function ranked(rows: readonly RoomRow[], sources: MenuSources, query: string) {
-  const { needsOperator } = triageRuns(sources.snapshot.runs);
+function ranked(
+  rows: readonly RoomRow[],
+  sources: MenuSources,
+  triage: RunTriage,
+  query: string
+) {
   const urgent = new Set(
     sources.snapshot.runs
-      .filter(needsOperator)
+      .filter(triage.needsOperator)
       .map((run) => selectionKey(runSelection(run)))
   );
   return rows
@@ -209,8 +224,8 @@ function ranked(rows: readonly RoomRow[], sources: MenuSources, query: string) {
 }
 
 export function searchRows(search: Search, sources: MenuSources): RoomRow[] {
-  const query = search.query.toLowerCase().trim();
-  const terms = query.split(SPACE);
+  const query = search.query.toLowerCase().trim().replace(SPACES, " ");
+  const terms = query ? query.split(" ") : [];
   const matches = (item: RoomRow) => {
     const text = searchableText(item);
     return terms.every((term) => text.includes(term));
@@ -218,8 +233,14 @@ export function searchRows(search: Search, sources: MenuSources): RoomRow[] {
   if (search.scopes) {
     return scopeRows(sources).filter(matches);
   }
+  const triage = triageRuns(sources.snapshot.runs);
   if (!query) {
-    return launchpadRows(sources);
+    return launchpadRows(sources, triage);
   }
-  return ranked(candidateRows(sources).filter(matches), sources, query);
+  return ranked(
+    candidateRows(sources, triage).filter(matches),
+    sources,
+    triage,
+    query
+  );
 }

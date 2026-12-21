@@ -160,16 +160,6 @@ export interface DashboardHandle {
   readonly workspaces: readonly WorkspaceSummary[];
 }
 
-function menuActions(
-  switchable: boolean,
-  wizard: WizardOpener | undefined
-): readonly MenuAction[] {
-  return [
-    ...(switchable ? (["workspaces"] as const) : []),
-    ...(wizard ? (["wizard"] as const) : []),
-  ];
-}
-
 function selectLog(
   previous: DashboardState,
   snapshot: DashboardSnapshot,
@@ -199,6 +189,7 @@ function contentHeight(
 export function useDashboard({
   bodyHeight: availableHeight = Number.POSITIVE_INFINITY,
   bodyWidth = Number.POSITIVE_INFINITY,
+  menuHeight,
   activityHistory,
   inventory: loadInventory,
   media,
@@ -218,6 +209,7 @@ export function useDashboard({
 }: DashboardOptions & {
   readonly bodyHeight?: number;
   readonly bodyWidth?: number;
+  readonly menuHeight?: number;
 }): DashboardHandle {
   const [everywhere, setEverywhere] = useState(false);
   const [overflowingPost, setOverflowingPost] = useState<string>();
@@ -329,15 +321,24 @@ export function useDashboard({
     });
   }
 
+  function runMenuAction(action: MenuAction) {
+    switch (action) {
+      case "workspaces":
+        openScopes();
+        return;
+      case "wizard":
+        onOpenWizard?.({ trigger: "command-k" });
+        return;
+      default:
+        return action satisfies never;
+    }
+  }
+
   function openItem(item: RoomRow) {
     const { target } = item;
     if (target.kind === "action") {
       send({ key: item.key, target, type: "room-open" });
-      if (target.action === "workspaces") {
-        openScopes();
-      } else {
-        onOpenWizard?.({ trigger: "command-k" });
-      }
+      runMenuAction(target.action);
       return;
     }
     if (target.kind === "scope") {
@@ -375,8 +376,9 @@ export function useDashboard({
     bodyHeight,
     bodyWidth,
     global: everywhere,
+    hasWizard: onOpenWizard !== undefined,
     inventory,
-    menuActions: menuActions(workspaces.length > 0, onOpenWizard),
+    menuHeight,
     newPosts,
     overflowingPost,
     resolved,
