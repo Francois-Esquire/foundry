@@ -2,10 +2,12 @@ import { act, useState } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import type { DispatchInfo, RunInfo } from "~/model/connection";
 import type { DashboardSnapshot } from "~/model/dashboard";
+import type { SetupSnapshot } from "~/setup/types";
 import type { RunActions } from "~/tui/state/run-actions";
 import type { HostedWorkspace } from "~/tui/state/use-dashboard";
+import { wizardOpening } from "~/tui/state/wizard";
 import { GuidedDashboard, type WizardHost } from "~/tui/views/guided-dashboard";
-import { wizardHost } from "~/tui/wizard-host";
+import { type WizardSetupAccess, wizardHost } from "~/tui/wizard-host";
 import { FALLBACK_KNOWLEDGE } from "~/wizard/knowledge";
 import { dashboardSnapshot } from "../stories/fixtures/snapshot";
 import {
@@ -17,12 +19,15 @@ import {
   type Rendered,
   unmount,
 } from "./helpers/render";
+import { codexEnabled, freshSetup } from "./helpers/setup";
 
 afterEach(unmount);
 
 const close = () => undefined;
 const FAILURE_TITLE = "Why `check-api` did not finish";
 const RUN_AGAIN = "Run `check-api` again";
+const SECOND_OPINION = "Ask an agent for a second opinion";
+const ENABLE_CODEX = "Enable Codex";
 const KNOWLEDGE = { load: () => Promise.resolve(FALLBACK_KNOWLEDGE) };
 const SWEEP = [
   "j",
@@ -77,6 +82,44 @@ function hosted(state: HostedWorkspace["state"], error?: string) {
       { config: null, id: "ws-handbook", root: "/repos/handbook", state },
     ],
   } satisfies HostedWorkspace;
+}
+
+function setupAccess(initial: SetupSnapshot = freshSetup()) {
+  let current = initial;
+  return {
+    hub: {
+      applyDetectedProviders: vi.fn(() => Promise.resolve("Enabled Codex")),
+    },
+    openSetup: vi.fn(),
+    refresh: vi.fn(() => {
+      current = codexEnabled(current);
+      return Promise.resolve();
+    }),
+    setup: () => current,
+  } satisfies WizardSetupAccess;
+}
+
+function twoFailures(snapshot: DashboardSnapshot): DashboardSnapshot {
+  return {
+    ...snapshot,
+    runs: snapshot.runs.map((run) =>
+      run.id === "run-103"
+        ? {
+            ...run,
+            steps: [
+              ...run.steps,
+              {
+                children: [],
+                error: "Disk full",
+                id: "publish",
+                name: "Publish report",
+                status: "failed",
+              },
+            ],
+          }
+        : run
+    ),
+  };
 }
 
 function elsewhere(snapshot: DashboardSnapshot): DashboardSnapshot {
@@ -169,7 +212,8 @@ test("opens the Wizard over a failed run, holds the dashboard's keys, and return
 test("runs an approved proposal through the workspace connection, and only for its own runs", async () => {
   const runs = actions();
   const workspace = connection();
-  const wizard = wizardHost(workspace, KNOWLEDGE);
+  const access = setupAccess();
+  const wizard = wizardHost(workspace, KNOWLEDGE, access);
   const ui = await mount(
     <GuidedDashboard
       actions={runs}
@@ -182,8 +226,24 @@ test("runs an approved proposal through the workspace connection, and only for i
   );
   await commandK(ui, "check-api");
   await press(ui, "W");
-  expect(await frameWith(ui, RUN_AGAIN), "rerun offered").toContain(RUN_AGAIN);
+  const offered = await frameWith(ui, RUN_AGAIN);
+  expect(offered, "rerun offered").toContain(RUN_AGAIN);
+  expect(offered, "second opinion offered").toContain(SECOND_OPINION);
   await choose(ui, "Starts one new run of");
+  const chosen = ui.captureCharFrame();
+  await act(async () => ui.mockInput.pressKey("y", { ctrl: true }));
+  await flush(ui);
+  await act(async () => ui.mockInput.pressKey("k", { ctrl: true }));
+  await flush(ui);
+  await act(async () => ui.mockInput.pressKey("j", { ctrl: true }));
+  await flush(ui);
+  expect(ui.captureCharFrame(), "modified keys neither move nor approve").toBe(
+    chosen
+  );
+  expect(
+    workspace.dispatchWorkflow,
+    "Ctrl+Y approves nothing"
+  ).not.toHaveBeenCalled();
   await press(ui, "y");
   expect(
     await frameWith(ui, "Started check-api · run run-900"),
@@ -217,6 +277,87 @@ test("runs an approved proposal through the workspace connection, and only for i
     FAILURE_TITLE
   );
   expect(shown, "but not started from here").not.toContain(RUN_AGAIN);
+  expect(shown, "nor handed to an agent").not.toContain(SECOND_OPINION);
+  expect(access.openSetup, "nor sent to setup").not.toHaveBeenCalled();
+});
+
+test("asks about the run and step the operator chose, and leaves another workspace's setup out", () => {
+  const scene = {
+    setup: freshSetup(),
+    snapshot: twoFailures(dashboardSnapshot),
+  };
+  const failed = (stepId?: string) =>
+    wizardOpening(
+      {
+        runId: "run-103",
+        ...(stepId === undefined ? {} : { stepId }),
+        trigger: "run-failure",
+      },
+      scene
+    );
+  expect(failed("publish")).toMatchObject({
+    context: {
+      run: { failedStep: { error: "Disk full", name: "Publish report" } },
+    },
+    controlled: true,
+  });
+  expect(failed()).toMatchObject({
+    context: {
+      run: { failedStep: { name: "Request endpoint" } },
+      setup: scene.setup,
+    },
+  });
+
+  const foreign = wizardOpening(
+    { runId: "run-103", trigger: "run-failure" },
+    { ...scene, snapshot: elsewhere(scene.snapshot) }
+  );
+  expect(foreign.controlled, "another workspace's run").toBe(false);
+  expect(foreign.context, "without this machine's setup").not.toHaveProperty(
+    "setup"
+  );
+});
+
+test("refreshes an open report after a provider is enabled and approves nothing it did not show", async () => {
+  const access = setupAccess();
+  const ui = await mount(
+    <GuidedDashboard
+      hosted={hosted("failed", 'Provider "codex" is unavailable')}
+      onClose={close}
+      snapshot={{ ...dashboardSnapshot, runs: [] }}
+      wizard={wizardHost(connection(), KNOWLEDGE, access)}
+    />,
+    { height: 40, width: 120 }
+  );
+  await commandK(ui, "wizard");
+  expect(await frameWith(ui, ENABLE_CODEX), "enable offered").toContain(
+    ENABLE_CODEX
+  );
+  await choose(ui, "Adds exactly Codex");
+  await press(ui, "y");
+  await frameWith(ui, "Enabled Codex");
+  expect(access.hub.applyDetectedProviders).toHaveBeenCalledWith("global", [
+    "codex",
+  ]);
+  expect(access.refresh, "setup read again").toHaveBeenCalledTimes(1);
+  const refreshed = ui.captureCharFrame();
+  expect(refreshed, "report rebuilt from the new setup").not.toContain(
+    ENABLE_CODEX
+  );
+  expect(refreshed, "still the same question").toContain(
+    "Why Marbles could not load"
+  );
+
+  await press(ui, "y");
+  await press(ui, "RETURN");
+  expect(access.openSetup, "nothing else approved").not.toHaveBeenCalled();
+  expect(access.hub.applyDetectedProviders).toHaveBeenCalledTimes(1);
+  await press(ui, "j");
+  await press(ui, "k");
+  await press(ui, "RETURN");
+  expect(access.openSetup, "a fresh choice opens").toHaveBeenCalledWith(
+    "providers"
+  );
 });
 
 test("explains a workspace the daemon failed to load from Command K and help", async () => {

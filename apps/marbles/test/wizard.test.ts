@@ -546,12 +546,12 @@ describe("the Marbles Wizard", () => {
       "# Marbles\n\n## Pools\nDeclare pools in defineConfig.\n\n## Agents\nAgents need providers.\n"
     );
     await writeFile(
-      join(root, "skills/marbles/references/api.md"),
+      join(root, "skills/marbles/references/API.md"),
       "## Schedules\nschedule(...) runs on a clock.\n"
     );
     await writeFile(
       join(root, "llms.txt"),
-      "# llms\nMarbles in brief.\n\n- [API](skills/marbles/references/api.md): Schedules.\n"
+      "# llms\nMarbles in brief.\n\n- [API](skills/marbles/references/API.md): Schedules.\n"
     );
     const knowledge = await bundledKnowledge(root).load();
     expect(knowledge.origin, "bundled").toBe("bundled");
@@ -561,7 +561,7 @@ describe("the Marbles Wizard", () => {
     ).toEqual([
       join(root, "llms.txt"),
       join(root, "skills/marbles/SKILL.md"),
-      join(root, "skills/marbles/references/api.md"),
+      join(root, "skills/marbles/references/API.md"),
     ]);
     expect(excerpt(knowledge, "pools")[0], "excerpt").toContain(
       "Declare pools"

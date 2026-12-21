@@ -150,9 +150,9 @@ export function readSkill(root = resolvePackageRoot()): BundledSkill {
   };
 }
 
-export function listDocs(root = resolvePackageRoot()): BundledDoc[] {
+function docsIn(root: string, index: string): BundledDoc[] {
   const references = join(root, SKILL_DIRECTORY, "references");
-  return [...readLlmsIndex(root).matchAll(INDEXED_DOC)].map(
+  return [...index.matchAll(INDEXED_DOC)].map(
     ([, title = "", file = "", summary = ""]) => ({
       kind: file.startsWith("recipes/") ? "recipe" : "reference",
       path: join(references, `${file}.md`),
@@ -161,6 +161,21 @@ export function listDocs(root = resolvePackageRoot()): BundledDoc[] {
       topic: file.toLowerCase(),
     })
   );
+}
+
+export function listDocs(root = resolvePackageRoot()): BundledDoc[] {
+  return docsIn(root, readLlmsIndex(root));
+}
+
+function contentOf(root: string, doc: BundledDoc): BundledDocContent {
+  return { ...doc, content: readFileSync(bundled(root, doc.path), "utf8") };
+}
+
+export function readDocs(
+  root = resolvePackageRoot(),
+  index = readLlmsIndex(root)
+): BundledDocContent[] {
+  return docsIn(root, index).map((doc) => contentOf(root, doc));
 }
 
 export function readDoc(
@@ -175,5 +190,5 @@ export function readDoc(
       docs.map((each) => each.topic)
     );
   }
-  return { ...doc, content: readFileSync(bundled(root, doc.path), "utf8") };
+  return contentOf(root, doc);
 }

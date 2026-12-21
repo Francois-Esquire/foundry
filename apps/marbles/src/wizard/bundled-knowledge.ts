@@ -1,8 +1,7 @@
 import {
-  listDocs,
   llmsPath,
   MissingKnowledgeError,
-  readDoc,
+  readDocs,
   readLlmsIndex,
   readSkill,
   resolvePackageRoot,
@@ -14,14 +13,15 @@ import {
 } from "~/wizard/knowledge";
 
 function readBundled(root: string): WizardKnowledge {
+  const index = readLlmsIndex(root);
   const skill = readSkill(root);
   return {
     documents: [
-      { path: llmsPath(root), text: readLlmsIndex(root) },
+      { path: llmsPath(root), text: index },
       { path: skill.path, text: skill.raw },
-      ...listDocs(root).map(({ path, topic }) => ({
+      ...readDocs(root, index).map(({ content, path }) => ({
         path,
-        text: readDoc(topic, root).content,
+        text: content,
       })),
     ],
     origin: "bundled",
@@ -43,9 +43,12 @@ export function bundledKnowledge(root?: string): WizardKnowledgeSource {
   let loading: Promise<WizardKnowledge> | undefined;
   return {
     load() {
-      loading ??= Promise.resolve().then(() =>
-        loadFrom(root ?? resolvePackageRoot())
-      );
+      loading ??= Promise.resolve()
+        .then(() => loadFrom(root ?? resolvePackageRoot()))
+        .catch((error: unknown) => {
+          loading = undefined;
+          throw error;
+        });
       return loading;
     },
   };

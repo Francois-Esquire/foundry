@@ -58,11 +58,28 @@ function failedStepOf(
   return undefined;
 }
 
+function stepById(
+  steps: readonly StepSnapshot[],
+  id: string
+): StepSnapshot | undefined {
+  for (const step of steps) {
+    const found = step.id === id ? step : stepById(step.children, id);
+    if (found !== undefined) {
+      return found;
+    }
+  }
+  return undefined;
+}
+
 export function runContext(
   run: RunSnapshot,
-  setup?: SetupSnapshot
+  setup?: SetupSnapshot,
+  focus: { readonly stepId?: string } = {}
 ): WizardContext {
-  const failed = failedStepOf(run.steps);
+  const focused =
+    focus.stepId === undefined ? undefined : stepById(run.steps, focus.stepId);
+  const failed =
+    focused?.status === "failed" ? focused : failedStepOf(run.steps);
   const scoped: WizardRun = {
     ...(run.attention === undefined ? {} : { attention: run.attention }),
     ...(run.error === undefined ? {} : { error: run.error }),

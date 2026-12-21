@@ -525,7 +525,8 @@ Source responsibilities and dependency boundaries:
   `interactive.ts` and `app.tsx`, the dashboard and its renderer; `views/`,
   the screens; `state/`, their models, reducers and hooks; `hooks/`, the shared
   React hooks; `theme.ts`, theme-to-palette resolution; `wizard-host.ts`, the
-  Wizard's effects over the current workspace connection; and
+  Wizard's effects over the current workspace connection; `setup-host.ts`,
+  the setup hub, first-run handoff and the Wizard's setup access; and
   `views/status.ts`), `src/components/`, `src/mcp/`. The dashboard is a
   client of the process.
   `src/wizard/` is the Marbles Wizard: `context.ts` (`WizardContext`, what it
@@ -537,7 +538,7 @@ Source responsibilities and dependency boundaries:
   asked through the connection's dispatch) and `bundled-knowledge.ts`.
   `src/knowledge/` reads the `llms.txt`, skill and references the build
   bundles into the package (`resolvePackageRoot`, `readLlmsIndex`,
-  `readSkill`, `listDocs`, `readDoc`); `marbles docs`, `marbles skill`, the
+  `readSkill`, `listDocs`, `readDoc`, `readDocs`); `marbles docs`, `marbles skill`, the
   skill installer in `src/setup/skills.ts` and the Wizard read through it.
   `scripts/prepare-distribution.ts` renders them from the documentation
   pages `scripts/knowledge/manifest.ts` names (`build` bundles them,

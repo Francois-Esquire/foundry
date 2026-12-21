@@ -149,7 +149,6 @@ test("puts runs that need the operator ahead of healthy work and opens the Wizar
   expect(ui.captureCharFrame(), "failed run footer").toContain("W wizard");
   await press(ui, "W");
   const failure = {
-    error: "Connection refused",
     runId: "run-103",
     stepId: "request",
     trigger: "run-failure",

@@ -8,6 +8,7 @@ import {
   type ResolvedSelection,
 } from "./dashboard-model";
 import type { HostedWorkspace } from "./use-dashboard";
+import { ownedElsewhere } from "./workspace-scope";
 
 interface WizardRun {
   readonly runId: string;
@@ -16,7 +17,7 @@ interface WizardRun {
 }
 
 export type WizardRunContext =
-  | (WizardRun & { readonly error?: string; readonly trigger: "run-failure" })
+  | (WizardRun & { readonly trigger: "run-failure" })
   | (WizardRun & { readonly trigger: "run-blocked" });
 
 export type WizardRequest =
@@ -64,10 +65,8 @@ export function runWizardContext(
   const identity = { runId: run.id, ...(workspaceId ? { workspaceId } : {}) };
   if (run.status === "failed") {
     const step = stepWhere(resolved, hasFailed, "first");
-    const error = step?.error ?? run.error;
     return {
       ...identity,
-      ...(error ? { error } : {}),
       ...(step ? { stepId: step.id } : {}),
       trigger: "run-failure",
     };
@@ -113,22 +112,33 @@ function runFor(
   );
 }
 
+function runRequestOf(request: WizardRequest): WizardRunContext | undefined {
+  switch (request.trigger) {
+    case "command-k":
+      return undefined;
+    case "help":
+      return request.run;
+    default:
+      return request;
+  }
+}
+
 export function wizardOpening(
   request: WizardRequest,
   scene: WizardScene
 ): WizardOpening {
-  const { snapshot } = scene;
-  const target = request.trigger === "command-k" ? undefined : request;
-  const run =
-    target?.trigger === "help"
-      ? target.run && runFor(target.run, snapshot)
-      : target && runFor(target, snapshot);
-  if (run === undefined) {
+  const target = runRequestOf(request);
+  const run = target && runFor(target, scene.snapshot);
+  if (target === undefined || run === undefined) {
     return { context: workspaceContext(scene), controlled: true };
   }
+  const controlled = !ownedElsewhere(run);
   return {
-    context: runContext(run, scene.setup),
-    controlled:
-      (run.workspace?.id ?? snapshot.workspaceId) === snapshot.workspaceId,
+    context: runContext(
+      run,
+      controlled ? scene.setup : undefined,
+      target.stepId === undefined ? {} : { stepId: target.stepId }
+    ),
+    controlled,
   };
 }

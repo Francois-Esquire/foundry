@@ -252,11 +252,13 @@ function WizardBody({
   const proposals = visible(report.proposals, effects);
   const [chosen, setChosen] = useState<string>();
   const { apply, outcomes } = useOutcomes(effects, secrets);
-  const index =
+  const found =
     chosen === undefined
       ? 0
       : proposals.findIndex((proposal) => proposal.id === chosen);
-  const selected = index === -1 ? undefined : proposals[index];
+  const index = Math.max(0, found);
+  const selected = proposals[index];
+  const confirmed = found === -1 ? undefined : selected;
   const move = (step: number) =>
     setChosen(
       proposals[Math.min(proposals.length - 1, Math.max(0, index + step))]?.id
@@ -276,7 +278,7 @@ function WizardBody({
       onClose();
       return;
     }
-    if (busy) {
+    if (busy || key.ctrl || key.meta || key.super) {
       return;
     }
     const step = STEPS[key.name];
@@ -285,10 +287,11 @@ function WizardBody({
       move(step);
       return;
     }
-    const decision = decisionFor(key.name, selected, effects);
-    if (selected && decision) {
+    const decision = decisionFor(key.name, confirmed, effects);
+    if (confirmed && decision) {
       key.preventDefault();
-      apply(selected, decision === "approve");
+      setChosen(confirmed.id);
+      apply(confirmed, decision === "approve");
     }
   });
   const facts = report.observed.map((fact) => ({
@@ -354,7 +357,7 @@ function WizardBody({
         </Section>
       )}
       <text fg={theme.colors.mutedForeground}>
-        {hintFor(proposals, selected, effects)}
+        {hintFor(proposals, confirmed, effects)}
       </text>
     </box>
   );

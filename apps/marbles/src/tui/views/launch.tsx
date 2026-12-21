@@ -98,7 +98,7 @@ export function LaunchView({
           <Text>{problem}</Text>
           <Action
             id="launch:back"
-            label="Esc · Back to catalog"
+            label="Esc · Back"
             onAction={cancel}
             value="back"
           />

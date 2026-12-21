@@ -778,7 +778,6 @@ describe("the Wizard on a failed run", () => {
       [
         "wizard",
         {
-          error: "Connection refused",
           runId: "run-103",
           stepId: "request",
           trigger: "run-failure",
@@ -803,7 +802,6 @@ describe("the Wizard on a failed run", () => {
       [
         "wizard",
         expect.objectContaining({
-          error: "Connection refused",
           stepId: "request",
         }),
       ],

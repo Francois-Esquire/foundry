@@ -1,5 +1,4 @@
 import type { WorkspaceConnection } from "~/model/connection";
-import { starterFor } from "~/setup/starters";
 import type { SetupSection, SetupSnapshot } from "~/setup/types";
 import type { WizardHost } from "~/tui/views/guided-dashboard";
 import type { SetupHubActions } from "~/tui/views/setup";
@@ -8,7 +7,7 @@ import type { WizardKnowledgeSource } from "~/wizard/knowledge";
 import type { WizardEffects } from "~/wizard/proposals";
 
 export interface WizardSetupAccess {
-  readonly hub: SetupHubActions;
+  readonly hub: Pick<SetupHubActions, "applyDetectedProviders">;
   readonly openSetup: (section: SetupSection) => void;
   readonly refresh: () => Promise<void>;
   readonly setup: () => SetupSnapshot;
@@ -19,17 +18,12 @@ function setupEffects({
   openSetup,
   refresh,
 }: WizardSetupAccess): WizardEffects {
-  const thenRefresh = async (work: Promise<string>) => {
-    const message = await work;
-    await refresh();
-    return message;
-  };
   return {
-    createStarter: (kind) =>
-      thenRefresh(hub.scaffoldWorkspace(starterFor(kind).draft, kind)),
-    enableProviders: (scope, providers) =>
-      thenRefresh(hub.applyDetectedProviders(scope, providers)),
-    installSkill: (scope) => thenRefresh(hub.installSkill(scope)),
+    async enableProviders(scope, providers) {
+      const message = await hub.applyDetectedProviders(scope, providers);
+      await refresh();
+      return message;
+    },
     openSetup,
   };
 }

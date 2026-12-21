@@ -1,11 +1,7 @@
 import { useKeyboard } from "@opentui/react";
 import { type ComponentProps, useCallback, useMemo, useState } from "react";
-import type { SetupSection, SetupSnapshot } from "~/setup/types";
-import {
-  type WizardOpener,
-  type WizardOpening,
-  wizardOpening,
-} from "~/tui/state/wizard";
+import type { SetupScope, SetupSection, SetupSnapshot } from "~/setup/types";
+import { type WizardRequest, wizardOpening } from "~/tui/state/wizard";
 import { DashboardView } from "~/tui/views/dashboard";
 import { WizardOverlay } from "~/tui/views/wizard";
 import type { WizardKnowledgeSource } from "~/wizard/knowledge";
@@ -21,65 +17,77 @@ type GuidedDashboardProps = ComponentProps<typeof DashboardView> & {
   readonly wizard?: WizardHost;
 };
 
-function closingFirst(
-  effects: WizardEffects,
-  close: () => void
-): WizardEffects {
-  const { openSetup } = effects;
-  return openSetup === undefined
-    ? effects
-    : {
-        ...effects,
-        openSetup: (section: SetupSection) => {
-          close();
-          openSetup(section);
-        },
-      };
-}
+const NO_EFFECTS: WizardEffects = {};
 
-function scoped(effects: WizardEffects, controlled: boolean): WizardEffects {
-  if (controlled) {
-    return effects;
-  }
-  const { launch: _launch, ...rest } = effects;
-  return rest;
+function hosted(
+  effects: WizardEffects,
+  close: () => void,
+  changed: () => void
+): WizardEffects {
+  const { enableProviders, openSetup } = effects;
+  return {
+    ...effects,
+    ...(enableProviders === undefined
+      ? {}
+      : {
+          enableProviders: async (scope: SetupScope, providers) => {
+            const message = await enableProviders(scope, providers);
+            changed();
+            return message;
+          },
+        }),
+    ...(openSetup === undefined
+      ? {}
+      : {
+          openSetup: (section: SetupSection) => {
+            close();
+            openSetup(section);
+          },
+        }),
+  };
 }
 
 export function GuidedDashboard({
   wizard: host,
   ...props
 }: GuidedDashboardProps) {
-  const [opening, setOpening] = useState<WizardOpening>();
-  const close = useCallback(() => setOpening(undefined), []);
-  const controlled = opening?.controlled ?? true;
+  const { hosted: workspace, snapshot } = props;
+  const [request, setRequest] = useState<WizardRequest>();
+  const [revision, setRevision] = useState(0);
+  const close = useCallback(() => setRequest(undefined), []);
+  const changed = useCallback(() => setRevision((count) => count + 1), []);
+  const setup = useMemo(
+    () => host?.setup?.(),
+    [host, revision, snapshot.settings]
+  );
+  const opening = useMemo(
+    () =>
+      request &&
+      wizardOpening(request, {
+        ...(workspace === undefined ? {} : { hosted: workspace }),
+        ...(setup === undefined ? {} : { setup }),
+        snapshot,
+      }),
+    [request, setup, snapshot, workspace]
+  );
+  const controlled = opening?.controlled === true;
   const effects = useMemo(
-    () => host && scoped(closingFirst(host.effects, close), controlled),
-    [host, close, controlled]
+    () =>
+      host && controlled ? hosted(host.effects, close, changed) : NO_EFFECTS,
+    [host, controlled, close, changed]
   );
   useKeyboard((key) => {
-    if (opening !== undefined && key.ctrl && key.name === "c") {
+    if (request !== undefined && key.ctrl && key.name === "c") {
       key.preventDefault();
       close();
     }
   });
-  const open: WizardOpener | undefined =
-    host &&
-    ((request) => {
-      const setup = host.setup?.();
-      setOpening(
-        wizardOpening(request, {
-          ...(props.hosted === undefined ? {} : { hosted: props.hosted }),
-          ...(setup === undefined ? {} : { setup }),
-          snapshot: props.snapshot,
-        })
-      );
-    });
   return (
     <>
       <DashboardView
         {...props}
-        onOpenWizard={open}
-        paused={opening !== undefined}
+        onOpenWizard={host && setRequest}
+        paused={request !== undefined}
       />
       {opening !== undefined && host !== undefined && (
         <WizardOverlay

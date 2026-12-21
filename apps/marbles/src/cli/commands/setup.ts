@@ -527,7 +527,7 @@ export const setupCommand = defineCommand({
       ctx.io.print(formatSetupStatus(snapshot));
       return;
     }
-    const { runSetupHub } = await import("~/tui/interactive");
+    const { runSetupHub } = await import("~/tui/setup-host");
     await runSetupHub(ctx.flags);
   },
   name: "setup",

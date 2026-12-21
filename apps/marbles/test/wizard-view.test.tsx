@@ -1,7 +1,6 @@
 import { act, useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { RunSnapshot } from "~/model/dashboard";
-import type { SetupSnapshot } from "~/setup/types";
 import { ConfigErrorView } from "~/tui/views/config-error";
 import { OnboardingWizardView } from "~/tui/views/onboarding-wizard";
 import type { SetupHubActions } from "~/tui/views/setup";
@@ -15,6 +14,7 @@ import {
   type Rendered,
   unmount,
 } from "./helpers/render";
+import { codexEnabled, freshSetup } from "./helpers/setup";
 
 afterEach(async () => {
   vi.unstubAllEnvs();
@@ -42,61 +42,6 @@ const failedRun: RunSnapshot = {
   status: "failed",
   steps: [],
 };
-
-function freshSetup(): SetupSnapshot {
-  return {
-    mcp: {
-      global: [],
-      local: {
-        detected: true,
-        format: "json",
-        id: "local",
-        installed: false,
-        label: "Workspace (.mcp.json)",
-        path: "/repo/.mcp.json",
-        scope: "local",
-      },
-    },
-    providers: {
-      activeScope: "none",
-      configured: false,
-      detected: [
-        {
-          id: "codex",
-          label: "Codex",
-          plugin: "codex",
-          scope: "global",
-          settings: { apiKey: "sk-detectedsecretvalue123" },
-        },
-      ],
-      dismissedOffers: [],
-      global: [],
-      hasActiveProvider: false,
-      hasUnreviewedDetected: true,
-      local: [],
-      setupComplete: false,
-      unavailable: [],
-    },
-    settingsPath: "/state/settings.json",
-    skills: {
-      command: [],
-      global: { installed: false, paths: [], scope: "global" },
-      installed: true,
-      local: { installed: false, paths: [], scope: "local" },
-    },
-    state: "/state",
-    workspace: {
-      configPath: "/repo/.foundry/marbles",
-      files: [],
-      hasIndex: false,
-      hasSource: false,
-      recorded: false,
-      recordedConfig: null,
-      root: "/repo",
-      workspaceId: "ws",
-    },
-  };
-}
 
 it("explains a failed run and runs nothing until the operator approves", async () => {
   const launch = vi
@@ -186,29 +131,8 @@ function hubActions(overrides: Partial<SetupHubActions> = {}): SetupHubActions {
 }
 
 it("walks a new operator to a first run on approval", async () => {
-  const enabled = freshSetup();
   const actions = hubActions({
-    refresh: vi.fn(() =>
-      Promise.resolve({
-        ...enabled,
-        providers: {
-          ...enabled.providers,
-          activeScope: "global",
-          detected: [],
-          global: [
-            {
-              enabled: true,
-              id: "codex",
-              label: "Codex",
-              plugin: "codex",
-              scope: "global",
-            },
-          ],
-          hasActiveProvider: true,
-          hasUnreviewedDetected: false,
-        },
-      } satisfies SetupSnapshot)
-    ),
+    refresh: vi.fn(() => Promise.resolve(codexEnabled(freshSetup()))),
   });
   const onDone = vi.fn();
   const ui = await mount(
