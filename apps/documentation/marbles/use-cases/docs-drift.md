@@ -9,8 +9,8 @@ ten minutes. When files change, an agent compares them with your docs and lists
 every untrue statement with a one-line fix. You get a Feed entry only when
 something drifted.
 
-It uses three pieces: a file `monitor`, an `agent` with structured output, and
-`feed.artifact`. You need an authenticated agent CLI and `zod`.
+It uses four pieces: a file `monitor`, an `agent` with structured output,
+`artifact.write`, and `feed.post`. You need an authenticated agent CLI and `zod`.
 
 ## The module
 
@@ -18,12 +18,12 @@ Save this as `.foundry/marbles/docs-drift.ts`:
 
 <include>/_shared/marbles/use-cases/docs-drift.ts</include>
 
-The monitor passes changed paths to `docs-drift` by returning a locked node
-with literal input (`audit({}, { paths })`). That launches the step as its own
+The monitor passes changed paths to `docs-drift` by returning the step with
+its input (`audit.with({ paths })`). That launches the step as its own
 run attributed to the monitor. Returning `undefined` launches nothing.
 
-The agent replies with an object matching `drift`. Each finding lands in a new
-version of the **Docs drift** artifact, and the readable summary goes to the
+The agent replies with an object matching `drift`. Each finding lands in
+the **Docs drift** artifact, and the readable summary goes to the
 Feed.
 
 ## Run it
@@ -42,7 +42,7 @@ polling in the background.
 
 - **Watch instructions too.** Add a second monitor on `**/{AGENTS,CLAUDE}.md`
   to check whether instructions still match the code.
-- **Queue fixes instead of reports.** Replace `feed.artifact` with
+- **Queue fixes instead of reports.** Replace the `artifact.write` and `feed.post` calls with
   `tasks.create({ tags: ["factory"], ... })` so the
   [Software Factory](/marbles/use-cases/software-factory) fixes the drift.
 - **Keep it cheap.** Route the auditor to a smaller model with

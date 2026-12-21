@@ -60,12 +60,9 @@ export const docsDrift = step("docs-drift")
       const body = stale
         .map((item) => `- ${item.doc}: "${item.claim}". Fix: ${item.fix}`)
         .join("\n");
-      const version = await artifact.write(
-        "drift.json",
-        JSON.stringify(stale, null, 2)
-      );
+      await artifact.write("drift.json", JSON.stringify(stale, null, 2));
       await feed.post({
-        artifact: version,
+        artifact,
         caption: body,
         title: `${stale.length} doc statements drifted from code`,
       });

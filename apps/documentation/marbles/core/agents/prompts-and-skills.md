@@ -42,6 +42,13 @@ that provider's dialect (or semantic prose for direct API providers). Prompts
 compose by nesting (`` prompt`${header}\n\n${body}` ``) and work identically
 inside deferred `agent(() => ...)` definitions.
 
+An interpolation that is `false`, `null`, or `undefined` writes nothing, so a
+section can be conditional inline:
+
+```ts
+prompt`Review the diff.${truncated && " The diff was truncated."}`;
+```
+
 ## Skills (`skills` and `prompt.skill`)
 
 Skills package reusable markdown instructions and companion files that an agent

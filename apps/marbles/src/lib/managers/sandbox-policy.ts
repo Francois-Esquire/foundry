@@ -10,6 +10,7 @@ import type {
 } from "~/lib/definitions/types";
 import { current } from "~/lib/runs/scope";
 import { sha256HexSync } from "~/lib/shared/hash";
+import { normalizePath, resolvePath } from "~/lib/shared/paths";
 
 export const MOUNT_ACCESS_LABEL = "marbles.mount.access";
 export const PERSISTENT_ACCESS_LABEL = "marbles.persistent.access";
@@ -40,48 +41,12 @@ export interface ParsedRowSpec {
   readonly workdir?: string;
 }
 
-const WINDOWS_ABSOLUTE = /^[a-zA-Z]:[\\/]/;
-
-function isAbsolutePath(path: string): boolean {
-  return (
-    path.startsWith("/") || path.startsWith("\\") || WINDOWS_ABSOLUTE.test(path)
-  );
-}
-
-function normalizePosix(path: string): string {
-  const absolute = path.startsWith("/");
-  const segments: string[] = [];
-  for (const segment of path.split("/")) {
-    if (segment === "" || segment === ".") {
-      continue;
-    }
-    if (segment === "..") {
-      if (segments.length > 0 && segments.at(-1) !== "..") {
-        segments.pop();
-      } else if (!absolute) {
-        segments.push("..");
-      }
-    } else {
-      segments.push(segment);
-    }
-  }
-  const joined = segments.join("/");
-  if (absolute) {
-    return `/${joined}`;
-  }
-  return joined || ".";
-}
-
-function normalizeHostPath(path: string): string {
-  return normalizePosix(path.replaceAll("\\", "/"));
-}
-
 export function isStrictAncestorPath(
   candidate: string,
   descendant: string
 ): boolean {
-  const normalizedCandidate = normalizeHostPath(candidate);
-  const normalizedDescendant = normalizeHostPath(descendant);
+  const normalizedCandidate = normalizePath(candidate);
+  const normalizedDescendant = normalizePath(descendant);
   if (normalizedCandidate === normalizedDescendant) {
     return false;
   }
@@ -89,17 +54,12 @@ export function isStrictAncestorPath(
   return normalizedDescendant.startsWith(prefix);
 }
 
-function resolveMountPath(root: string, target: string): string {
-  const raw = isAbsolutePath(target) ? target : `${root}/${target}`;
-  return normalizeHostPath(raw);
-}
-
 export function mountSource(spec: ImageSandbox, dirs: MountDirs): string {
   if (spec.mount === undefined || spec.mount === "." || spec.mount === "none") {
     return dirs.cwd;
   }
   const target = "root" in spec.mount ? spec.mount.root : spec.mount.path;
-  return resolveMountPath(dirs.root, target);
+  return resolvePath(dirs.root, target);
 }
 
 export function resolveMountTag(
@@ -170,7 +130,7 @@ function activeRunWorktreeRoots(): readonly string[] {
       typeof env.worktree?.root === "string" &&
       env.worktree.root.length > 0
     ) {
-      roots.add(normalizeHostPath(env.worktree.root));
+      roots.add(normalizePath(env.worktree.root));
     }
   };
   const store = current.getStore();
@@ -179,7 +139,7 @@ function activeRunWorktreeRoots(): readonly string[] {
   add(store?.scope.environment);
   for (const root of store?.scope.worktreeRoots() ?? []) {
     if (root.length > 0) {
-      roots.add(normalizeHostPath(root));
+      roots.add(normalizePath(root));
     }
   }
   return [...roots];
@@ -193,7 +153,7 @@ export function assertNotPersistentWorktreeMount(
   if (!persistent || resolvedMount === "none" || worktreeRoots.length === 0) {
     return;
   }
-  const normalizedMount = normalizeHostPath(resolvedMount);
+  const normalizedMount = normalizePath(resolvedMount);
   for (const worktreeRoot of worktreeRoots) {
     if (
       normalizedMount === worktreeRoot ||

@@ -107,6 +107,10 @@ export class WorkspaceCoordinator {
 
   readonly acceptWorkspace = (id: string): boolean =>
     insideState(this.#machine.state, id);
+  get artifactsRoot(): string {
+    return this.#machine.artifacts;
+  }
+
   get stateRoot(): string {
     return this.#machine.state;
   }

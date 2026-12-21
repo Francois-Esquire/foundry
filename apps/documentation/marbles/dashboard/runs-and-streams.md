@@ -36,7 +36,7 @@ When a step executes an agent turn (`agent.generate`, `agent.stream`, or
   runs tools, launches native subagents/tasks/monitors/schedules, or asks for
   permission.
 
-Steps that run plain shell commands (`step().exec(...)` or `run.exec(...)`) or
+Steps that run plain shell commands (`step("name").exec(...)` or `run.exec(...)`) or
 write custom output with `run.stream.write(...)` stay a clean plain text tail.
 
 ## Native agent activities
@@ -84,10 +84,10 @@ reacts to it:
 | Live agent thread (text, tool calls, session turns) | `agent.generate(...)`, `agent.stream(...)`, `agent.session(...)` | [Core / Agents](/marbles/core/agents) |
 | Native subagents, background tasks, monitors, and schedules | Claude Code / Codex harness sessions (`agent.session(...)`, `agent.generate(...)`) | [Agent sessions](/marbles/reference/operations/agent-sessions#native-agent-activity) |
 | Custom streaming lines in Stream tab | `run.stream.write(value)` and `run.stream.pipe(source)` | [Core / Runtime / Execution](/marbles/core/runtime/execution) |
-| Command output in Stream tab | `run.exec(argv, opts?)` and `step().exec(cmd)` | [Core / Workflows / Steps](/marbles/core/workflows/steps) |
+| Command output in Stream tab | `run.exec(argv, opts?)` and `step("name").exec(cmd)` | [Core / Workflows / Steps](/marbles/core/workflows/steps) |
 | Waiting state and inline approval prompt | `await run.ask.approval(...)` and `await run.ask.question(...)` | [Core / Runtime / Approvals](/marbles/core/runtime/approvals) |
 | Structured lines in Logs tab and Diagnostics | `feed.log.info(...)`, `warn`, `error`, `debug` | [Core / Runtime / Feed](/marbles/core/runtime/feed) |
-| Published reports and saved outputs in Feed | `feed.result(...)`, `feed.milestone(...)`, `feed.artifact(...)` | [Core / Artifacts](/marbles/core/artifacts) |
+| Published reports and saved outputs in Feed | `feed.post(...)`, with `milestone: true` or `artifact` as needed | [Core / Artifacts](/marbles/core/artifacts) |
 | Reacting programmatically to run, session, task, or sandbox events | `observe(workflow, ...)`, `observe(agent, ...)`, `observe(tasks, ...)`, `observe(sandbox, ...)` | [Core / Triggers / Observers](/marbles/core/triggers/observers) |
 
 ## Following streams from the shell

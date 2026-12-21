@@ -1,0 +1,49 @@
+---
+import Snippet from "../../../components/marbles-snippet.astro";
+import source from "./bell.txt?raw";
+
+const events = [
+  [
+    "It is nine in the morning",
+    "A schedule fires on the clock, whether or not anyone touched a file.",
+    "export const rounds",
+    "export const rounds",
+  ],
+  [
+    "Someone saves a file under src",
+    "A monitor polls the files that match and reports which ones changed.",
+    "export const onSource",
+    "  });",
+  ],
+  [
+    "A task is filed",
+    "An observer runs when Marbles records a change to a task.",
+    "export const onTask",
+    "});",
+  ],
+] as const;
+---
+<fieldset class="paper-study">
+  <legend>What just happened?</legend>
+  {events.map(([event, answer, start, end], index) => (
+    <div>
+      <label>
+        <input type="radio" name="bell" checked={index === 0} aria-label={event} />
+        {event}
+      </label>
+      <div class="answer">
+        {answer}
+        <Snippet passage source={source} start={start} end={end} />
+      </div>
+    </div>
+  ))}
+</fieldset>
+<style>
+fieldset { display: grid; }
+fieldset > div { display: contents; }
+.answer { grid-row: 4; margin-top: 1em; color: var(--muted); }
+label:not(:has(:checked)) + .answer { display: none; }
+@media print {
+  fieldset, fieldset > div, label:not(:has(:checked)) + .answer { display: block; }
+}
+</style>

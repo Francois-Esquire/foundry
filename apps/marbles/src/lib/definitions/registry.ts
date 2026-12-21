@@ -7,16 +7,18 @@ import {
   JSON_INPUT_FIELD,
   jsonSchemaOf,
 } from "~/lib/definitions/schema";
+import type { Launch } from "~/lib/runs/launch";
 import type {
   MonitorHandler,
   MonitorRequest,
   MonitorSpec,
+  MonitorTarget,
 } from "~/lib/schedule/monitor";
 import { detector, handlerResponse } from "~/lib/schedule/monitor";
 import type { Schedule, Trigger } from "~/lib/schedule/triggers";
 
 export interface MonitorRecord {
-  readonly handler: MonitorHandler;
+  readonly handler: MonitorHandler | MonitorTarget | Launch;
   readonly key: string;
   readonly label?: string;
   readonly request?: MonitorRequest;

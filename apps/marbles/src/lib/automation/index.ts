@@ -17,15 +17,9 @@ import type { Schedule } from "~/lib/schedule/triggers";
 import { WEEKDAYS } from "~/lib/schedule/triggers";
 import { sha256HexSync } from "~/lib/shared/hash";
 import { jsonData } from "~/lib/shared/json-data";
+import { isAbsolutePath } from "~/lib/shared/paths";
 
 const PATH_SEGMENTS = /[\\/]/;
-const WINDOWS_ABSOLUTE = /^[a-zA-Z]:[\\/]/;
-
-function isAbsolutePath(path: string): boolean {
-  return (
-    path.startsWith("/") || path.startsWith("\\") || WINDOWS_ABSOLUTE.test(path)
-  );
-}
 const weekday = z.enum(WEEKDAYS);
 const cadence = z
   .union([

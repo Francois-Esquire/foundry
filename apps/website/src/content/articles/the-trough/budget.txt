@@ -1,0 +1,33 @@
+import { agent, models, step, usage } from "@foundry.sh/marbles";
+
+const floor = 0.2;
+const order = ["claude-code", "codex"];
+
+export async function affordable() {
+  for (const provider of order) {
+    if (!(models.available({ provider }) && usage.has(provider))) {
+      continue;
+    }
+    const left = await usage.share(provider, "weekly").catch(() => undefined);
+    if (left !== undefined && left > floor) {
+      return provider;
+    }
+  }
+}
+
+export const headroom = step("headroom").do(async () => ({
+  provider: (await affordable()) ?? null,
+}));
+
+export const routedBuilder = agent("routed-builder", async ({ provider }) => {
+  const prompt =
+    "Write a failing test for each criterion in the task, then make the tests pass. If findings from an earlier attempt are attached, fix those first. Follow the repository's instructions. Commit your work. Do not push.";
+  if (provider) {
+    return { prompt, provider };
+  }
+  const chosen = await affordable();
+  if (!chosen) {
+    throw new Error("No provider has weekly budget left.");
+  }
+  return { prompt, provider: chosen };
+});

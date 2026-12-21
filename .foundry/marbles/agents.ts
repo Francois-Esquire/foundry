@@ -1,9 +1,5 @@
 import { agent, skills } from "@foundry.sh/marbles";
 
-// Future: attach per-agent sandbox presets here (e.g. a dedicated read-only
-// network-allowlisted MicroSandbox for Claude Code or multi-repo runners)
-// once sandbox orchestration is part of the outer-loop workspace setup.
-
 export const implementerSkills = skills
   .load()
   .pick(

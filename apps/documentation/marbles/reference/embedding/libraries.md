@@ -38,7 +38,7 @@ ambient `run` and `feed` bindings, shared run environments, and local
 persistent stores.
 
 For example, Workflows supplies retry and suspension machinery. Marbles records
-agent sessions, `durable()` blocks, and `feed.artifact` versions opened by a
+agent sessions, `durable()` blocks, and artifact versions written by a
 step, and persists suspended runs so any later engine generation can adopt
 them. Agents keeps the conversation; Artifacts keeps the report. Together they
 support a workflow that waits for human approval without repeating completed
@@ -55,7 +55,7 @@ can do.
 
 | Import | Intended use |
 | --- | --- |
-| `@foundry.sh/marbles` | Portable authoring API: the 19 exports across the eight [Core](/marbles/core/workflows) pillars and their TypeScript types. |
+| `@foundry.sh/marbles` | Portable authoring API: the exports across the eight [Core](/marbles/core/workflows) pillars and their TypeScript types. |
 | `@foundry.sh/marbles/providers` | `defineProvider` helper for authoring custom `ProviderPlugin` integrations. |
 | `@foundry.sh/marbles/providers/<name>` | Built-in provider plugins (`claude-code`, `codex`, `gateway`, `pi`, `vercel`) passed to `defineConfig({ providers })`. |
 | `@foundry.sh/marbles/lib` | Portable programmatic host layer (`Engine`, `Catalog`, `collectCatalog`, `defineWorkspace`, `moduleSource`, `Tasks`, `MemoryTaskStore`, `TaskError`, `CommandError`, `PromptError`). |

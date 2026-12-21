@@ -47,31 +47,42 @@ exercise readers can try. For example, a draft might begin like this.
 
 ```mdx
 ---
-title: Where did I leave off?
-description: Leave yourself a bookmark when a task stops halfway through.
-chapter: 15
-stage: Continuity
-exercise: Leave a bookmark
-topics: [Artifacts, Personal automation]
+title: Leftovers.
+subtitle: Clean up what a run leaves behind.
+description: Remove the checkouts and branches a finished task no longer needs.
+chapter: 13
+stage: Herd
+exercise: List what is left
+practice: Leave the repository as you found it.
+topics: [Worktrees]
 author: Mike Tobia
-published: 2026-12-12
+published: 2026-12-19
 illustration: /art/notebook.svg
 draft: true
 ---
 
-The train just pulled into your station. You have a minute to pack up.
+import Practice from "../../../components/notes/practice.astro";
 
-## Leave a bookmark
+A finished task leaves a branch and sometimes a checkout behind it.
 
-Write down the last thing you checked and the first thing you’ll try next.
+## List what is left
+
+Run `git worktree list` and count the ones nobody is using.
+
+<Practice title="Leave the repository as you found it.">
+  Cleanup is part of the change. Put it in the workflow.
+</Practice>
 ```
 
 - Put the illustration in `public/art/`. For a landscape, add
   `panorama: /art/range.webp` with a 5:1 drawing. Use `subtitle` for an
   italic second headline line and `shortTitle` for a shorter name in the
   contents and page links.
-- Choose a `stage` from the seven stages in the editorial plan. Keep chapters
-  of the same stage together. The Contents groups them in reading order.
+- Choose a `stage` from `Machine`, `Change` and `Herd`, the three parts in the
+  editorial plan. Keep chapters of the same stage together. The Contents
+  groups them in reading order.
+- Give every chapter a `practice` line and one `Practice` block whose `title`
+  repeats it. The Index lists each practice and links to the block.
   Use `**[step](https://francois-esquire.github.io/foundry/marbles/core/workflows/steps)**`
   for a quiet link to a primitive where the story introduces it.
 - Match `exercise` to one level-two heading so Things to try opens there.
@@ -80,15 +91,13 @@ Write down the last thing you checked and the first thing you’ll try next.
   A margin note can sit on either side and flows inline on smaller screens.
   A figure takes a `caption` and an optional `wide` flag. Give
   `marbles-snippet.astro` a repository `path` or a `download` filename.
-- For an optional **In the margins** example, set `margin` in the frontmatter
-  to the technical subject shown in the Index. Use one `InMargins` from
-  `../../../components/notes/in-margins.astro` and give it a story-specific
-  `title`. The Index links directly to its `#in-the-margins` anchor.
-  Use `ink-code.astro` for small fragments and `marbles-snippet.astro`
-  for complete downloads or excerpts from the repository.
-- Keep interactive components and their CSS beside the chapter. The kite
-  exercise shows how to embed a React sketch with `client:visible` and
-  leave a useful drawing when scripting is unavailable.
+- Import `Practice` from `../../../components/notes/practice.astro`. The Index
+  links directly to its `#the-practice` anchor.
+  Keep a chapter's runnable file beside it as a `.txt`, import it with
+  `?raw`, and use `marbles-snippet.astro` for the download and for excerpts.
+- Keep interactive components and their CSS beside the chapter. The week of
+  builders in The herd shows how to embed a React sketch with `client:load`
+  and leave a useful drawing when scripting is unavailable.
 - Remove `draft: true` to include the chapter in the next build. The contents
   and page links follow `chapter` order. Social cards, the sitemap and
   `llms.txt` use the same collection. Only the feed at `/field-notes/rss.xml`

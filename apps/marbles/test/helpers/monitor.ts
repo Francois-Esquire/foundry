@@ -12,6 +12,7 @@ import type {
   MonitorHandler,
   MonitorHost,
   MonitorSpec,
+  MonitorTarget,
 } from "~/lib/schedule/monitor";
 import { detector, handlerResponse } from "~/lib/schedule/monitor";
 import type { TriggerStore } from "~/lib/schedule/store";
@@ -37,7 +38,7 @@ export function createMonitorHarness() {
     detectorIn(
       key: string,
       spec: MonitorSpec,
-      handler: MonitorHandler,
+      handler: MonitorHandler | MonitorTarget,
       options: DetectorOptions = {}
     ) {
       return detector(key, spec, handlerResponse(key, handler), {

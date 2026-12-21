@@ -34,44 +34,6 @@ export const dreamCycler = agent({
   skills: [dreamCycleSkill],
 });
 
-export const dreamContextInventory = step("dream-cycle-inventory")
-  .describe(
-    "Collect tracked AGENTS.md, CLAUDE.md, CONTEXT.md, ADR, and harness config files with git blob hashes."
-  )
-  .do(async () => {
-    const listed = await run.exec(
-      [
-        "git",
-        "ls-files",
-        "-s",
-        "--",
-        "AGENTS.md",
-        "CLAUDE.md",
-        "**/AGENTS.md",
-        "**/CLAUDE.md",
-        "**/CONTEXT.md",
-        "docs/CONTEXT-MAP.md",
-        "docs/adr/*.md",
-        ".claude/**",
-        ".agents/plugins/**",
-      ],
-      { throwOnError: false }
-    );
-    if (listed.exitCode !== 0) {
-      throw new Error(
-        `Failed to inventory context files: ${listed.stderr.trim()}`
-      );
-    }
-    const entries = listed.stdout
-      .split("\n")
-      .map((line) => line.trim())
-      .filter(Boolean);
-    const files = entries
-      .map((line) => line.split("\t")[1])
-      .filter((path): path is string => Boolean(path));
-    return { entries, files };
-  });
-
 const harnessAuditInput = z.object({
   entries: z.array(z.string()),
   files: z.array(z.string()),
@@ -105,7 +67,7 @@ export const dreamHarnessAudit = step("dream-harness-audit")
         `Dream Cycle: auditing ${files.length} context files on ${harness}`
       );
       const reply = await session.generate(
-        prompt`Run ${dreamCycleSkill} as the ${harness} harness over @AGENTS.md, @docs/CONTEXT-MAP.md, and these ${String(files.length)} tracked files:\n${JSON.stringify(files, null, 2)}`,
+        prompt`Run ${dreamCycleSkill} as the ${harness} harness over @AGENTS.md, @docs/CONTEXT-MAP.md, and these ${files.length} tracked files:\n${JSON.stringify(files, null, 2)}`,
         { signal: AbortSignal.timeout(240_000) }
       );
       if (reply.status !== "complete" || reply.text.trim() === "") {
@@ -127,68 +89,91 @@ export const dreamCycle = workflow("dream-cycle")
     "Run per-harness memory/context audits in parallel (antigravity, claude-code, codex) and synthesize them into one dream-cycle.md artifact."
   )
   .config({ pool: "agents", profile: "read-only" })
-  .next(dreamContextInventory)
-  .parallel({
-    antigravity: dreamHarnessAudit.with((inv) => ({
-      ...inv,
-      harness: "antigravity" as const,
-    })),
-    claudeCode: dreamHarnessAudit.with((inv) => ({
-      ...inv,
-      harness: "claude-code" as const,
-    })),
-    codex: dreamHarnessAudit.with((inv) => ({
-      ...inv,
-      harness: "codex" as const,
-    })),
-  })
-  .do(async (reports) => {
-    const active = [
-      reports.antigravity,
-      reports.claudeCode,
-      reports.codex,
-    ].filter((report) => !report.skipped && report.notes !== null);
-
-    if (active.length === 0) {
-      feed.log("Dream Cycle: no harnesses available to synthesize.");
-      return {
-        artifactVersion: null,
-        harnesses: [] as Harness[],
-      };
-    }
-
-    const combinedNotes = active
-      .map(
-        (report) =>
-          `## ${report.harness} (${report.model ?? "default"})\n\n${report.notes}`
+  .next(
+    step("dream-cycle-inventory")
+      .describe(
+        "Collect tracked AGENTS.md, CLAUDE.md, CONTEXT.md, ADR, and harness config files with git blob hashes."
       )
-      .join("\n\n---\n\n");
+      .do(async () => {
+        const listed = await run.exec([
+          "git",
+          "ls-files",
+          "-s",
+          "--",
+          "AGENTS.md",
+          "CLAUDE.md",
+          "**/AGENTS.md",
+          "**/CLAUDE.md",
+          "**/CONTEXT.md",
+          "docs/CONTEXT-MAP.md",
+          "docs/adr/*.md",
+          ".claude/**",
+          ".agents/plugins/**",
+        ]);
+        const entries = listed.stdout
+          .split("\n")
+          .map((line) => line.trim())
+          .filter(Boolean);
+        const files = entries
+          .map((line) => line.split("\t")[1])
+          .filter((path): path is string => Boolean(path));
+        return { entries, files };
+      })
+  )
+  .parallel({
+    antigravity: dreamHarnessAudit.with({ harness: "antigravity" }),
+    claudeCode: dreamHarnessAudit.with({ harness: "claude-code" }),
+    codex: dreamHarnessAudit.with({ harness: "codex" }),
+  })
+  .next(
+    step("Synthesize dream cycle", async (reports) => {
+      const active = [
+        reports.antigravity,
+        reports.claudeCode,
+        reports.codex,
+      ].filter((report) => !report.skipped && report.notes !== null);
 
-    const synthesis = await durable("dream-cycle-synthesis", async () => {
-      const reply = await dreamCycler.generate(
-        prompt`Synthesize these per-harness Dream Cycle audits into one unified Markdown report. Highlight agreements, contradictions between harnesses, stale instructions in @AGENTS.md / @docs/CONTEXT-MAP.md, and prioritized maintenance actions:\n\n${combinedNotes}`,
-        { signal: AbortSignal.timeout(180_000) }
-      );
-      if (reply.status !== "complete" || reply.text.trim() === "") {
-        throw new Error(
-          `Dream Cycle synthesis returned ${reply.status} without a report.`
-        );
+      if (active.length === 0) {
+        feed.log("Dream Cycle: no harnesses available to synthesize.");
+        return {
+          artifactVersion: null,
+          harnesses: [] as Harness[],
+        };
       }
-      return reply.text;
-    }, [active.map((report) => [report.harness, report.notes])]);
 
-    const version = await artifact.write("dream-cycle.md", synthesis);
-    const harnesses = active.map((report) => report.harness);
-    await feed.post({
-      artifact: version,
-      caption: `Synthesized Dream Cycle across ${harnesses.join(", ")}.`,
-      title: `Dream Cycle (${harnesses.length} harness${harnesses.length === 1 ? "" : "es"})`,
-    });
-    return {
-      artifactVersion: version.id,
-      harnesses,
-    };
-  });
+      const combinedNotes = active
+        .map(
+          (report) =>
+            `## ${report.harness} (${report.model ?? "default"})\n\n${report.notes}`
+        )
+        .join("\n\n---\n\n");
+
+      const synthesis = await durable("dream-cycle-synthesis", async () => {
+        const reply = await dreamCycler.generate(
+          prompt`Synthesize these per-harness Dream Cycle audits into one unified Markdown report. Highlight agreements, contradictions between harnesses, stale instructions in @AGENTS.md / @docs/CONTEXT-MAP.md, and prioritized maintenance actions:\n\n${combinedNotes}`,
+          { signal: AbortSignal.timeout(180_000) }
+        );
+        if (reply.status !== "complete" || reply.text.trim() === "") {
+          throw new Error(
+            `Dream Cycle synthesis returned ${reply.status} without a report.`
+          );
+        }
+        return reply.text;
+      }, [active.map((report) => [report.harness, report.notes])]);
+
+      const version = await artifact.write("dream-cycle.md", synthesis);
+      const harnesses = active.map((report) => report.harness);
+      await feed.post({
+        artifact,
+        caption: `Synthesized Dream Cycle across ${harnesses.join(", ")}.`,
+        title: `Dream Cycle (${harnesses.length} harness${harnesses.length === 1 ? "" : "es"})`,
+      });
+      return {
+        artifactVersion: version.id,
+        harnesses,
+      };
+    })
+  );
 
 export const dreamCycleSchedule = schedule(dreamCycle).at({
   hour: 9,

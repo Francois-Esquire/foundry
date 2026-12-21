@@ -88,14 +88,14 @@ export const echo = step("echo").do((input) => input);
     expect(watched).toContain(`[run] ${id} completed`);
   });
 
-  it("enqueues once per --key, sharing the key with step.enqueue in the source", () => {
+  it("enqueues once per --key, sharing the key with run.enqueue in the source", () => {
     const home = testHome();
     const { file, root } =
-      workspace(`import { step } from "@foundry.sh/marbles";
+      workspace(`import { run, step } from "@foundry.sh/marbles";
 export const keyed = step("keyed").do(() => "keyed done");
 export const dispatcher = step("dispatcher").do(async () => {
-  const run = await step.enqueue("keyed", {}, { key: "shared" });
-  return run.id;
+  const launched = await run.enqueue("keyed", {}, { key: "shared" });
+  return launched.id;
 });
 `);
     const marbles = marblesIn(home, root, file);
@@ -120,7 +120,7 @@ export const dispatcher = step("dispatcher").do(async () => {
   it("refuses a name the workspace does not declare and a blank key, and supports --json", () => {
     const home = testHome();
     const { file, root } =
-      workspace(`import { step } from "@foundry.sh/marbles";
+      workspace(`import { run, step } from "@foundry.sh/marbles";
 export const keyed = step("keyed").do(() => "keyed done");
 `);
     const marbles = marblesIn(home, root, file);
@@ -153,7 +153,7 @@ describe("marbles trigger <name>", { timeout: 120_000 }, () => {
     const { file, root } = workspace(`import { writeFileSync } from "node:fs";
 import { monitor, schedule, step, workflow } from "@foundry.sh/marbles";
 export const leaf = step("leaf").do(() => ({ kind: "step" }));
-export const flow = workflow("flow").build(() => leaf({}));
+export const flow = workflow("flow").next(leaf);
 export const nightly = step("nightly").do(() => ({ kind: "schedule" }));
 export const nightlySchedule = schedule(nightly).every("1h");
 export const watcher = monitor("watched/**").name("watcher").every("1h").do(() => {

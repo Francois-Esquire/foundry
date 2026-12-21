@@ -415,6 +415,7 @@
 .prose .source.short .line::before {
   display: none;
 }
+.prose > pre,
 .prose pre.astro-code:not(.source pre) {
   margin-block: 1.55em;
   font: clamp(13px, 1.05vw, 16px) / 1.75 var(--mono);
@@ -524,6 +525,9 @@
 }
 .contents .topics {
   margin-top: 1.5em;
+}
+.topics + :where(h2) {
+  margin-top: 1.6em;
 }
 @media (min-width: 1240px) {
   .margin-index-link {

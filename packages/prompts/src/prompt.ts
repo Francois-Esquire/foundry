@@ -386,9 +386,9 @@ function segmentHasContent(segment: PromptSegment): boolean {
 
 function appendInterpolation(
   segments: PromptSegment[],
-  value: Interpolation | undefined
+  value: Interpolation
 ): boolean {
-  if (value === undefined) {
+  if (value === undefined || value === null || value === false) {
     return false;
   }
   if (isPrompt(value)) {
@@ -468,8 +468,8 @@ function splitFrontmatter(
     : { body: text, frontmatter: undefined };
 }
 
-function formatFrontmatterValue(value: Interpolation | undefined): string {
-  if (value === undefined || value === null) {
+function formatFrontmatterValue(value: Interpolation): string {
+  if (value === undefined || value === null || value === false) {
     return "";
   }
   if (isPrompt(value)) {

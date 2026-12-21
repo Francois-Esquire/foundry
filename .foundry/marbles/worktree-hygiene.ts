@@ -149,63 +149,68 @@ export const worktreeHygiene = workflow("worktree-hygiene")
   )
   .config({ pool: "checks" })
   .input(z.object({ prune: z.boolean().optional() }))
-  .next(fetchMergedPrs)
-  .do(async (mergedPrs, { prune = false }) => {
-    const entries = await worktree.list();
-    const mergedByBranch = new Map(mergedPrs.map((pr) => [pr.headRefName, pr]));
-    const currentRoot = git.root;
-
-    const statuses: WorktreeStatus[] = [];
-    for (const entry of entries) {
-      statuses.push(
-        await classifyWorktree(entry, currentRoot, mergedByBranch, prune)
+  .do(async (input) => {
+    const mergedPrs = await fetchMergedPrs;
+    return await step("Classify worktrees", async () => {
+      const prune = input.prune === true;
+      const entries = await worktree.list();
+      const mergedByBranch = new Map(
+        mergedPrs.map((pr) => [pr.headRefName, pr])
       );
-    }
+      const currentRoot = git.root;
 
-    const reclaimable = statuses.filter(
-      (item) => item.state === "merged-clean"
-    );
-    const mergedDirty = statuses.filter(
-      (item) => item.state === "merged-dirty"
-    );
-    const prunedCount = statuses.filter((item) => item.pruned).length;
+      const statuses: WorktreeStatus[] = [];
+      for (const entry of entries) {
+        statuses.push(
+          await classifyWorktree(entry, currentRoot, mergedByBranch, prune)
+        );
+      }
 
-    const summary = {
-      mergedDirtyCount: mergedDirty.length,
-      prunedCount,
-      reclaimableCount: reclaimable.length,
-      total: statuses.length,
-      worktrees: statuses,
-    };
+      const reclaimable = statuses.filter(
+        (item) => item.state === "merged-clean"
+      );
+      const mergedDirty = statuses.filter(
+        (item) => item.state === "merged-dirty"
+      );
+      const prunedCount = statuses.filter((item) => item.pruned).length;
 
-    const lines = [
-      `Total worktrees: ${statuses.length} (${reclaimable.length} merged-clean, ${mergedDirty.length} merged-dirty, ${prunedCount} pruned)`,
-      ...reclaimable.map(
-        (item) =>
-          `- [merged-clean${item.pruned ? ", pruned" : ""}] ${item.branch ?? "(detached)"} (${item.root}) — PR #${item.mergedPr?.number}${item.pruneError ? ` (prune failed: ${item.pruneError})` : ""}`
-      ),
-      ...mergedDirty.map(
-        (item) =>
-          `- [merged-dirty] ${item.branch ?? "(detached)"} (${item.root}) — PR #${item.mergedPr?.number} has uncommitted changes`
-      ),
-    ];
+      const summary = {
+        mergedDirtyCount: mergedDirty.length,
+        prunedCount,
+        reclaimableCount: reclaimable.length,
+        total: statuses.length,
+        worktrees: statuses,
+      };
 
-    const version = await artifact.write(
-      "worktree-hygiene.json",
-      JSON.stringify(summary, null, 2)
-    );
-    await feed.post({
-      artifact: version,
-      caption: lines.join("\n"),
-      title:
-        reclaimable.length === 0 && mergedDirty.length === 0
-          ? `Worktrees clean (${statuses.length})`
-          : `Worktree hygiene: ${reclaimable.length} reclaimable, ${mergedDirty.length} merged-dirty`,
+      const lines = [
+        `Total worktrees: ${statuses.length} (${reclaimable.length} merged-clean, ${mergedDirty.length} merged-dirty, ${prunedCount} pruned)`,
+        ...reclaimable.map(
+          (item) =>
+            `- [merged-clean${item.pruned ? ", pruned" : ""}] ${item.branch ?? "(detached)"} (${item.root}) — PR #${item.mergedPr?.number}${item.pruneError ? ` (prune failed: ${item.pruneError})` : ""}`
+        ),
+        ...mergedDirty.map(
+          (item) =>
+            `- [merged-dirty] ${item.branch ?? "(detached)"} (${item.root}) — PR #${item.mergedPr?.number} has uncommitted changes`
+        ),
+      ];
+
+      await artifact.write(
+        "worktree-hygiene.json",
+        JSON.stringify(summary, null, 2)
+      );
+      await feed.post({
+        artifact,
+        caption: lines.join("\n"),
+        title:
+          reclaimable.length === 0 && mergedDirty.length === 0
+            ? `Worktrees clean (${statuses.length})`
+            : `Worktree hygiene: ${reclaimable.length} reclaimable, ${mergedDirty.length} merged-dirty`,
+      });
+
+      return summary;
     });
-
-    return summary;
   });
 
 export const worktreeHygieneSchedule = schedule(
-  worktreeHygiene({}, { prune: false })
+  worktreeHygiene.with({ prune: false })
 ).at({ hour: 9 });

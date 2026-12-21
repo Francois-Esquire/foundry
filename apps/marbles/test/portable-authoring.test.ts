@@ -17,6 +17,7 @@ import {
   monitor,
   observe,
   prompt,
+  run,
   sandbox,
   schedule,
   skills,
@@ -81,7 +82,7 @@ function stubRuntime(workspaceId: string): InstanceRuntime & {
 describe("portable authoring and export-based registration", () => {
   it("constructs pure declarations with zero global catalog mutation", () => {
     const build = step("build").do(() => "ok");
-    const deploy = workflow("deploy", build());
+    const deploy = workflow("deploy").next(build);
     const reviewer = agent({ prompt: "Review code." });
     const extended = reviewer.extend({ provider: "codex" });
     const repo = workspace({ path: "./repo" });
@@ -124,7 +125,7 @@ describe("portable authoring and export-based registration", () => {
   });
 
   it("infers names from exports, keeps sequential synthetic scopes distinct, and handles module namespaces", () => {
-    const one = step().do(() => 1);
+    const one = workflow().do(() => 1);
     const base = agent({ prompt: "Review." });
     const fast = base.extend({ provider: "codex" });
 
@@ -414,7 +415,7 @@ export default defineConfig({ include: ["daily.ts"] });
       ping = step("ping").do(() => "pong");
       scheduled = new Promise<unknown>((done, fail) => {
         setTimeout(() => {
-          ping.run().then(done, fail);
+          run.invoke(ping).then(done, fail);
         }, 25);
       });
       await paused;
@@ -435,7 +436,7 @@ export default defineConfig({ include: ["daily.ts"] });
       releaseEngine(beta);
     });
 
-    await expect(unrelated.run()).rejects.toThrow(AMBIGUOUS_WORKSPACE);
+    await expect(run.invoke(unrelated)).rejects.toThrow(AMBIGUOUS_WORKSPACE);
     await expect(scheduled).resolves.toBe("ran:alpha");
     expect(alpha.executed).toEqual(["ping"]);
     expect(beta.executed).toEqual([]);
@@ -487,10 +488,10 @@ const boom = step("boom").exec("false");
 const inner = step("inner").do(() => run.id);
 export const check = step("check").do(async () => {
   await import(${JSON.stringify(`${distLib}?copy=2`)});
-  const nestedRunId = await inner.run();
+  const nestedRunId = await run.invoke(inner);
   let instanceofOk = false;
   try {
-    await boom.run();
+    await run.invoke(boom);
   } catch (error) {
     instanceofOk = error instanceof CommandError;
   }
@@ -555,11 +556,11 @@ export const check = step("check").do(async () => {
       );
       writeFileSync(
         join(marblesDir, "main.ts"),
-        `import { step } from "@foundry.sh/marbles";
+        `import { run, step } from "@foundry.sh/marbles";
 import sibling from "sibling";
 import { prefix } from "./_helper";
 const privateHelper = step("private-helper").do(() => prefix);
-export const check = step("check").do(async () => \`\${await privateHelper.run()}:\${sibling.label}\`);
+export const check = step("check").do(async () => \`\${await run.invoke(privateHelper)}:\${sibling.label}\`);
 `
       );
 

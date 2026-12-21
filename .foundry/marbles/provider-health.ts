@@ -26,13 +26,60 @@ interface AccountHealth {
   readonly status: "ok" | "error";
 }
 
-export const probeProviderAvailability = step("probe-provider-availability")
+export const providerHealth = workflow("provider-health")
   .describe(
-    "Check which local and remote model providers are currently available."
+    "Cross-harness provider health check combining model availability probes and account headroom/budget queries."
   )
-  .do(async () => {
-    const probes: readonly [string, string | { readonly provider: string }][] =
-      [
+  .config({ pool: "checks" })
+  .parallel({
+    accounts: step("Check account headroom", async () => {
+      const accounts = usage.list();
+      const results: AccountHealth[] = await Promise.all(
+        accounts.map(async (account): Promise<AccountHealth> => {
+          const { name } = account;
+          const provider = account.provider?.id;
+          try {
+            const [share, budget] = await Promise.all([
+              usage.share(name),
+              usage.budget(name),
+            ]);
+            return {
+              account: name,
+              ...(budget === undefined
+                ? {}
+                : {
+                    budget: {
+                      cap: budget.cap,
+                      currency: budget.currency,
+                      remaining: budget.remaining,
+                      share: budget.share,
+                      spent: budget.spent,
+                    },
+                  }),
+              lowHeadroom:
+                share !== undefined && share < LOW_HEADROOM_THRESHOLD,
+              ...(provider === undefined ? {} : { provider }),
+              ...(share === undefined ? {} : { share }),
+              status: "ok",
+            };
+          } catch (error) {
+            return {
+              account: name,
+              error: error instanceof Error ? error.message : String(error),
+              lowHeadroom: false,
+              ...(provider === undefined ? {} : { provider }),
+              status: "error",
+            };
+          }
+        })
+      );
+      return results;
+    }),
+    availability: step("Probe model availability", async () => {
+      const probes: readonly [
+        string,
+        string | { readonly provider: string },
+      ][] = [
         ["claude-code/sonnet", "claude-code/sonnet"],
         ["claude-code/opus", "claude-code/opus"],
         ["codex", { provider: "codex" }],
@@ -42,105 +89,51 @@ export const probeProviderAvailability = step("probe-provider-availability")
         ["cursor", { provider: "cursor" }],
         ["vercel", { provider: "vercel" }],
       ];
-    return Object.fromEntries(
-      probes.map(([label, selection]) => [label, models.available(selection)])
-    );
-  });
-
-export const queryProviderHeadroom = step("query-provider-headroom")
-  .describe(
-    "Query usage headroom and budget stats across configured provider accounts."
-  )
-  .do(async () => {
-    const accounts = usage.list();
-    const results: AccountHealth[] = await Promise.all(
-      accounts.map(async (account): Promise<AccountHealth> => {
-        const { name } = account;
-        const provider = account.provider?.id;
-        try {
-          const [share, budget] = await Promise.all([
-            usage.share(name),
-            usage.budget(name),
-          ]);
-          return {
-            account: name,
-            ...(budget === undefined
-              ? {}
-              : {
-                  budget: {
-                    cap: budget.cap,
-                    currency: budget.currency,
-                    remaining: budget.remaining,
-                    share: budget.share,
-                    spent: budget.spent,
-                  },
-                }),
-            lowHeadroom: share !== undefined && share < LOW_HEADROOM_THRESHOLD,
-            ...(provider === undefined ? {} : { provider }),
-            ...(share === undefined ? {} : { share }),
-            status: "ok",
-          };
-        } catch (error) {
-          return {
-            account: name,
-            error: error instanceof Error ? error.message : String(error),
-            lowHeadroom: false,
-            ...(provider === undefined ? {} : { provider }),
-            status: "error",
-          };
-        }
-      })
-    );
-    return results;
-  });
-
-export const providerHealth = workflow("provider-health")
-  .describe(
-    "Cross-harness provider health check combining model availability probes and account headroom/budget queries."
-  )
-  .config({ pool: "checks" })
-  .parallel({
-    accounts: queryProviderHeadroom,
-    availability: probeProviderAvailability,
+      return Object.fromEntries(
+        probes.map(([label, selection]) => [label, models.available(selection)])
+      );
+    }),
   })
-  .do(async ({ accounts, availability }) => {
-    const collectedAt = new Date().toISOString();
-    const summaryLines =
-      accounts.length === 0
-        ? [
-            "No usage accounts configured. Run `marbles providers setup --yes` to enable detected providers.",
-          ]
-        : accounts.map((entry) => {
-            if (entry.status === "error") {
-              return `- ${entry.account}: error (${entry.error})`;
-            }
-            const pct =
-              entry.share === undefined
-                ? "n/a"
-                : `${Math.round(entry.share * 100)}% headroom`;
-            const flag = entry.lowHeadroom ? " [LOW]" : "";
-            return `- ${entry.account}: ${pct}${flag}`;
-          });
+  .next(
+    step("Report provider health", async ({ accounts, availability }) => {
+      const collectedAt = new Date().toISOString();
+      const summaryLines =
+        accounts.length === 0
+          ? [
+              "No usage accounts configured. Run `marbles providers setup --yes` to enable detected providers.",
+            ]
+          : accounts.map((entry) => {
+              if (entry.status === "error") {
+                return `- ${entry.account}: error (${entry.error})`;
+              }
+              const pct =
+                entry.share === undefined
+                  ? "n/a"
+                  : `${Math.round(entry.share * 100)}% headroom`;
+              const flag = entry.lowHeadroom ? " [LOW]" : "";
+              return `- ${entry.account}: ${pct}${flag}`;
+            });
 
-    const payload = { accounts, availability, collectedAt };
-    const version = await artifact.write(
-      "provider-health.json",
-      JSON.stringify(payload, null, 2)
-    );
-    const lowCount = accounts.filter((entry) => entry.lowHeadroom).length;
-    await feed.post({
-      artifact: version,
-      caption: summaryLines.join("\n"),
-      title:
-        lowCount > 0
-          ? `Provider health: ${lowCount} low-headroom account(s)`
-          : `Provider health (${accounts.length} account${accounts.length === 1 ? "" : "s"})`,
-    });
+      const payload = { accounts, availability, collectedAt };
+      const version = await artifact.write(
+        "provider-health.json",
+        JSON.stringify(payload, null, 2)
+      );
+      const lowCount = accounts.filter((entry) => entry.lowHeadroom).length;
+      await feed.post({
+        artifact,
+        caption: summaryLines.join("\n"),
+        title:
+          lowCount > 0
+            ? `Provider health: ${lowCount} low-headroom account(s)`
+            : `Provider health (${accounts.length} account${accounts.length === 1 ? "" : "s"})`,
+      });
 
-    return {
-      ...payload,
-      artifactVersion: version.id,
-    };
-  });
+      return {
+        ...payload,
+        artifactVersion: version.id,
+      };
+    })
+  );
 
 export const providerHealthSchedule = schedule(providerHealth).every("6h");

@@ -194,7 +194,7 @@ Source responsibilities and dependency boundaries:
   author wrote runs it as that context (`withinContext`, which leaves a
   run scope inherited from another engine's run): a step's whole
   execution, schemas and body (`lib/definitions/tree.ts`, `materialize`), its retry
-  decision, a launch's input schema and a workflow's setup (`factoryFor`),
+  decision, a launch's input schema (`factoryFor`),
   a host task's body (`lib/runs/index.ts`), each observer (`Delivery`), every
   session the agents manager opens, whichever entry opens it
   (`openSession`: an agent's own function, and each turn's output
@@ -356,14 +356,14 @@ Source responsibilities and dependency boundaries:
   `authoring/catalog.ts`, which is private to Marbles, and may import
   `lib/`, never the reverse. `authoring/runs.ts` is the read-only
   `runs` word, bound per load as `tasks` is; it never starts an engine to
-  answer a read. A definition's `.enqueue(input?, { key }?)` launches it
-  through the engine and resolves once it is queued, with its run's id and
-  `result`. `step.enqueue(name)` and `workflow.enqueue(name)` look the
-  name up in the answering engine's registry (`Engine.definition`, which
-  leaves out monitors) and launch that very definition as its own
-  `.enqueue` would, so keys, replay and pool limits are shared; each
-  refuses the other kind, a load still running, and, in a script no
-  workspace hosts, finds what the script declared in the catalog.
+  answer a read. `run.enqueue(definition, input?, { key }?)` launches a
+  definition through the engine and resolves once it is queued, with its
+  run's id and `result`. `run.enqueue(name)` looks the name up in the
+  answering engine's registry (`Engine.definition`, which leaves out
+  monitors) and launches that very definition the same way, so keys,
+  replay and pool limits are shared; it refuses a load still running,
+  and, in a script no workspace hosts, finds what the script declared in
+  the catalog.
   `Engine.execute` runs direct definitions
   through the same orchestration as named launches; calls inside a step
   become dynamic children in that run. `createEngine` in `src/create.ts`
@@ -603,7 +603,7 @@ layouts, and blocks import no layouts; the import test holds that too. Views in
 Source files configure pools with `export default defineConfig({ pools: { review: 2 }, pool: "review" })`.
 Pool limits are positive integers or `Infinity`. Hosted and script engines use
 limit 4 in `default`; raw engines use 1. Awaiting a launched run holds the
-caller's place; use `.run()` inline or separate pools.
+caller's place; use `run.invoke(...)` inline or separate pools.
 
 The Drizzle stores in `src/database/` are import-portable over `StoreDatabase`.
 They and their transitive imports use no Node built-ins or `@libsql/client`.

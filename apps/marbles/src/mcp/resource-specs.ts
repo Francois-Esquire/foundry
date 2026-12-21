@@ -3,6 +3,10 @@ import { z } from "zod";
 import { ToolRefusal } from "~/mcp/errors";
 import type { RunListQuery } from "~/model/connection";
 import type { CommandWireInput } from "~/process/contract";
+import {
+  type ArtifactInclude,
+  artifactIncludeSchema,
+} from "~/process/contract-schemas";
 
 export type Item = Record<string, unknown>;
 
@@ -402,6 +406,12 @@ export const getInput = z.strictObject({
     .describe(
       "The workspace id, path, or unique directory name (defaults to the active workspace when omitted), definition name, task id, run id, session id, artifact id, or sandbox id."
     ),
+  include: z
+    .array(artifactIncludeSchema)
+    .optional()
+    .describe(
+      'artifact only: extras to add. "blobs" adds each file\'s on-disk blob path as blob.'
+    ),
   resource: z.enum(GET_RESOURCES).describe("What to read."),
   workspace: WORKSPACE_INPUT.describe(
     `${WORKSPACE_DESCRIPTION} Refused for resource workspace; pass the workspace selector as id instead. Optional for task, run, session, artifact, and sandbox (ID-first lookup across known workspaces when omitted).`
@@ -472,6 +482,7 @@ export type GetRequest =
   | {
       readonly fields: readonly string[];
       readonly id: string;
+      readonly include?: readonly ArtifactInclude[];
       readonly resource:
         | "artifact"
         | "definition"
@@ -675,6 +686,9 @@ export function narrowGet(input: GetInput): GetRequest {
   if (input.depth !== undefined && !spec.depth) {
     refuseArgument(`${what} takes no depth; only a task expands subtasks`);
   }
+  if (input.include !== undefined && resource !== "artifact") {
+    refuseArgument(`${what} takes no include; only an artifact has blobs`);
+  }
   const fields = chosenFields(`a ${resource}`, spec, input.fields);
   if (resource === "workspace") {
     if (input.workspace !== undefined) {
@@ -709,7 +723,13 @@ export function narrowGet(input: GetInput): GetRequest {
       ...scoped,
     };
   }
-  return { fields, id: input.id, resource, ...scoped };
+  return {
+    fields,
+    id: input.id,
+    ...(input.include === undefined ? {} : { include: input.include }),
+    resource,
+    ...scoped,
+  };
 }
 
 export function pickFields(

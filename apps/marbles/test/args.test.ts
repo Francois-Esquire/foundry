@@ -125,6 +125,47 @@ describe("parseArgs", () => {
         `${command} list takes no arguments besides --workspace or --all`
       );
     }
+    expect(
+      parseArgs(["artifacts", "get", "id-1", "--file", "docs/a.md", "--all"])
+    ).toMatchObject({
+      action: "get",
+      all: true,
+      command: "artifacts",
+      file: "docs/a.md",
+      id: "id-1",
+    });
+    expect(() => parseArgs(["artifacts", "get", "id-1", "--file"])).toThrow(
+      "--file"
+    );
+    expect(() => parseArgs(["artifacts", "list", "--file", "a.md"])).toThrow(
+      "artifacts: --file goes with get <id>"
+    );
+    expect(() => parseArgs(["runs", "get", "rn-1", "--file", "a.md"])).toThrow(
+      "--file"
+    );
+    expect(
+      parseArgs(["artifacts", "get", "id-1", "--include", "blobs"])
+    ).toMatchObject({ action: "get", id: "id-1", include: "blobs" });
+    expect(() =>
+      parseArgs(["artifacts", "get", "id-1", "--include", "bytes"])
+    ).toThrow('artifacts: --include takes blobs, not "bytes"');
+    expect(() =>
+      parseArgs([
+        "artifacts",
+        "get",
+        "id-1",
+        "--include",
+        "blobs",
+        "--file",
+        "a.md",
+      ])
+    ).toThrow("artifacts get takes --file or --include, not both");
+    expect(() =>
+      parseArgs(["artifacts", "list", "--include", "blobs"])
+    ).toThrow("artifacts: --include goes with get <id>");
+    expect(() =>
+      parseArgs(["runs", "get", "rn-1", "--include", "blobs"])
+    ).toThrow("--include");
   });
 
   it("reads workspaces list and get", () => {

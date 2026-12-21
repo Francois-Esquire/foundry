@@ -10,7 +10,6 @@ import {
   run,
   schedule,
   step,
-  workflow,
 } from "@foundry.sh/marbles";
 import { Catalog } from "@foundry.sh/marbles/lib";
 import { spawn } from "bun";
@@ -48,16 +47,16 @@ it("reuses successful computations by context, source and dependency values", as
   expect(await engine.execute(read, {})).toEqual([{ count: 1 }, { count: 1 }]);
   expect(await engine.execute(read, {})).toEqual([{ count: 1 }, { count: 1 }]);
   expect(calls).toBe(1);
-  let anonymousCalls = 0;
-  const anonymous = () =>
-    step().do(() =>
+  let recountCalls = 0;
+  const recount = () =>
+    step("recount").do(() =>
       durable(() => {
-        anonymousCalls += 1;
-        return anonymousCalls;
+        recountCalls += 1;
+        return recountCalls;
       })
     );
-  expect(await engine.execute(anonymous(), {})).toBe(1);
-  expect(await engine.execute(anonymous(), {})).toBe(1);
+  expect(await engine.execute(recount(), {})).toBe(1);
+  expect(await engine.execute(recount(), {})).toBe(1);
 });
 
 it("collects callback schedules and runs their durable calls", async () => {
@@ -187,18 +186,12 @@ it("retains values across history pruning, database reopen, and overlapping engi
   await third.dispose();
 });
 
-it("establishes contexts for workflow setup, agents and observers after await", async () => {
+it("establishes contexts for agents and observers after await", async () => {
   let calls = 0;
   const compute = () => {
     calls += 1;
     return calls;
   };
-  const leaf = step("leaf").do(() => "done");
-  const flow = workflow("flow").build(async () => {
-    await Promise.resolve();
-    await durable(compute);
-    return leaf();
-  });
   const recipe = agent("recipe", async () => {
     await Promise.resolve();
     const value = await durable(compute);
@@ -207,7 +200,6 @@ it("establishes contexts for workflow setup, agents and observers after await", 
   const seen: number[] = [];
   const engine = testEngine();
   engines.push(engine);
-  engine.define(flow);
   engine.observe(
     TASKS,
     async () => {
@@ -217,17 +209,14 @@ it("establishes contexts for workflow setup, agents and observers after await", 
     { name: "watch" }
   );
   await engine.start();
-  expect(await engine.execute(flow, {})).toBe("done");
-  expect(await engine.execute(flow, {})).toBe("done");
-  expect(calls, "workflow setup reused").toBe(1);
   await engine.agents.session(recipe);
   await engine.agents.session(recipe);
-  expect(calls, "agent reused in its own context").toBe(2);
+  expect(calls, "agent reused in its own context").toBe(1);
   const tasks = new Tasks({ store: engine.taskStore });
   await tasks.create({ title: "one" });
   await tasks.create({ title: "two" });
-  await vi.waitFor(() => expect(seen).toEqual([3, 3]));
-  expect(calls, "observer reused in its own context").toBe(3);
+  await vi.waitFor(() => expect(seen).toEqual([2, 2]));
+  expect(calls, "observer reused in its own context").toBe(2);
 });
 
 it("reuses durable values during real schedule occurrences and monitor callbacks", async () => {
@@ -485,7 +474,7 @@ it("dynamic child retains value across parent retries", async () => {
   const parent = step("parent")
     .config({ retry: { maxAttempts: 2 } })
     .do(async () => {
-      const value = await child.run();
+      const value = await run.invoke(child);
       attempts += 1;
       if (attempts === 1) {
         throw new Error("retry");
@@ -497,30 +486,6 @@ it("dynamic child retains value across parent retries", async () => {
   await engine.start();
   expect(await engine.execute(parent, {})).toBe(1);
   expect(calls).toBe(1);
-});
-it("nested workflow setups isolate sibling contexts", async () => {
-  let calls = 0;
-  const helper = () =>
-    durable(() => {
-      calls += 1;
-      return calls;
-    });
-  const leaf = step("leaf").do(() => 1);
-  const alpha = workflow("alpha").build(async () => {
-    await helper();
-    return leaf();
-  });
-  const beta = workflow("beta").build(async () => {
-    await helper();
-    return leaf();
-  });
-  const last = step("last").do(() => calls);
-  const root = workflow("root").build(() => last({ a: alpha(), b: beta() }));
-  const engine = regressionEngine();
-  engine.define(root);
-  await engine.start();
-  await engine.execute(root, {});
-  expect(calls).toBe(2);
 });
 it("surviving waiter can use captured helpers in the durable execution", async () => {
   const entered = Promise.withResolvers();

@@ -1,0 +1,111 @@
+---
+title: The herd.
+subtitle: Run only what you can look after.
+description: Join build, check, review and the gate into one pipeline, let filed tasks start it, and cap the work in flight at what one person can approve.
+chapter: 10
+stage: Herd
+exercise: Turn on the dispatcher
+practice: Keep changes small and work in flight low.
+topics: [Tasks, Observers, Pools, Review]
+author: Mike Tobia
+published: 2026-12-12
+illustration: /art/marbles.svg
+---
+
+import "./study.css";
+import Practice from "../../../components/notes/practice.astro";
+import MarginNote from "../../../components/notes/margin-note.astro";
+import Figure from "../../../components/notes/figure.astro";
+import InkCode from "../../../components/ink-code.astro";
+import Snippet from "../../../components/marbles-snippet.astro";
+import { Week } from "./week";
+import source from "./herd.txt?raw";
+
+You have run one change by hand, a command at a time. Everything needed to run several at once is already written. What's missing is the part that decides how many.
+
+Starting more agents is the easy half. Each one costs a line of config. The hard half is that everything they finish lands in front of the same person, and that person is you.
+
+## A week with too many builders
+
+Say forty tasks are filed on Monday. Each builder finishes one change a day, and you can read and approve four in an afternoon. Move the slider.
+
+<Figure caption="Each dark marble is a change approved that afternoon. Each outline is one still waiting when you went home." wide>
+  <Week client:load />
+</Figure>
+
+Past four builders, nothing more ships. The extra work just waits, and waiting work goes stale. Branches drift from main. You forget what the task was for. Tick the limit and the same week ships the same number of changes with almost nothing queued.
+
+Then skip Wednesday. Without the limit, a day away costs you a pile. With it, the ranch slows down when you do.
+
+## One pipeline
+
+`ranch` joins the last three notes end to end.
+
+<Snippet passage source={source} start="export const ranch" end="  .next(verdict);" />
+
+A task goes in. `change` builds and checks it, `secondOpinion` reviews it, and `verdict` reads the result.
+
+<Snippet passage source={source} start="const verdict" end="  });" />
+
+A clean change is handed to `deliver`, which stops at [the gate](/field-notes/the-gate/). Anything else goes to `sendBack`.
+
+<Snippet passage source={source} start="async function sendBack" end="}" />
+
+`sendBack` saves the findings on the task and reopens it for another attempt. On the third failure the task is tagged `needs-owner` and stays active, so it keeps its place in the count below until you deal with it. Three tries is enough to tell that the builder isn't going to get there alone.
+
+A run can also fail before it reaches a verdict. The provider isn't signed in, or the checkout can't be created, and a step throws. Nothing later in the pipeline runs after that, so an observer picks it up from outside.
+
+<Snippet passage source={source} start="export const onFailure" end=");" />
+
+`onFailure` hears about every failed run, picks out the `ranch` ones and sends the task back the same way. A crash counts as an attempt. Without it the task would stay active with nothing working on it, and it would hold a place in the count for good.
+
+<MarginNote label="Keyed" side="left">
+  `deliver` is queued under a key made from the commit. Queue the same commit twice and Marbles keeps one. The dispatcher keys each run by task and claimed revision. A reopened task has a new revision, so it runs again.
+</MarginNote>
+
+## Two limits
+
+The first limit is a **[pool](https://francois-esquire.github.io/foundry/marbles/core/configuration#concurrency-pools)**. It caps how many `ranch` runs execute at the same moment. Add it to `.foundry/marbles/index.ts`.
+
+<InkCode code={'import { defineConfig } from "@foundry.sh/marbles";\n\nexport default defineConfig({\n  pools: { builds: 2 },\n});'} />
+
+Two builders at once is plenty for a laptop and one reader.
+
+The second limit lives in the dispatcher, and it is the one that matters.
+
+<Snippet passage source={source} start="export const dispatch" end="});" />
+
+Before starting anything, `dispatch` counts the ranch tasks that are already active. That count includes changes waiting at your gate. If four are in flight, it starts none, however many are ready. Stop approving and the ranch stops building.
+
+The `claim` call comes first. It marks the task active against the revision the dispatcher read, and only a successful claim queues a run. If the task was edited or cancelled in between, the claim is refused and nothing starts.
+
+## Turn on the dispatcher
+
+With the pool in `index.ts`, save the file as `.foundry/marbles/herd.ts`. Then delete the counting observer from `bell.ts`, since this one takes its place.
+
+<Snippet source={source} download="herd.ts" />
+
+Run **`marbles start`**, then file two small tasks with `file-task` from [The bell](/field-notes/the-bell/). You don't trigger anything. Watch the runs arrive.
+
+```sh
+marbles runs
+marbles tasks list
+```
+
+When a change comes through clean, the approval shows up in the dashboard Feed. Leave it there for a while and file a few more tasks. Count how many start.
+
+<Practice title="Keep changes small and work in flight low.">
+  A small change is quick to build, quick to check and quick to read. It also fails small. When a reviewer objects to a forty line diff, the builder has one thing to fix. When it objects to a four hundred line diff, the next attempt is a new four hundred lines.
+
+  Work in flight is everything started and not yet shipped. It is the number to watch, more than how many agents you run or how fast they are. Every unfinished change is a branch drifting from main and a decision you still owe.
+
+  Set the limit from your side of the gate. How many changes can you read properly in a day? Start there, and raise it only after a week in which the queue at the gate stayed empty.
+</Practice>
+
+## Where to draw the line
+
+Builders on this ranch never share a checkout, and they don't talk to each other. Each task has its own branch and its own worktree. They coordinate through tasks, which is slower than chatter and much easier to audit.
+
+That holds while tasks are independent. Two tasks that edit the same file will both pass on their own and then conflict at the gate. When you can see that coming, file the second task with a dependency on the first, and it won't be ready until the first is complete. The [tasks reference](https://francois-esquire.github.io/foundry/marbles/core/tasks) covers dependencies.
+
+Don't raise the pool to clear a backlog. A backlog at the gate means you are the constraint, and more builders make it longer. Either the changes are too big to read quickly, or the checks are letting through things you then have to catch by eye. Fix whichever it is.

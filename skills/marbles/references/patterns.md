@@ -2,21 +2,22 @@
 
 Focused, real-world patterns for composing Marbles automations. Every top-level
 declaration meant for Marbles to register uses `export const` (or
-`export default defineConfig(...)` for config).
+`export default defineConfig(...)` for config). For mistakes that cause load
+errors and replay bugs, see "Rules that bite" in `SKILL.md`.
 
 ## Contents
 
 1. [Workspace layout with `.foundry/marbles/index.ts`](#workspace-layout-with-foundrymarblesindexts)
-2. [Passing a branch + commit SHA between steps](#passing-a-branch--commit-sha-between-steps)
-3. [Versioned artifacts and Feed reports](#versioned-artifacts-and-feed-reports)
-4. [Ask-first human approvals](#ask-first-human-approvals)
-5. [Continuing an agent session across steps or runs](#continuing-an-agent-session-across-steps-or-runs)
-6. [Structured outputs with `ai`'s `Output`](#structured-outputs-with-ais-output)
-7. [Monitors that launch workflows](#monitors-that-launch-workflows)
-8. [Task-driven outer loop (`tasks` + `observe` + `run`)](#task-driven-outer-loop-tasks--observe--run)
-9. [Dynamic routing with `models` and `usage`](#dynamic-routing-with-models-and-usage)
-10. [Sandboxed verification](#sandboxed-verification)
-11. [Anti-patterns](#anti-patterns)
+2. [Writing a workflow as a chain or as one body](#writing-a-workflow-as-a-chain-or-as-one-body)
+3. [Passing a branch + commit SHA between steps](#passing-a-branch--commit-sha-between-steps)
+4. [Artifacts and Feed reports](#artifacts-and-feed-reports)
+5. [Ask-first human approvals](#ask-first-human-approvals)
+6. [Continuing an agent session across steps or runs](#continuing-an-agent-session-across-steps-or-runs)
+7. [Structured outputs with `ai`'s `Output`](#structured-outputs-with-ais-output)
+8. [Monitors that launch workflows](#monitors-that-launch-workflows)
+9. [Task-driven outer loop (`tasks` + `observe` + `run`)](#task-driven-outer-loop-tasks--observe--run)
+10. [Dynamic routing with `models` and `usage`](#dynamic-routing-with-models-and-usage)
+11. [Sandboxed verification](#sandboxed-verification)
 
 ---
 
@@ -34,28 +35,79 @@ Keep workspace-wide settings in `index.ts`, reusable non-registered helpers in
 └── release.ts        # export default defineConfig({ pool: "deploy" }) + exported workflows/triggers
 ```
 
-```ts
-// .foundry/marbles/index.ts
-import { defineConfig } from "@foundry.sh/marbles";
-import { vercel } from "@foundry.sh/marbles/providers/vercel";
+`api.md` ("Workspace Config") has the `index.ts` fields and an example.
 
-export default defineConfig({
-  pools: { default: 4, review: 2, deploy: 1 },
-  providers: [vercel],
-  exclude: ["drafts/"],
-});
+---
+
+## Writing a workflow as a chain or as one body
+
+Use a chain when the stages are fixed. A step with no `.input(schema)` receives
+the previous stage's result: the workflow input for the first stage, the record
+of branch results after `.parallel({ ... })`.
+
+```ts
+import { run, step, workflow } from "@foundry.sh/marbles";
+import { z } from "zod";
+
+export const prComment = workflow("pr-comment")
+  .input(z.object({ pr: z.number().int() }))
+  .next(
+    step("Read diff", ({ pr }) => run.exec(["gh", "pr", "diff", String(pr)]))
+  )
+  .next(
+    step("Post comment", (diff) => ({
+      body: `Diff is ${diff.stdout.length} characters.`,
+    }))
+  );
+
+export const checks = workflow("checks")
+  .parallel({
+    lint: step("Lint", () => run.exec(["bun", "run", "lint"])),
+    tests: step("Tests")
+      .config({ retry: { maxAttempts: 2 } })
+      .do(() => run.exec(["bun", "run", "test"])),
+  })
+  .next(
+    step("Verdict", ({ lint, tests }) => ({
+      passed: lint.exitCode + tests.exitCode === 0,
+    }))
+  );
 ```
+
+Use one body when the flow branches or loops. Awaiting a step inside the body
+runs it as a child step with no input, and the launch input stays in scope:
+
+```ts
+export const prCommentBody = workflow("pr-comment-body")
+  .input(z.object({ dryRun: z.boolean().default(false), pr: z.number().int() }))
+  .do(async ({ dryRun, pr }) => {
+    const diff = await step("Read diff", () =>
+      run.exec(["gh", "pr", "diff", String(pr)])
+    );
+    const body = `Diff is ${diff.stdout.length} characters.`;
+    if (dryRun) {
+      return { posted: false };
+    }
+    await step("Post comment", () =>
+      run.exec(["gh", "pr", "comment", String(pr), "--body", body])
+    );
+    return { posted: true };
+  });
+```
+
+`api.md` ("`workflow` and composition") lists the full rules for what each stage
+receives.
 
 ---
 
 ## Passing a branch + commit SHA between steps
 
-A worktree is removed when `withWorktree` returns. Pass a branch name **and**
+A worktree is removed when the `worktree.create` body returns. Pass a branch name **and**
 its commit SHA to downstream steps so reviews and approvals pin an immutable
 revision:
 
 ```ts
-import { agent, run, step, workspace } from "@foundry.sh/marbles";
+import { agent, run, step, worktree } from "@foundry.sh/marbles";
 import { z } from "zod";
 
 export const implementer = agent({
@@ -68,8 +120,7 @@ export const implement = step("implement")
   .output(z.object({ branch: z.string(), revision: z.string() }))
   .do(({ task }) => {
     const branch = `task/${run.id}`;
-    return workspace.current.git.withWorktree({ base: "main", branch }, async () => {
-      // Sessions and run.exec inside withWorktree inherit the worktree as cwd
+    return worktree.create({ base: "main", branch }, async () => {
       const session = await implementer.session();
       await session.generate(`${task}\n\nCommit when done.`);
       const revision = (await run.exec(["git", "rev-parse", "HEAD"])).stdout.trim();
@@ -78,13 +129,16 @@ export const implement = step("implement")
   });
 ```
 
+Sessions and `run.exec` inside the body use the worktree as their working
+directory.
+
 ---
 
-## Versioned artifacts and Feed reports
+## Artifacts and Feed reports
 
-Declare an `artifact` once so each run adds a new version. Use
-`feed.artifact(...)` to write the version and post it to the Feed in one call,
-and `latest()` to read the previous run's output:
+Declare an `artifact` once so every run writes to the same one. Use
+`artifact.write(...)` to write it, `feed.post(...)` to post it to the
+Feed, and `latest()` to read the previous run's output:
 
 ```ts
 import { artifact, feed, step } from "@foundry.sh/marbles";
@@ -100,14 +154,18 @@ export const publish = step("publish")
   .do(async ({ findings, exitCode }) => {
     const previous = await (await weeklyReport.latest())?.text("report.md");
     const body = `${findings}\n\nTests: ${exitCode}`;
-    const version = await feed.artifact(
-      weeklyReport,
-      { "report.md": body },
-      { body, title: previous ? "Updated weekly report" : "Initial weekly report" }
-    );
-    return version.id;
+    await artifact.write(weeklyReport, { "report.md": body });
+    await feed.post({
+      artifact: weeklyReport,
+      caption: body,
+      title: previous ? "Updated weekly report" : "Initial weekly report",
+    });
   });
 ```
+
+To verify what a run wrote, find the artifact with `marbles artifacts list`
+and read the file with `marbles artifacts get <id> --file report.md`. Feed
+posts are not in that list.
 
 ---
 
@@ -166,13 +224,15 @@ export const draft = step("draft")
   });
 
 export const revise = step("revise")
-  .input(z.object({ first: z.object({ draft: z.string(), session: sessionRef }) }))
-  .do(async ({ first }) => {
-    const session = await writer.session({ session: first.session });
+  .input(z.object({ draft: z.string(), session: sessionRef }))
+  .do(async ({ session: earlier }) => {
+    const session = await writer.session({ session: earlier });
     return (await session.generate("Tighten it by a third.")).text;
   });
 
-export const write = workflow("write", revise({ first: draft({}, { brief: "Release notes" }) }));
+export const write = workflow("write")
+  .next(draft.with({ brief: "Release notes" }))
+  .next(revise);
 ```
 
 ---
@@ -207,11 +267,12 @@ export const audit = step("audit").do(async () => {
 
 ## Monitors that launch workflows
 
-Always export the monitor (`export const ...`) and return a **childless locked
-node** from `.do(...)` to trigger a run:
+Always export the monitor (`export const ...`). Pass `.do(...)` a step, a
+workflow, or `target.with({ ...input })` to launch it on every change. When the
+input depends on the change, pass a handler and launch with `run.enqueue(...)`:
 
 ```ts
-import { feed, monitor, step } from "@foundry.sh/marbles";
+import { feed, monitor, run, step } from "@foundry.sh/marbles";
 import { z } from "zod";
 
 export const indexDocs = step("index-docs")
@@ -224,9 +285,9 @@ export const indexDocs = step("index-docs")
 export const docsWatcher = monitor("docs/**/*.md")
   .name("docs-watch")
   .every("5m")
-  .do(({ change }) => {
+  .do(async ({ change }) => {
     if (change.kind !== "files" || change.added.length === 0) return;
-    return indexDocs({}, { paths: change.added.map((f) => f.path) });
+    await run.enqueue(indexDocs, { paths: change.added.map((f) => f.path) });
   });
 ```
 
@@ -276,7 +337,7 @@ export const handleTask = step("handle-task")
 
 export const workTask = workflow("work-task")
   .input(z.object({ taskId: z.string() }))
-  .build(({ taskId }) => handleTask({}, { taskId }));
+  .next(handleTask);
 
 export const dispatchReady = observe(tasks, async () => {
   const inFlight = await run.list({
@@ -300,6 +361,23 @@ export const dispatchReady = observe(tasks, async () => {
     throw error;
   }
 });
+```
+
+`dispatchReady` observes every task change because finishing one task is what
+frees the next. When a tag marks a stage and each task should start one run as
+it enters that stage, pass `tags` instead of comparing `before.tags` and
+`after.tags` by hand. The handler gets only the tasks that gained the tag:
+
+```ts
+export const startReview = observe(
+  tasks,
+  async (event) => {
+    for (const { id } of event.data.tasks) {
+      await run.enqueue("review", { task: id }, { key: `review:${id}` });
+    }
+  },
+  { tags: ["review"] }
+);
 ```
 
 ---
@@ -357,26 +435,3 @@ export const testInSandbox = step("test-in-sandbox")
     return result.exitCode;
   });
 ```
-
----
-
-## Anti-patterns
-
-- **Forgetting `export const` on triggers/observers/workflows.** Bare
-  `schedule(...)`, `monitor(...).do(...)`, and `observe(...)` statements are not
-  registered and emit a load warning.
-- **Putting `include` / `exclude` outside `.foundry/marbles/index.ts`.**
-  Workspace filtering is rejected in any loaded non-index module (excluded
-  siblings are never imported).
-- **Returning live handles or non-JSON values.** Never return a `Session`,
-  `SandboxHandle`, worktree directory path, `Date`, or `Map` from a step.
-- **Side effects before `run.ask.*`.** Code before `run.ask.*` runs again on replay; put
-  non-repeatable effects after the ask or in a child step.
-- **Branching on live values around managed calls.** Changing the call order of
-  `agent.session`, `sandbox.start`, or `run.ask.*` based on `Date.now()` or live
-  state breaks replay. Branch on recorded `input` instead.
-- **Doing work inside `workflow().build(...)`.** Tree builder setup is not
-  durable and runs on every resume — only construct and return the locked tree
-  there. Put durable inline work in `.do(...)` or a `step().do(...)`.
-- **Scheduling a tree with children directly.** Wrap it in an exported
-  `workflow("name", tree)` first.

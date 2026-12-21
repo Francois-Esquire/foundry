@@ -65,9 +65,10 @@ removes it on terminal settlement.
 _Avoid_: Worktree attachment (overloads **Workspace attachment**).
 
 **Workflow sandbox**:
-The single shared container provisioned for an active run attempt, mounting the
-**active checkout** and shared across every step, agent session, and command in
-that attempt. An ephemeral workflow sandbox is released when a run suspends and
+The container provisioned for an active run attempt, mounting the **active
+checkout** and shared by every step, agent session, and command in that attempt
+that does not configure a sandbox of its own. A step with its own sandbox
+setting gets a separate container, or none under `sandbox: false`. An ephemeral workflow sandbox is released when a run suspends and
 re-provisioned against the preserved checkout on resume, whereas a persistent
 sandbox reconnects to its live container.
 

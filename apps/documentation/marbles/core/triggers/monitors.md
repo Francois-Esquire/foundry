@@ -4,7 +4,8 @@ description: Poll workspace file globs or HTTP endpoints with Marbles monitor, d
 ---
 
 `monitor` polls either a file glob (relative to the workspace root) or an HTTP
-URL and invokes `.do(handler)` whenever the observed content changes.
+URL. Whenever the observed content changes, it launches the step or workflow
+given to `.do(target)`, or calls the handler given to `.do(handler)`.
 
 ## File monitors
 
@@ -75,14 +76,15 @@ export const bunReleases = monitor(
 
 ## Launch work from a change
 
-Return a childless locked node of a named step or workflow to launch it when
-the change matters (or return `undefined` to launch nothing):
+A monitor launches work the way a [schedule](/marbles/core/triggers/schedules)
+does. Pass `.do(...)` a named step, a named workflow, or
+`target.with({ ...input })`, and it is launched on every detected change:
 
 ```ts
 import { monitor, step, workspace } from "@foundry.sh/marbles";
 
 export const inventory = step("markdown-inventory").do(async () => ({
-  files: (await workspace.current.files()).filter((f) =>
+  files: (await workspace.files()).filter((f) =>
     f.path.endsWith(".md")
   ).length,
 }));
@@ -90,20 +92,46 @@ export const inventory = step("markdown-inventory").do(async () => ({
 export const docsWatch = monitor("**/*.md")
   .name("docs-watch")
   .every("1m")
-  .do(({ files }) => {
-    if (files?.modified.length) {
-      return inventory();
+  .do(inventory);
+```
+
+Input is given as values, as in `.do(deploy.with({ env: "staging" }))`. A
+function passed to `.with(...)` is rejected. The launch is persisted until its
+start succeeds. A crash between starting and acknowledging can redeliver it, so
+keep external effects idempotent. A launched run that fails later is not
+relaunched for the same observation.
+
+When the launch depends on the change, pass a handler and launch from it with
+`run.enqueue(...)`:
+
+```ts
+import { monitor, run, step } from "@foundry.sh/marbles";
+import { z } from "zod";
+
+export const audit = step("audit")
+  .input(z.object({ paths: z.array(z.string()) }))
+  .do(({ paths }) => paths.length);
+
+export const sourceWatch = monitor("src/**/*.ts")
+  .name("source")
+  .do(async ({ files }) => {
+    const paths = files?.modified.map((file) => file.path) ?? [];
+    if (paths.length > 0) {
+      await run.enqueue(audit, { paths });
     }
   });
 ```
 
-Returning a bare definition (`return inventory`) does not launch it. Lock it
-first (`return inventory()` or `return deploy({}, { env: "staging" })`).
-
-A pending launch is persisted until start succeeds. A crash between starting
-and acknowledging can redeliver the launch, so keep external effects
-idempotent. A launched run that fails later is not relaunched for the same
-observation.
+A handler's return value launches nothing. Returning or awaiting a step or
+workflow in a handler is an error that names the fix: pass it to `.do(...)`
+directly, or call `run.enqueue(...)`. A handler that is retried gets back the
+runs it already enqueued. A handler that launches with `run.enqueue(...)` may
+launch again if the process dies before the poll is saved. When a duplicate
+would matter, pass `run.enqueue(...)` a `{ key }` that names the change, such as
+a file checksum or a release tag, because one key is one run for as long as
+that run is kept. Use `.do(target)` when no logic is needed. Do not await an enqueued run's `result` in a handler, because
+the poll holds its place in the pool while it waits. Use `run.invoke(...)` to
+run something inline and wait for it.
 
 ## Feed the backlog instead
 

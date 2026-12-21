@@ -26,7 +26,7 @@ test("a step definition that only ran inside another workflow says where its usa
     const session = await reviewer.session();
     return (await session.generate("shared")).text;
   });
-  const flow = workflow("flow").build(() => shared({}));
+  const flow = workflow("flow").next(shared);
   const engine = await startEngine({
     collect: [reviewer, shared, flow],
     print: () => undefined,

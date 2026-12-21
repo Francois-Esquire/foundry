@@ -17,7 +17,7 @@ Claude Code and Codex perform model turns. Disk-backed run files, schedule recor
 observations, and agent sessions carry context between invocations. Step
 bodies stay ordinary TypeScript.
 
-- **Composition.** steps with typed input and output, locked into trees that
+- **Composition.** steps with typed input and output, composed to
   run in series or in parallel, named as workflows.
 - **Observation.** file and HTTP change detection on a cadence, with handlers
   that can start a workflow.

@@ -30,4 +30,5 @@ const changedPackage = step("changed-package").do(async () => {
 
 export const checkChanged = workflow("check-changed")
   .next(changedPackage)
-  .next(checks, (dir) => ({ dir }));
+  .next(step("Package directory", (dir) => ({ dir })))
+  .next(checks);

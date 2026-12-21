@@ -46,6 +46,7 @@ export interface Current {
   readonly cwd: string;
   readonly environment?: RunEnvironment;
   readonly frame: Frame;
+  readonly onAwaitStep?: () => void;
   readonly run: (definition: AnyDefinition, input: unknown) => Promise<unknown>;
   readonly scope: RunScope;
   readonly stepContext?: StepContext;
@@ -61,8 +62,6 @@ function scoped<T>(variable: ContextVariable<T>) {
 }
 
 export const current = scoped(ambient.currentRun);
-
-export const setupCounters = scoped(ambient.setupCounters);
 
 export function workingDirectory(fallback: string): string {
   return current.getStore()?.cwd ?? fallback;

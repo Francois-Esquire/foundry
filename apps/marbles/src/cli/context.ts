@@ -23,7 +23,7 @@ export interface CliIo {
   readonly diagnose: (line: string) => void;
   readonly print: (line: string) => void;
   readonly stderr: (text: string) => void;
-  readonly stdout: (text: string) => void;
+  readonly stdout: (text: string | Uint8Array) => void;
 }
 
 export interface CliContext {
@@ -69,7 +69,7 @@ export function defaultCliIo(): CliIo {
     stderr(text: string) {
       process.stderr.write(text);
     },
-    stdout(text: string) {
+    stdout(text: string | Uint8Array) {
       process.stdout.write(text);
     },
   };

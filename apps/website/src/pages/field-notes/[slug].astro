@@ -11,6 +11,7 @@ import {
   noteUrl,
   numberOf,
   publishedNotes,
+  stageNames,
 } from "../../notes";
 import { libraries } from "../../site";
 import "../../styles/notes.css";
@@ -41,7 +42,7 @@ const sections = [
     <header class:list={["cover",{"panoramic":panorama}]}>
       <div class="wrap">
         <div>
-          <a class="back text-link" href={`/field-notes/#${stage.toLowerCase()}`}><Arrow /> Field Notes <span class="folio"> / {numberOf(note)} · {stage}</span></a>
+          <a class="back text-link" href={`/field-notes/#${stage.toLowerCase()}`}><Arrow /> Field Notes <span class="folio"> / {numberOf(note)} · {stageNames[stage]}</span></a>
           <h1>{title} {subtitle && <em>{subtitle}</em>}</h1>
           <p class="deck">{description}</p>
         </div>
@@ -62,7 +63,7 @@ const sections = [
               <strong><a href="/marbles/">Marbles</a></strong>: install the CLI, wire up your first workspace, and browse the workflow reference.
             </li>
             <li>
-              <strong><a href="/prompts/">Prompts</a></strong>: compose portable prompts and skills that render cleanly across Claude Code, Codex, and Pi.
+              <strong><a href="/prompts/">Prompts</a></strong>: compose portable prompts and skills that render in each harness’s own syntax.
             </li>
             <li>
               <strong><a href="/tools/">Tools &amp; Libraries</a></strong>: inspect the underlying TypeScript packages ({libraries.map((library, index) => (

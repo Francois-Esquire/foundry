@@ -45,7 +45,7 @@ export function definitionIdOf(definition: AnyDefinition): string {
     definition.kind === "step" ? definition.fn : definition.setup;
   if (typeof source !== "function") {
     throw new Error(
-      `workflow.results: anonymous ${definition.kind} target must be a step or workflow definition`
+      "workflow.results: a target with no name must be a workflow definition"
     );
   }
   return `${definition.kind}:${sha256HexSync(source.toString()).slice(0, 16)}`;

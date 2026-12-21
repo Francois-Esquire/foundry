@@ -475,26 +475,6 @@ export class Git implements WorkspaceGit {
     cut.add(worktree);
     return worktree;
   }
-
-  async withWorktree<T>(
-    options: WorktreeOptions,
-    body: (worktree: Worktree) => Promise<T>
-  ): Promise<T> {
-    const worktree = await this.worktree(options);
-    let bodyFailed = false;
-    try {
-      return await body(worktree);
-    } catch (error) {
-      bodyFailed = true;
-      throw error;
-    } finally {
-      if (bodyFailed) {
-        await worktree.remove().catch(() => undefined);
-      } else {
-        await worktree.remove();
-      }
-    }
-  }
 }
 
 export class Worktree extends Git implements WorkspaceWorktree {

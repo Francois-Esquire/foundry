@@ -1,34 +1,7 @@
-import type { AnyDefinition, StepRecord } from "~/lib/definitions";
+import type { AnyDefinition, BoundDefinition } from "~/lib/definitions";
+import { isBoundDefinition, isDefinition } from "~/lib/definitions";
 
 export type Empty = Record<string, never>;
-
-export const BOUND_DEFINITION = Symbol.for("marbles.definition.bound");
-
-export interface BoundDefinition<R = Empty, O = unknown> {
-  readonly __input?: readonly [R];
-  readonly __output?: O;
-  readonly binding:
-    | {
-        readonly kind: "literal";
-        readonly values: Readonly<Record<string, unknown>>;
-      }
-    | {
-        readonly fn: (
-          input: never
-        ) =>
-          | Readonly<Record<string, unknown>>
-          | Promise<Readonly<Record<string, unknown>>>;
-        readonly kind: "mapper";
-      };
-  readonly definition: AnyDefinition;
-  readonly [BOUND_DEFINITION]: true;
-}
-
-export function isBoundDefinition(value: unknown): value is BoundDefinition {
-  return (
-    typeof value === "object" && value !== null && BOUND_DEFINITION in value
-  );
-}
 
 export type PipelineTarget =
   | {
@@ -44,7 +17,9 @@ export type PipelineTarget =
   | BoundDefinition<unknown, unknown>;
 
 type IsEmptyInput<T> = [keyof T] extends [never]
-  ? true
+  ? [NonNullable<unknown>] extends [T]
+    ? true
+    : false
   : string extends keyof T
     ? [T[string]] extends [never]
       ? true
@@ -123,7 +98,7 @@ export type RemainingInput<R, B> =
         : Simplify<Rem>
       : Empty;
 
-export type TargetInput<T> =
+type TargetInput<T> =
   T extends BoundDefinition<infer R, unknown>
     ? R
     : T extends { readonly __rawInput?: readonly [infer R] }
@@ -139,14 +114,25 @@ export type TargetOutput<T> =
       ? O
       : unknown;
 
-export type TupleOutputs<B extends readonly PipelineTarget[]> = {
-  -readonly [K in keyof B]: TargetOutput<B[K]>;
-};
-
 export type RecordOutputs<B extends Readonly<Record<string, PipelineTarget>>> =
   Simplify<{
     -readonly [K in keyof B]: TargetOutput<B[K]>;
   }>;
+
+type BranchName<T> = T extends { readonly name: infer N extends string }
+  ? N
+  : string;
+
+export type ArgumentRecord<B extends readonly PipelineTarget[]> = {
+  readonly [K in keyof B & `${number}`]: B[K];
+};
+
+export type ArgumentOutputs<B extends readonly PipelineTarget[]> =
+  string extends BranchName<B[number]>
+    ? Record<string, TargetOutput<B[number]>>
+    : Simplify<{
+        [T in B[number] as BranchName<T>]: TargetOutput<T>;
+      }>;
 
 type PrevRecordKeys<PrevO> =
   IsEmptyInput<PrevO> extends true
@@ -168,7 +154,7 @@ type OutputMismatch<PrevO, NextR> =
           : K;
       }[keyof NextR & PrevRecordKeys<PrevO>];
 
-export type UnboundFromPrev<PrevO, NextR> =
+type UnboundFromPrev<PrevO, NextR> =
   IsEmptyInput<NextR> extends true
     ? Empty
     : PrevRecordKeys<PrevO> extends never
@@ -179,82 +165,44 @@ export type UnboundFromPrev<PrevO, NextR> =
           : Simplify<Rem>
         : Empty;
 
-type NonEmptyArrayUnbound<
-  Item extends PipelineTarget,
+type BranchInput<PrevO, Undeclared, T> = Undeclared extends true
+  ? UnboundFromPrev<PrevO, TargetInput<T>>
+  : ChainedInput<PrevO, T>;
+
+type BranchConflict<
+  Acc,
   PrevO,
-> = Item extends unknown
-  ? IsEmptyInput<UnboundFromPrev<PrevO, TargetInput<Item>>> extends true
-    ? never
-    : UnboundFromPrev<PrevO, TargetInput<Item>>
-  : never;
+  Given,
+  Undeclared,
+  T extends PipelineTarget,
+> = Undeclared extends true
+  ? NextConflict<Acc, PrevO, T>
+  : ChainedConflict<Acc, PrevO, T, Given>;
 
-export type TupleConflict<
-  Acc,
-  B extends readonly PipelineTarget[],
-  PrevO = Empty,
-> = B extends readonly []
-  ? never
-  : B extends readonly [
-        infer Head extends PipelineTarget,
-        ...infer Tail extends readonly PipelineTarget[],
-      ]
-    ? OutputMismatch<PrevO, TargetInput<Head>> extends never
-      ? HasConflict<
-          Acc,
-          UnboundFromPrev<PrevO, TargetInput<Head>>
-        > extends never
-        ? TupleConflict<
-            MergeInputs<Acc, UnboundFromPrev<PrevO, TargetInput<Head>>>,
-            Tail,
-            PrevO
-          >
-        : HasConflict<Acc, UnboundFromPrev<PrevO, TargetInput<Head>>>
-      : OutputMismatch<PrevO, TargetInput<Head>>
-    : B extends readonly (infer Item extends PipelineTarget)[]
-      ?
-          | OutputMismatch<PrevO, TargetInput<Item>>
-          | HasConflict<Acc, UnboundFromPrev<PrevO, TargetInput<Item>>>
-      : never;
+export type FirstInput<Undeclared, T> = BranchInput<Empty, Undeclared, T>;
 
-export type TupleInputs<
+export type FirstConflict<
   Acc,
-  B extends readonly PipelineTarget[],
-  PrevO = Empty,
-> = B extends readonly []
-  ? Acc
-  : B extends readonly [
-        infer Head extends PipelineTarget,
-        ...infer Tail extends readonly PipelineTarget[],
-      ]
-    ? TupleInputs<
-        MergeInputs<Acc, UnboundFromPrev<PrevO, TargetInput<Head>>>,
-        Tail,
-        PrevO
-      >
-    : B extends readonly (infer Item extends PipelineTarget)[]
-      ? [NonEmptyArrayUnbound<Item, PrevO>] extends [never]
-        ? Acc
-        : MergeInputs<
-            Acc,
-            Simplify<UnionToIntersection<NonEmptyArrayUnbound<Item, PrevO>>>
-          >
-      : Acc;
+  Given,
+  Undeclared,
+  T extends PipelineTarget,
+> = BranchConflict<Acc, Empty, Given, Undeclared, T>;
 
 export type RecordBranchConflict<
   Acc,
   B extends Readonly<Record<string, PipelineTarget>>,
   PrevO = Empty,
+  Given = PrevO,
+  Undeclared = false,
 > =
   | {
-      [K in keyof B]:
-        | OutputMismatch<PrevO, TargetInput<B[K]>>
-        | HasConflict<Acc, UnboundFromPrev<PrevO, TargetInput<B[K]>>>;
+      [K in keyof B]: BranchConflict<Acc, PrevO, Given, Undeclared, B[K]>;
     }[keyof B]
   | {
       [K1 in keyof B]: {
         [K2 in keyof B]: HasConflict<
-          UnboundFromPrev<PrevO, TargetInput<B[K1]>>,
-          UnboundFromPrev<PrevO, TargetInput<B[K2]>>
+          BranchInput<PrevO, Undeclared, B[K1]>,
+          BranchInput<PrevO, Undeclared, B[K2]>
         >;
       }[keyof B];
     }[keyof B];
@@ -262,97 +210,115 @@ export type RecordBranchConflict<
 type NonEmptyRecordUnbound<
   B extends Readonly<Record<string, PipelineTarget>>,
   PrevO,
+  Undeclared,
 > = {
   [K in keyof B]: IsEmptyInput<
-    UnboundFromPrev<PrevO, TargetInput<B[K]>>
+    BranchInput<PrevO, Undeclared, B[K]>
   > extends true
     ? never
-    : UnboundFromPrev<PrevO, TargetInput<B[K]>>;
+    : BranchInput<PrevO, Undeclared, B[K]>;
 }[keyof B];
 
 export type RecordInputs<
   Acc,
   B extends Readonly<Record<string, PipelineTarget>>,
   PrevO = Empty,
-> = [NonEmptyRecordUnbound<B, PrevO>] extends [never]
+  Undeclared = false,
+> = [NonEmptyRecordUnbound<B, PrevO, Undeclared>] extends [never]
   ? Acc
   : MergeInputs<
       Acc,
-      Simplify<UnionToIntersection<NonEmptyRecordUnbound<B, PrevO>>>
+      Simplify<UnionToIntersection<NonEmptyRecordUnbound<B, PrevO, Undeclared>>>
     >;
 
 export interface InputConflictError<K extends PropertyKey> {
   readonly __error: readonly ["Conflicting or incompatible input key", K];
 }
 
-export type NextConflict<Acc, PrevO, T extends PipelineTarget> =
+type NextConflict<Acc, PrevO, T extends PipelineTarget> =
   | OutputMismatch<PrevO, TargetInput<T>>
   | HasConflict<Acc, UnboundFromPrev<PrevO, TargetInput<T>>>;
 
-export type SequenceConflict<
+type NotRecord<T> = T extends
+  | readonly unknown[]
+  | ((...args: never[]) => unknown)
+  ? T
+  : T extends object
+    ? never
+    : T;
+
+export type IsRecordType<T> = unknown extends T
+  ? true
+  : [NotRecord<T>] extends [never]
+    ? true
+    : false;
+
+type MismatchedKeys<Given, Needed> = {
+  [K in keyof Needed]-?: K extends keyof Given
+    ? [Given[K]] extends [Needed[K]]
+      ? string extends keyof Given
+        ? undefined extends Needed[K]
+          ? never
+          : K
+        : never
+      : K
+    : undefined extends Needed[K]
+      ? never
+      : K;
+}[keyof Needed];
+
+type RecordSupplies<Given, Needed> =
+  IsRecordType<Given> extends true
+    ? IsEmptyInput<Needed> extends true
+      ? true
+      : [
+            Given extends unknown ? MismatchedKeys<Given, Needed> : never,
+          ] extends [never]
+        ? true
+        : false
+    : false;
+
+type NeededFromPrevious<T> = T extends {
+  readonly __rawInput?: readonly [infer P];
+  readonly input?: undefined;
+  readonly kind: "step";
+}
+  ? { readonly value: IsEmptyInput<P> extends true ? unknown : P }
+  : T extends BoundDefinition<infer R, unknown>
+    ? "input" extends keyof T
+      ? { readonly record: R }
+      : never
+    : never;
+
+type PreviousSupplies<Given, Need> = Need extends { readonly value: infer P }
+  ? [Given] extends [P]
+    ? true
+    : false
+  : Need extends { readonly record: infer R }
+    ? RecordSupplies<Given, R>
+    : true;
+
+export type ChainedInput<PrevO, T> = [NeededFromPrevious<T>] extends [never]
+  ? UnboundFromPrev<PrevO, TargetInput<T>>
+  : Empty;
+
+export type ChainedConflict<
   Acc,
   PrevO,
-  S extends readonly PipelineTarget[],
-> = S extends readonly [
-  infer Head extends PipelineTarget,
-  ...infer Tail extends readonly PipelineTarget[],
-]
-  ? [NextConflict<Acc, PrevO, Head>] extends [never]
-    ? SequenceConflict<
-        MergeInputs<Acc, UnboundFromPrev<PrevO, TargetInput<Head>>>,
-        TargetOutput<Head>,
-        Tail
-      >
-    : NextConflict<Acc, PrevO, Head>
-  : never;
-
-export type SequenceInputs<
-  Acc,
-  PrevO,
-  S extends readonly PipelineTarget[],
-> = S extends readonly [
-  infer Head extends PipelineTarget,
-  ...infer Tail extends readonly PipelineTarget[],
-]
-  ? SequenceInputs<
-      MergeInputs<Acc, UnboundFromPrev<PrevO, TargetInput<Head>>>,
-      TargetOutput<Head>,
-      Tail
-    >
-  : Acc;
-
-export type SequenceOutput<
-  PrevO,
-  S extends readonly PipelineTarget[],
-> = S extends readonly [
-  ...(readonly PipelineTarget[]),
-  infer Last extends PipelineTarget,
-]
-  ? TargetOutput<Last>
-  : PrevO;
-
-export type PipelineMapper = (
-  results: unknown,
-  input: Readonly<Record<string, unknown>>
-) =>
-  | Readonly<Record<string, unknown>>
-  | Promise<Readonly<Record<string, unknown>>>;
+  T extends PipelineTarget,
+  Given = PrevO,
+> = [NeededFromPrevious<T>] extends [never]
+  ? NextConflict<Acc, PrevO, T>
+  : unknown extends Given
+    ? never
+    : PreviousSupplies<Given, NeededFromPrevious<T>> extends true
+      ? never
+      : "previous result";
 
 export type PipelineStage =
   | {
-      readonly kind: "do";
-      readonly sourceText: string;
-      readonly step: StepRecord<Readonly<Record<string, unknown>>, unknown>;
-      readonly takesResults: boolean;
-    }
-  | {
       readonly kind: "next";
-      readonly mapper?: PipelineMapper;
       readonly target: PipelineTarget;
-    }
-  | {
-      readonly branches: readonly PipelineTarget[];
-      readonly kind: "parallel-array";
     }
   | {
       readonly branches: Readonly<Record<string, PipelineTarget>>;
@@ -360,15 +326,7 @@ export type PipelineStage =
     };
 
 export function isPipelineTarget(value: unknown): value is PipelineTarget {
-  if (isBoundDefinition(value)) {
-    return true;
-  }
-  return (
-    (typeof value === "function" ||
-      (typeof value === "object" && value !== null)) &&
-    "kind" in value &&
-    (value.kind === "step" || value.kind === "workflow")
-  );
+  return isBoundDefinition(value) || isDefinition(value);
 }
 
 export function unwrapTarget(target: PipelineTarget): AnyDefinition {

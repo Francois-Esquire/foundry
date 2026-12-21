@@ -54,12 +54,12 @@ it("admits a pool in FIFO order, one at a time by default", async () => {
   );
 });
 
-it.each(["anonymous", "registered"] as const)(
-  "direct calls to a %s definition share queue admission and durable records",
+it.each(["unregistered", "registered"] as const)(
+  "direct calls to a %s step share queue admission and durable records",
   async (kind) => {
     const started: number[] = [];
     const release = gate();
-    const definition = (kind === "registered" ? step("direct") : step())
+    const definition = step("direct")
       .input(z.object({ n: z.number() }))
       .do(async (input) => {
         started.push(input.n);

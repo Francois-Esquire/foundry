@@ -5,7 +5,7 @@ import { thisProcess } from "@foundry/lib/node/process-identity";
 import { createQueueClient } from "@foundry/queue/client";
 import type { QueueStoreService } from "@foundry/queue/store";
 import { MemoryTaskStore } from "@foundry/tasks/store/memory";
-import { feed, run, step } from "@foundry.sh/marbles";
+import { feed, run, step, workflow } from "@foundry.sh/marbles";
 import { Effect } from "effect";
 import { expect, it, vi } from "vitest";
 import { MemoryWorkspaceRecords } from "~/lib/events/records";
@@ -403,11 +403,7 @@ it("does not cancel a followed run after teardown if its state lookup resolves l
     started.resolve();
     await new Promise(() => undefined);
   });
-  engine.define({
-    kind: "workflow",
-    name: "followed",
-    setup: () => hold({}),
-  });
+  engine.define(workflow("followed").next(hold));
   await engine.start();
   try {
     const launched = await engine.launch("followed", {});

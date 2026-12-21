@@ -28,29 +28,29 @@ The MIT-licensed libraries behind it live in this repository.
 
 Write a code review as a TypeScript workflow in `.foundry/marbles/`. A step can run your tests, ask a coding agent to read the diff, or pause for approval. [Marbles](apps/marbles/README.md) keeps the run history on disk.
 
-Run a workflow once from the CLI or leave the daemon running for schedules and monitors. Use the terminal dashboard to inspect runs and approvals, or trigger work from an MCP client.
+Run a workflow once from the CLI or leave the daemon running for schedules and monitors. Use the terminal dashboard to inspect runs and approvals, or trigger work from an MCP client. Save this as `.foundry/marbles/assess.ts`:
 
 ```ts
-// .foundry/marbles/assess.ts
 import { agent, artifact, feed, monitor, step } from "@foundry.sh/marbles";
 
 export const brief = artifact({ name: "brief", type: "text/markdown" });
 export const triage = agent({ provider: "codex", prompt: "Check incidents." });
 
-export const assess = step("assess").do(async () => {
+export const assess = step("assess", async () => {
   const { text } = await triage.generate("Check log.");
-  await feed.artifact(brief, { "brief.md": text });
+  await artifact.write(brief, { "brief.md": text });
+  await feed.post({ artifact: brief, title: "Incident brief" });
 });
 
-export const watch = monitor("incidents.md").every("1m").do(() => assess());
+export const watch = monitor("incidents.md").every("1m").do(assess);
 ```
 
 ### What you do by hand → In Marbles
 
 | By hand | In Marbles |
 | --- | --- |
-| Run lint, tests, and ask an agent to review a diff | Compose three steps under `verdict.parallel(...)` |
-| Try an agent edit in an isolated checkout | `workflow().config({ worktree: true })` or `workspace.current.git.withWorktree(...)` |
+| Run lint, tests, and ask an agent to review a diff | Compose three steps with `workflow().parallel({ ... }).next(verdict)` |
+| Try an agent edit in an isolated checkout | `workflow().config({ worktree: true })` or `worktree.create(...)` |
 | Switch harnesses when Claude's weekly quota runs low | `usage.share("claude-code")` + `reviewer.extend({ provider })` |
 | Pause before a risky push or release | `await run.ask.approval({ title })` |
 | Resume a long agent conversation across runs | `await reviewer.session({ session: ref })` |

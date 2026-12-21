@@ -17,9 +17,6 @@ Inside any step, callback schedule, or helper function called by one:
 | `run.path` | `null` | Step path segments (e.g. `["release", "review"]`) |
 | `run.signal` | `null` | `AbortSignal` that aborts when the step is cancelled, paused, or times out |
 | `run.cwd` | `null` | Active working directory (tracks worktrees automatically) |
-| `run.workspace` | `null` | Active `WorkspaceHandle` |
-| `run.worktree` | `null` | Active `WorkspaceWorktree` when inside a worktree |
-| `await run.sandbox()` | `null` | Shared `SandboxHandle` for this run (lazily started) |
 | `run.session` | `null` | Active agent `SessionRef`, when running inside a session frame |
 | `run.sessions` | Empty collection | Live tracked sessions (`.list()`, `.get(id)`, `.byAgent(...)`, `.active()`) |
 | `run.stats` | Zeroed stats | Live token, turn, cost, agent, and session totals |
@@ -67,8 +64,8 @@ const { id, result } = await run.enqueue(
 );
 ```
 
-See [Run, enqueue, or lock](/marbles/core/workflows#run-enqueue-or-lock) for
-when to lock, invoke, or enqueue.
+See [Run, enqueue, or nest](/marbles/core/workflows#run-enqueue-or-nest) for
+when to nest, invoke, or enqueue.
 
 ## Streaming and aborting (`run.stream`, `run.abort`)
 

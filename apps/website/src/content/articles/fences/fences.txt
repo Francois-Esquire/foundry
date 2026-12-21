@@ -1,0 +1,27 @@
+import { prompt, run, sandbox, step } from "@foundry.sh/marbles";
+import { reviewer, reviewRules } from "./rules";
+
+export const fencedReview = step("fenced-review")
+  .config({ profile: "read-only" })
+  .do(async () => {
+    const diff = await run.exec(["git", "diff", "HEAD"]);
+    const reply = await reviewer.generate(
+      prompt`${reviewRules} Review this diff.\n\n${diff.stdout}`
+    );
+    return reply.text;
+  });
+
+export const pen = sandbox({
+  access: "copy-on-write",
+  mount: ".",
+  network: "none",
+});
+
+export const scratch = step("scratch").do(async () => {
+  if (!pen.diff) {
+    throw new Error("This step needs a copy-on-write mount.");
+  }
+  await run.exec(["sh", "-c", "date > stamp.txt"], { sandbox: pen });
+  const { added, modified } = await pen.diff();
+  return { added, modified };
+});

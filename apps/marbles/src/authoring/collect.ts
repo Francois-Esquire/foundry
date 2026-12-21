@@ -1,5 +1,6 @@
 import type { Output } from "ai";
 import type { AnyDefinition, LockedNode } from "~/lib/definitions";
+import { isDefinition } from "~/lib/definitions";
 import type { MonitorRecord } from "~/lib/definitions/registry";
 import type {
   AgentLike,
@@ -20,7 +21,6 @@ import {
   isAgent,
   isArtifactDefinition,
   isDeclarationItem,
-  isDefinition,
   isModuleNamespace,
   isModuleSource,
   isMonitorRecord,
