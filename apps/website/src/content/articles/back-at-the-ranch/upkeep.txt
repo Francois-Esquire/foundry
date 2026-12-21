@@ -15,7 +15,7 @@ export const outdated = step("outdated").do(async () => {
     throw new Error(result.stderr || "bun outdated failed with no output.");
   }
   const version = await report.write({ "outdated.txt": result.stdout });
-  await feed.post({ artifact: version, title: "Outdated dependencies" });
+  await feed.post({ artifact: report, title: "Outdated dependencies" });
   return { version: version.id };
 });
 
