@@ -73,15 +73,19 @@
     "dist/**/*.d.ts",
     "dist/migrations/**",
     "CHANGELOG.md",
-    "LICENSE.vendors"
+    "LICENSE.vendors",
+    "llms.txt",
+    "skills/marbles/**/*.md"
   ],
   "scripts": {
-    "build": "rm -rf dist && bun run db:generate && tsdown",
-    "clean": "rm -rf dist .cache .turbo coverage src/database/migrations/bundled.ts",
+    "build": "rm -rf dist && bun run db:generate && tsdown && bun scripts/prepare-distribution.ts --bundle",
+    "clean": "rm -rf dist .cache .turbo coverage src/database/migrations/bundled.ts llms.txt skills",
     "db:check": "bun drizzle.generate.ts --check",
     "db:generate": "bun drizzle.generate.ts",
     "db:release": "bun drizzle.generate.ts --write --release",
     "dev": "bun run --no-env-file --watch src/cli.ts",
+    "knowledge:check": "bun scripts/prepare-distribution.ts --check",
+    "knowledge:sync": "bun scripts/prepare-distribution.ts --sync",
     "mcp": "bun run --no-env-file src/cli.ts mcp",
     "prepack": "bun run build",
     "start": "bun run --no-env-file src/cli.ts",

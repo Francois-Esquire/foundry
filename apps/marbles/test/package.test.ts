@@ -5,7 +5,9 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -32,6 +34,11 @@ import { expect, test } from "vitest";
 import { initializeDatabase } from "~/database/open";
 import { DatabaseProviderStore } from "~/database/providers";
 import { stateDatabase } from "~/layout";
+import {
+  apiProblems,
+  readPublicExports,
+  renderExportIndex,
+} from "../scripts/knowledge";
 import { type TestHome, testHome } from "./helpers/home";
 import { rawMcpSession, strayLines } from "./helpers/mcp-stdio";
 import { openTerminal } from "./helpers/screen";
@@ -1110,6 +1117,224 @@ if (vercelProvider.id !== vercel.id) throw new Error("defineProvider returns its
     ).toContain("[step] packed-summary");
   } finally {
     rmSync(standalone, { force: true, recursive: true });
+    rmSync(consumer, { force: true, recursive: true });
+  }
+}, 180_000);
+
+const KNOWLEDGE = [
+  "llms.txt",
+  "skills/marbles/SKILL.md",
+  "skills/marbles/references/API.md",
+  "skills/marbles/references/configuration.md",
+  "skills/marbles/references/operations.md",
+  "skills/marbles/references/patterns.md",
+  "skills/marbles/references/primitives.md",
+  "skills/marbles/references/recipes/component-factory.md",
+  "skills/marbles/references/recipes/evaluation.md",
+  "skills/marbles/references/recipes/skill-evolution.md",
+  "skills/marbles/references/recipes/software-factory.md",
+  "skills/marbles/references/troubleshooting.md",
+];
+const PACKED_FILE =
+  /^(?:package\.json|README\.md|LICENSE(?:\.vendors)?|CHANGELOG\.md|llms\.txt|bin\/marbles|dist\/.+\.(?:js|d\.ts)|dist\/migrations\/.+\.(?:sql|json)|skills\/marbles\/.+\.md)$/;
+const TARBALL_BUDGET_BYTES = 2_000_000;
+const KNOWLEDGE_BUDGET_BYTES = 400_000;
+const PRIVATE_TEXT =
+  /\/Users\/|\/home\/[a-z]|sk-[A-Za-z0-9]{20}|ghp_[A-Za-z0-9]{20}|AKIA[0-9A-Z]{16}|PRIVATE KEY/;
+const MARKDOWN_LINK = /\]\(([^)\s]+)\)/g;
+const EXTERNAL_LINK = /^(?:https?:|mailto:|#)/;
+const TS_EXAMPLE = /```(?:ts|tsx|typescript)\n([\s\S]*?)```/g;
+const MARBLES_IMPORT = /from\s+["']@foundry\.sh\/marbles/;
+const RELATIVE_IMPORT = /from\s+["']\.\.?\//;
+const EXAMPLE_SOURCES = [
+  "skills/marbles/SKILL.md",
+  "skills/marbles/references/API.md",
+  "skills/marbles/references/patterns.md",
+  "skills/marbles/references/recipes/",
+];
+
+function unresolvedLinks(installed: string, file: string): string[] {
+  const text = readFileSync(join(installed, file), "utf8");
+  return [...text.matchAll(MARKDOWN_LINK)]
+    .map(([, target = ""]) => target)
+    .filter((target) => !EXTERNAL_LINK.test(target))
+    .filter((target) => {
+      const [path = ""] = target.split("#");
+      const resolved = resolve(installed, dirname(file), path);
+      return !(resolved.startsWith(`${installed}/`) && existsSync(resolved));
+    })
+    .map((target) => `${file} -> ${target}`);
+}
+
+function writeExamples(installed: string, directory: string): string[] {
+  mkdirSync(directory, { recursive: true });
+  return KNOWLEDGE.filter((file) =>
+    EXAMPLE_SOURCES.some((source) => file.startsWith(source))
+  ).flatMap((file) =>
+    [...readFileSync(join(installed, file), "utf8").matchAll(TS_EXAMPLE)]
+      .map(([, code = ""]) => code)
+      .filter(
+        (code) => MARBLES_IMPORT.test(code) && !RELATIVE_IMPORT.test(code)
+      )
+      .map((code, index) => {
+        const example = join(
+          directory,
+          `${file.replaceAll("/", "-").replace(".md", "")}-${index}.ts`
+        );
+        writeFileSync(example, code);
+        return example;
+      })
+  );
+}
+
+test("the tarball carries version-matched agent knowledge that works offline", async () => {
+  const consumer = mkdtempSync(join(tmpdir(), "marbles-knowledge-"));
+  try {
+    const archive =
+      process.env.PACKAGE_TARBALL ?? join(consumer, "package.tgz");
+    if (!process.env.PACKAGE_TARBALL) {
+      run(
+        "bun",
+        ["pm", "pack", "--ignore-scripts", "--filename", archive],
+        PACKAGE_ROOT
+      );
+    }
+    const packed = run("tar", ["-tzf", archive], consumer)
+      .trim()
+      .split("\n")
+      .map((entry) => entry.replace("package/", ""));
+    expect(
+      packed.filter((entry) => !PACKED_FILE.test(entry)),
+      "files outside the published set"
+    ).toEqual([]);
+    expect(packed, "bundled knowledge").toEqual(
+      expect.arrayContaining(KNOWLEDGE)
+    );
+    expect(statSync(archive).size, "tarball size").toBeLessThan(
+      TARBALL_BUDGET_BYTES
+    );
+
+    writeFileSync(
+      join(consumer, "package.json"),
+      JSON.stringify({
+        dependencies: {
+          "@foundry.sh/marbles": `file:${archive}`,
+          zod: "^4.4.3",
+        },
+        name: "marbles-knowledge-consumer",
+        packageExtensions: JSON.parse(
+          readFileSync(resolve(REPO_ROOT, "package.json"), "utf8")
+        ).packageExtensions,
+        private: true,
+        type: "module",
+      })
+    );
+    await installFromLockedCache(consumer, REPO_ROOT);
+    const installed = join(consumer, "node_modules/@foundry.sh/marbles");
+    const { version } = JSON.parse(
+      readFileSync(join(installed, "package.json"), "utf8")
+    ) as { version: string };
+    const read = (file: string) => readFileSync(join(installed, file), "utf8");
+
+    expect(read("llms.txt"), "index version").toContain(
+      `# @foundry.sh/marbles ${version}\n`
+    );
+    expect(read("skills/marbles/SKILL.md"), "skill version").toContain(
+      `metadata:\n  version: "${version}"`
+    );
+    expect(
+      KNOWLEDGE.filter(
+        (file) =>
+          file.startsWith("skills/marbles/references/") &&
+          !file.endsWith("/patterns.md") &&
+          !read(file).includes(
+            `> Bundled with @foundry.sh/marbles ${version} for offline use`
+          )
+      ),
+      "references without the version stamp"
+    ).toEqual([]);
+    expect(
+      KNOWLEDGE.reduce((total, file) => total + read(file).length, 0),
+      "knowledge size"
+    ).toBeLessThan(KNOWLEDGE_BUDGET_BYTES);
+    expect(
+      KNOWLEDGE.filter((file) => PRIVATE_TEXT.test(read(file))),
+      "private paths or credentials"
+    ).toEqual([]);
+    expect(
+      KNOWLEDGE.flatMap((file) => unresolvedLinks(installed, file)),
+      "links that do not resolve offline"
+    ).toEqual([]);
+
+    const exports = readPublicExports(installed);
+    const skill = new Map(
+      KNOWLEDGE.filter((file) => file.startsWith("skills/marbles/")).map(
+        (file) => [file.slice("skills/marbles/".length), read(file)] as const
+      )
+    );
+    expect(apiProblems(skill, exports), "documented API").toEqual([]);
+    expect(read("skills/marbles/references/API.md"), "export index").toContain(
+      renderExportIndex(exports)
+    );
+
+    const examples = writeExamples(installed, join(consumer, "examples"));
+    expect(examples.length, "examples found").toBeGreaterThan(10);
+    run(
+      "bun",
+      [
+        resolve(PACKAGE_ROOT, "../../node_modules/typescript/bin/tsc"),
+        "--ignoreConfig",
+        "--noEmit",
+        "--strict",
+        "--skipLibCheck",
+        "--target",
+        "esnext",
+        "--module",
+        "preserve",
+        "--moduleResolution",
+        "bundler",
+        "--types",
+        "node",
+        ...examples,
+      ],
+      consumer
+    );
+
+    const cli = join(consumer, "node_modules/.bin/marbles");
+    const home = testHome();
+    const env = {
+      ...home.env,
+      HOME: home.path,
+      PATH: dirname(process.execPath),
+    };
+    const marbles = (...args: string[]) => run(cli, args, consumer, env);
+    const listing = marbles("docs");
+    expect(listing, "docs").toContain(`Marbles ${version} docs`);
+    expect(listing).toContain("recipes/software-factory");
+    expect(marbles("docs", "api"), "docs api").toContain("## Export index");
+    expect(
+      marbles("docs", "primitives").startsWith("# Primitives\n"),
+      "docs primitives"
+    ).toBe(true);
+    expect(marbles("skill"), "skill").toContain(`marbles skill ${version}:`);
+    expect(marbles("skill", "path").trim(), "skill path").toBe(
+      realpathSync(join(installed, "skills/marbles/SKILL.md"))
+    );
+    expect(marbles("skill", "install"), "skill install").toContain(
+      `Installed marbles skill ${version} (local)`
+    );
+    expect(marbles("skill", "install", "--global"), "global install").toContain(
+      join(home.path, ".claude/skills/marbles")
+    );
+    for (const base of [consumer, home.path]) {
+      for (const folder of [".agents", ".claude"]) {
+        expect(
+          readFileSync(join(base, folder, "skills/marbles/SKILL.md"), "utf8"),
+          `${base} ${folder}`
+        ).toBe(read("skills/marbles/SKILL.md"));
+      }
+    }
+  } finally {
     rmSync(consumer, { force: true, recursive: true });
   }
 }, 180_000);
