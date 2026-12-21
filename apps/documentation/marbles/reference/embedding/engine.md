@@ -91,9 +91,10 @@ name and key (without setting `source`). This entry's `LaunchOptions` is not
 [MCP tools](/marbles/reference/mcp#tools) use `launch` for workflows and one
 registered agent-dispatch step, exposing the handle's `id` as `id` for both.
 
-A run's output is stored with the run. A host that passes results through a
-system with a payload limit can return `launched.id` and read the output later
-with `engine.readRun(id)`.
+A workflow run's output is stored with the run. A host that passes results
+through a system with a payload limit can return `launched.id` and read the
+output later with `engine.readRun(id)`. A task's output comes only from its
+launch result.
 
 The host must keep the engine alive while work executes, handle a rejected
 result promise, and stop/dispose the engine on shutdown. A persisted engine

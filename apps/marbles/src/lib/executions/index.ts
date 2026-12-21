@@ -175,7 +175,9 @@ export class Executions implements ExecutionRuns {
     ]);
     this.#gaps = gapsOf(gaps);
     for (const stored of annexes) {
-      this.#annexes.set(stored.id, this.#parsed(stored));
+      if (stored.revision > (this.#annexes.get(stored.id)?.revision ?? -1)) {
+        this.#annexes.set(stored.id, this.#parsed(stored));
+      }
     }
     const byId = new Map(jobs.map((job) => [job.id, job]));
     const seen = new Set<string>();

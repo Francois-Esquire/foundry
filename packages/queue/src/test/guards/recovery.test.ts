@@ -984,58 +984,66 @@ describe("leases and idling", () => {
     ).toEqual([[result.firstRunId, 2, "complete"]]);
   });
 
-  it("cancelling stops a stale first attempt whose run another worker now holds, and one whose retry this queue would otherwise start", async () => {
-    const elsewhereStore = await memoryStore();
-    const heldElsewhere = await run(
-      withQueue(
-        elsewhereStore,
-        {
-          defaultLimit: 2,
-          leaseHeartbeatMs: 0,
-          leaseTtlMs: 10,
-          syncIntervalMs: 0,
-        },
-        (queue) =>
-          Effect.gen(function* () {
-            const started = yield* Deferred.make<void>();
-            let interrupted = false;
-            yield* queue.register("work", () =>
-              Effect.andThen(
-                Deferred.succeed(started, undefined),
-                Effect.never
-              ).pipe(
-                Effect.onInterrupt(() =>
-                  Effect.sync(() => {
-                    interrupted = true;
-                  })
+  it("cancelling stops a stale first attempt whose retry is queued, one another worker now holds, and one whose retry this queue would otherwise start", async () => {
+    const staleAttempt = async (claimedElsewhere: boolean) => {
+      const elsewhereStore = await memoryStore();
+      return await run(
+        withQueue(
+          elsewhereStore,
+          {
+            defaultLimit: 2,
+            leaseHeartbeatMs: 0,
+            leaseTtlMs: 10,
+            syncIntervalMs: 0,
+          },
+          (queue) =>
+            Effect.gen(function* () {
+              const started = yield* Deferred.make<void>();
+              let interrupted = false;
+              yield* queue.register("work", () =>
+                Effect.andThen(
+                  Deferred.succeed(started, undefined),
+                  Effect.never
+                ).pipe(
+                  Effect.onInterrupt(() =>
+                    Effect.sync(() => {
+                      interrupted = true;
+                    })
+                  )
                 )
-              )
-            );
-            const job = yield* queue.submit({
-              handler: work,
-              policy: { retry: { maxAttempts: 2 } },
-            });
-            yield* Deferred.await(started);
-            yield* TestClock.adjust(20);
-            yield* recoverExpiredLeases(elsewhereStore, { now: 20 });
-            const claimed = yield* claimRun(elsewhereStore, {
-              leaseTtlMs: 1000,
-            });
-            yield* queue.cancel(job.id);
-            const interruptedOnCancel = interrupted;
-            yield* queue.drain();
-            return {
-              active:
-                (yield* queue.pools).find((pool) => pool.name === "default")
-                  ?.active ?? 0,
-              claimedAttempt: claimed?.run.attempt,
-              interruptedOnCancel,
-              job: (yield* queue.getJob(job.id))?.state.kind,
-            };
-          })
-      )
-    );
-    expect(heldElsewhere).toEqual({
+              );
+              const job = yield* queue.submit({
+                handler: work,
+                policy: { retry: { maxAttempts: 2 } },
+              });
+              yield* Deferred.await(started);
+              yield* TestClock.adjust(20);
+              yield* recoverExpiredLeases(elsewhereStore, { now: 20 });
+              const claimed = claimedElsewhere
+                ? yield* claimRun(elsewhereStore, { leaseTtlMs: 1000 })
+                : undefined;
+              yield* queue.cancel(job.id);
+              const interruptedOnCancel = interrupted;
+              yield* queue.drain();
+              return {
+                active:
+                  (yield* queue.pools).find((pool) => pool.name === "default")
+                    ?.active ?? 0,
+                claimedAttempt: claimed?.run.attempt,
+                interruptedOnCancel,
+                job: (yield* queue.getJob(job.id))?.state.kind,
+              };
+            })
+        )
+      );
+    };
+    expect(await staleAttempt(false)).toEqual({
+      active: 0,
+      claimedAttempt: undefined,
+      interruptedOnCancel: true,
+      job: "cancelled",
+    });
+    expect(await staleAttempt(true)).toEqual({
       active: 0,
       claimedAttempt: 2,
       interruptedOnCancel: true,

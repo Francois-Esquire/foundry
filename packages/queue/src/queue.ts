@@ -317,10 +317,9 @@ const makeQueue = (options: QueueOptions) =>
             return;
           }
           const slot =
-            run.state.kind === "running"
-              ? (capacity.slotForLease(run.id, run.state.lease) ??
-                capacity.unsettledSlotForRun(run.id))
-              : undefined;
+            (run.state.kind === "running"
+              ? capacity.slotForLease(run.id, run.state.lease)
+              : undefined) ?? capacity.unsettledSlotForRun(run.id);
           if (slot !== undefined) {
             slot.cancelling ??= { reason };
             slot.cancelWaiters += 1;

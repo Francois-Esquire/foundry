@@ -87,5 +87,6 @@ worker, decides when work runs and when it is retried:
   `{ retry: { maxAttempts: 3 } }`) with attempts remaining—without waiting for
   a new process to start.
 
-Return `launched.id` from the outside system's task when results may be
-large, and read the output later with `runs.get(id)`.
+Return `launched.id` from the outside system's task when a workflow's results
+may be large, and read the output later with `runs.get(id)`. A task's output
+comes only from its launch result.
