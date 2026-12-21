@@ -137,7 +137,7 @@ for a walkthrough of every view.
 | `h` or `Shift+D` / `3` / `m` / `Shift+U` / `d` or `Shift+L` | Go to Dashboard, Runs, Library, Usage, or Diagnostics. |
 | `Shift+F` / `Shift+S` | Open Activity (Feed posts, approvals, and questions) or Settings. |
 | `Enter` | Open the selected run, step, or item (live agent turns render as a thread). |
-| `l` / `r` | Launch the selected step or workflow in Library, or roll a selected schedule now. |
+| `l` / `r` | Launch the opened step or workflow, or roll the opened schedule now. In Library (`m`) press `Enter` on an item first; in Catalog (`Shift+C`), `l` launches the selected definition directly. |
 | `s` / `p` / `k` | Inside a live run: steer, pause or resume, or cancel. |
 | `i` / `d` | Inside a run: jump to its pending Feed prompt, or open Diagnostics logs. |
 | `Shift+W` | Ask the Marbles Wizard; on a failed or blocked run it starts with that run. `Esc` or `Ctrl+C` closes it. |

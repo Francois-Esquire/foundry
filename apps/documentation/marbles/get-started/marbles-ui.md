@@ -33,8 +33,10 @@ Command K:
   what finished.
 - **Runs (`3`).** Runs that need you first, then failures, live work, the
   queue, and history.
-- **Library (`m`).** Every exported step, workflow, and trigger. Press `l` to
-  launch any item; definitions with an `.input()` schema open a form.
+- **Library (`m`).** Every exported step, workflow, and trigger. Press
+  `Enter` to open an item, then `l` to launch it or `r` to roll a schedule;
+  definitions with an `.input()` schema open a form. In Catalog (`Shift+C`),
+  `l` launches the selected step or workflow directly.
 - **Usage (`Shift+U`).** Spend, tokens, cost drivers, and live provider
   limits; `u` opens the run usage breakdown.
 - **Diagnostics (`d`).** Live host and run logs, then Infrastructure and Agent

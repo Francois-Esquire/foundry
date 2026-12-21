@@ -699,10 +699,10 @@ export const deliver = workflow("factory-deliver")
 ### Answer the approval
 
 When verification passes, `factory-deliver` starts and parks on
-`run.ask.approval`. Open `marbles`, press `Shift+F` for the Feed, and read the
+`run.ask.approval`. Open `marbles`, press `Shift+F` for Activity, and read the
 request. It names the branch, the commit, and the artifact version holding
-the test output and review. The verification report sits beside it in the
-Feed. Choose approve or decline, with an optional note.
+the test output and review. The verification report sits beside it in
+Activity. Choose approve or decline, with an optional note.
 
 The parked run waits as long as it needs to. Quitting the dashboard,
 `marbles stop`, or a crash leaves it parked, and the next dashboard shows it

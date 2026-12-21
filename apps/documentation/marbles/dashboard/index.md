@@ -54,9 +54,11 @@ were.
 
 ## Launching and answering work
 
-- **Library (`m`).** Press `l` on any step or workflow to launch it; definitions with a Zod `.input()`
-  schema open an interactive input form. Press `r` on a schedule to roll it
-  immediately without waiting for its next slot.
+- **Library (`m`).** Press `Enter` to open a step, workflow, or schedule,
+  then `l` to launch it or `r` to roll a schedule immediately without waiting
+  for its next slot. Definitions with a Zod `.input()` schema open an
+  interactive input form. In Catalog (`Shift+C`), `l` launches the selected
+  step or workflow without opening it.
 - **Activity (`Shift+F`).** Open an entry with `Enter` in the Feed reader to
   read reports or artifacts
   from [`feed.post`](/marbles/core/runtime/feed).

@@ -131,8 +131,10 @@ that `usage.add` runs inside the step body rather than at module top level so
 Marbles tracks usage automatically in two places:
 
 - **In the dashboard.** Press `u` on the Dashboard view (`Shift+D`) to inspect
-  per-workflow and per-agent spend, token counts, and invocation rankings, or
-  press `Shift+U` for live provider subscription limits and model list prices.
+  per-workflow and per-agent spend, token counts, and invocation rankings.
+  Press `Shift+U` to open Usage, then `Tab` through Cost drivers, Run spend,
+  and Project mix to Provider accounts & limits for live subscription limits
+  and model list prices.
   See [Dashboard / Economics & usage](/marbles/dashboard/economics).
 - **Inside your workflows.** Read `workflow.stats` or `run.stats` from any step
   (`{ sessions, agents, turns, tokens, costUsd?, durationMs }`) and include the
