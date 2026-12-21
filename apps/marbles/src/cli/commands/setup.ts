@@ -145,6 +145,14 @@ function validateSetupTokens(state: ParsedTokens): SetupScope | undefined {
       "setup: --name, --instructions, and --starter are only valid with setup workspace"
     );
   }
+  if (
+    state.starter === "inventory" &&
+    (state.name !== undefined || state.instructions !== undefined)
+  ) {
+    throw new UsageError(
+      "setup: --starter inventory has a fixed name and takes no --name or --instructions"
+    );
+  }
   if (state.status) {
     if (state.action !== "hub") {
       throw new UsageError(

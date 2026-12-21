@@ -154,6 +154,33 @@ describe("marbles setup CLI", () => {
     );
     expect(triageSource).toContain("Keep it short");
 
+    const inventory = captureIo();
+    await runCli(["setup", "workspace", "--starter", "inventory"], undefined, {
+      interactive: false,
+      io: inventory.io,
+    });
+    expect(inventory.stdout()).toContain('Created starter step "inventory"');
+    expect(
+      await readFile(
+        join(workspaceDir, ".foundry", "marbles", "inventory.ts"),
+        "utf8"
+      )
+    ).toContain('run.exec(["ls", "-A"])');
+
+    for (const [args, refusal] of [
+      [["--starter", "inventory", "--name", "x"], "fixed name"],
+      [["--starter", "cloud"], "agent or inventory"],
+    ] as const) {
+      const refused = captureIo();
+      await runCli(["setup", "workspace", ...args], undefined, {
+        interactive: false,
+        io: refused.io,
+      });
+      expect(process.exitCode).toBe(1);
+      expect(refused.stderr()).toContain(refusal);
+      process.exitCode = previousExitCode;
+    }
+
     const removeMcp = captureIo();
     await runCli(["setup", "mcp", "--local", "--remove", "--json"], undefined, {
       interactive: false,
