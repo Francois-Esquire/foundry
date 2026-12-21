@@ -111,7 +111,7 @@ test("first-run setup hub shows detected providers, can be skipped, and re-surfa
     (await providerStoreForState(state).read()).machine;
   const live = openTestCli(home, config, [], dir);
   try {
-    await live.see("Setup Hub");
+    await live.see("Welcome to Marbles");
     await live.see("Codex");
     await live.see(dir);
     await live.send("\x1b");
@@ -123,7 +123,7 @@ test("first-run setup hub shows detected providers, can be skipped, and re-surfa
   const reopened = openTestCli(home, config, [], dir);
   try {
     await reopened.see("Press Enter to enter");
-    expect(await reopened.emitted("Setup Hub")).toBe(false);
+    expect(await reopened.emitted("Welcome to Marbles")).toBe(false);
   } finally {
     await reopened.dispose();
   }
@@ -132,7 +132,7 @@ test("first-run setup hub shows detected providers, can be skipped, and re-surfa
   chmodSync(claude, 0o755);
   const newlyDetected = openTestCli(home, config, [], dir);
   try {
-    await newlyDetected.see("Setup Hub");
+    await newlyDetected.see("Welcome to Marbles");
     await newlyDetected.see("Claude Code");
   } finally {
     await newlyDetected.dispose();
@@ -169,8 +169,8 @@ test("a corrupt settings file lets an unconfigured terminal continue and reopen"
   try {
     const first = openTestCli(home, config, [], dir, false);
     try {
-      await first.see("No providers configured or detected");
-      await first.send("\r");
+      await first.see("No agent provider is ready");
+      await first.send("\x1b");
       await first.see("Press Enter to enter", 0, STARTUP_MS);
       await first.send("\r");
       await first.see("Dashboard");
@@ -218,15 +218,14 @@ test("a missing authoring folder onboards against the Marbles process, which pos
   const file = join(config, "hello.ts");
   const terminal = openTestCli(home, config, []);
   try {
-    await terminal.see("Workspace source", 0, STARTUP_MS);
+    await terminal.see("Welcome to Marbles", 0, STARTUP_MS);
     expect(existsSync(config)).toBe(false);
-    await terminal.send("c");
-    await terminal.see("Created starter step", 0, STARTUP_MS);
+    await terminal.send("j");
+    await terminal.send("y");
+    await terminal.see("Press Enter to enter", 0, STARTUP_MS);
     expect(readFileSync(file, "utf8")).toContain(
       'import { agent, step } from "@foundry.sh/marbles";'
     );
-    await terminal.send("\r");
-    await terminal.see("Press Enter to enter", 0, STARTUP_MS);
     await terminal.send("\r");
     await terminal.see("Dashboard");
     await terminal.send("C");
@@ -249,7 +248,7 @@ test("setup skip leaves the config absent and opens the empty dashboard", async 
   const config = join(dir, "marbles.config.ts");
   const terminal = openTestCli(testHome(), config, []);
   try {
-    await terminal.see("Workspace source", 0, STARTUP_MS);
+    await terminal.see("Welcome to Marbles", 0, STARTUP_MS);
     await terminal.send("\x1b");
     await terminal.see("setup skipped");
     await terminal.send("\r");

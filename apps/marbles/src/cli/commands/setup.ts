@@ -10,6 +10,7 @@ import {
 import { installMcpTarget, removeMcpTarget } from "~/setup/mcp";
 import { applyDetectedProviders } from "~/setup/providers";
 import { installMarblesSkill } from "~/setup/skills";
+import type { StarterKind } from "~/setup/starters";
 import type { McpTargetState, SetupScope, SetupSnapshot } from "~/setup/types";
 import { scaffoldWorkspace } from "~/setup/workspace";
 import { workspaceAt } from "~/state/workspace";
@@ -24,6 +25,7 @@ interface SetupArgs {
   readonly noTui: boolean;
   readonly remove: boolean;
   readonly scope?: SetupScope;
+  readonly starter?: StarterKind;
   readonly status: boolean;
   readonly target?: string;
   readonly yes: boolean;
@@ -38,6 +40,7 @@ interface ParsedTokens {
   name?: string;
   noTui: boolean;
   remove: boolean;
+  starter?: StarterKind;
   status: boolean;
   target?: string;
   yes: boolean;
@@ -56,6 +59,15 @@ function optionValue(flag: string, value: string | undefined): string {
   }
   if (isFlag(value)) {
     throw new UsageError(`setup: ${flag} takes a value, not the flag ${value}`);
+  }
+  return value;
+}
+
+function starterKind(value: string): StarterKind {
+  if (value !== "agent" && value !== "inventory") {
+    throw new UsageError(
+      `setup: --starter takes agent or inventory, not "${value}"`
+    );
   }
   return value;
 }
@@ -91,6 +103,9 @@ function consumeSetupToken(
     case "--instructions":
       state.instructions = optionValue("--instructions", words.next().value);
       return;
+    case "--starter":
+      state.starter = starterKind(optionValue("--starter", words.next().value));
+      return;
     case "--target":
       state.target = optionValue("--target", words.next().value);
       return;
@@ -121,11 +136,13 @@ function validateSetupTokens(state: ParsedTokens): SetupScope | undefined {
     throw new UsageError("setup: --target is only valid with setup mcp");
   }
   if (
-    (state.name !== undefined || state.instructions !== undefined) &&
+    (state.name !== undefined ||
+      state.instructions !== undefined ||
+      state.starter !== undefined) &&
     state.action !== "workspace"
   ) {
     throw new UsageError(
-      "setup: --name and --instructions are only valid with setup workspace"
+      "setup: --name, --instructions, and --starter are only valid with setup workspace"
     );
   }
   if (state.status) {
@@ -180,6 +197,7 @@ function parseSetupArgs(positionals: readonly string[]): SetupArgs {
     noTui: state.noTui,
     remove: state.remove,
     ...(scope === undefined ? {} : { scope }),
+    ...(state.starter === undefined ? {} : { starter: state.starter }),
     status: state.status,
     ...(state.target === undefined ? {} : { target: state.target }),
     yes: state.yes,
@@ -385,7 +403,11 @@ async function runSetupWorkspace(
   const result = await scaffoldWorkspace({
     configPath: snapshot.workspace.configPath,
     draft,
-    skipIfExists: args.name === undefined && args.instructions === undefined,
+    skipIfExists:
+      args.name === undefined &&
+      args.instructions === undefined &&
+      args.starter === undefined,
+    ...(args.starter === undefined ? {} : { starter: args.starter }),
   });
   ctx.output(result, (value) => value.message);
 }
@@ -469,7 +491,7 @@ async function runSetupSkills(ctx: CliContext, args: SetupArgs): Promise<void> {
 
 export const setupCommand = defineCommand({
   flags: {
-    options: new Set(["--name", "--instructions", "--target"]),
+    options: new Set(["--name", "--instructions", "--starter", "--target"]),
     switches: new Set([
       "--status",
       "--yes",
@@ -589,8 +611,9 @@ export const setupCommand = defineCommand({
       summary: "configure detected providers globally or for this workspace",
     },
     {
-      command: "setup workspace [--name <step>]",
-      summary: "scaffold .foundry/marbles/ starter without overwriting files",
+      command: "setup workspace [--starter agent|inventory] [--name <step>]",
+      summary:
+        "scaffold .foundry/marbles/ starter without overwriting files; inventory needs no provider",
     },
     {
       command: "setup mcp [--local | --global] [--target <id>] [--remove]",

@@ -13,6 +13,7 @@ import {
   inputProblem,
   parseInputs,
 } from "~/lib/definitions/inputs";
+import type { StarterKind } from "~/setup/starters";
 import type { McpTargetState, SetupScope, SetupSnapshot } from "~/setup/types";
 import { useAsyncAction } from "~/tui/hooks/use-async-action";
 import { useQuitGuard } from "~/tui/hooks/use-quit-guard";
@@ -30,7 +31,10 @@ export interface SetupHubActions {
   readonly installSkill: (scope: SetupScope) => Promise<string>;
   readonly refresh: () => Promise<SetupSnapshot>;
   readonly removeMcp: (targetId: string) => Promise<string>;
-  readonly scaffoldWorkspace: (draft: SetupDraft) => Promise<string>;
+  readonly scaffoldWorkspace: (
+    draft: SetupDraft,
+    starter?: StarterKind
+  ) => Promise<string>;
   readonly toggleProvider: (
     id: string,
     enabled: boolean,

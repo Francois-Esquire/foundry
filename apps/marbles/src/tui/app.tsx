@@ -22,6 +22,10 @@ import {
   ProviderOnboarding,
   WorkspaceWelcome,
 } from "~/tui/views/onboarding-intro";
+import {
+  type OnboardingResult,
+  OnboardingWizardView,
+} from "~/tui/views/onboarding-wizard";
 import { type SetupHubActions, SetupHubView } from "~/tui/views/setup";
 import { SplashView } from "~/tui/views/splash";
 import type { discoverProviderSetup } from "~/workspace/provider-setup";
@@ -263,26 +267,22 @@ export async function openDashboard(
       readonly actions: SetupHubActions;
       readonly initialSnapshot: SetupSnapshot;
       readonly mode: "onboarding" | "standalone";
-    }): Promise<{
-      readonly completed: boolean;
-      readonly createdDraft?: SetupDraft;
-    }> {
-      let createdDraft: SetupDraft | undefined;
-      return showSetup((finishSetup) =>
-        createElement(SetupHubView, {
+    }): Promise<{ readonly completed: boolean } & OnboardingResult> {
+      let outcome: OnboardingResult = {};
+      return showSetup((finishSetup) => {
+        const props = {
           actions: options.actions,
           initialSnapshot: options.initialSnapshot,
-          mode: options.mode,
           onClose: actions.close,
-          onDone: (result: { readonly createdDraft?: SetupDraft }) => {
-            ({ createdDraft } = result);
+          onDone: (result: OnboardingResult) => {
+            outcome = result;
             finishSetup(true);
           },
-        })
-      ).then((completed) => ({
-        completed,
-        ...(createdDraft === undefined ? {} : { createdDraft }),
-      }));
+        };
+        return options.mode === "onboarding"
+          ? createElement(OnboardingWizardView, props)
+          : createElement(SetupHubView, { ...props, mode: options.mode });
+      }).then((completed) => ({ completed, ...outcome }));
     },
     update(
       snapshot: DashboardSnapshot,
