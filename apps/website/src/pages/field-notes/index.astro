@@ -2,34 +2,24 @@
 import Guide from "../../components/notes/guide.astro";
 import {
   chapterName,
-  type Note,
   noteUrl,
   numberOf,
   publishedNotes,
-  stageNames,
+  stages,
 } from "../../notes";
 
 const notes = await publishedNotes();
-const promises: Record<Note["data"]["stage"], string> = {
-  Change:
-    "A task goes from filed to shipped, and a machine checks it before a model or a person does.",
-  Elsewhere:
-    "The same parts on design and research work. Each note stands alone.",
-  Herd: "Several agents work at once, inside what you can review and afford.",
-  Machine:
-    "Your checks, one agent and its limits, written down as code you can run.",
-};
-const stages = new Set(notes.map((note) => note.data.stage));
+const present = new Set(notes.map((note) => note.data.stage));
 ---
 <Guide>
   <nav class="stage-jumps" slot="stages" aria-label="Parts of the guide">
-    {Array.from(stages, stage=><a href={`#${stage.toLowerCase()}`}>{stageNames[stage]}</a>)}
+    {Array.from(present, stage=><a href={`#${stage.toLowerCase()}`}>{stages[stage].name}</a>)}
   </nav>
-  {Array.from(stages, stage=>(
+  {Array.from(present, stage=>(
     <section class="stage" id={stage.toLowerCase()}>
-      <h2>{stageNames[stage]}</h2>
-      <p>{promises[stage]}</p>
-      <ol aria-label={stageNames[stage]}>
+      <h2>{stages[stage].name}</h2>
+      <p>{stages[stage].promise}</p>
+      <ol aria-label={stages[stage].name}>
         {notes.filter(note=>note.data.stage===stage).map(entry=>(
           <li>
             <a href={noteUrl(entry)}>
