@@ -349,9 +349,14 @@ function wizardAccess(
   local: LocalState,
   args: GlobalFlags,
   signal: AbortSignal,
-  setup: SetupSnapshot
+  initial: SetupSnapshot
 ): WizardAccess {
   const hub = setupHubActionsFor(args, signal);
+  let setup = initial;
+  const refresh = async () => {
+    await local.refreshProviders();
+    setup = await hub.refresh();
+  };
   const openSetup = (section: SetupSection) => {
     hub
       .refresh()
@@ -363,12 +368,12 @@ function wizardAccess(
           mode: "standalone",
         })
       )
-      .then(local.refreshProviders)
+      .then(refresh)
       .catch((error: unknown) =>
         local.report(`[wizard] could not open setup: ${String(error)}`, "warn")
       );
   };
-  const access = { hub, openSetup, refresh: local.refreshProviders, setup };
+  const access = { hub, openSetup, refresh, setup: () => setup };
   return (own) => (own ? access : undefined);
 }
 

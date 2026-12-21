@@ -1,8 +1,11 @@
-import { act } from "react";
+import { act, useState } from "react";
 import { afterEach, expect, test, vi } from "vitest";
+import type { DispatchInfo, RunInfo } from "~/model/connection";
+import type { DashboardSnapshot } from "~/model/dashboard";
 import type { RunActions } from "~/tui/state/run-actions";
 import type { HostedWorkspace } from "~/tui/state/use-dashboard";
 import { GuidedDashboard, type WizardHost } from "~/tui/views/guided-dashboard";
+import { wizardHost } from "~/tui/wizard-host";
 import { FALLBACK_KNOWLEDGE } from "~/wizard/knowledge";
 import { dashboardSnapshot } from "../stories/fixtures/snapshot";
 import {
@@ -19,15 +22,49 @@ afterEach(unmount);
 
 const close = () => undefined;
 const FAILURE_TITLE = "Why `check-api` did not finish";
+const RUN_AGAIN = "Run `check-api` again";
+const KNOWLEDGE = { load: () => Promise.resolve(FALLBACK_KNOWLEDGE) };
+const SWEEP = [
+  "j",
+  "k",
+  "UP",
+  "DOWN",
+  "y",
+  "c",
+  "p",
+  "f",
+  "SPACE",
+  "TAB",
+  "RETURN",
+  "[",
+  "]",
+  "3",
+  "?",
+  "/",
+  "q",
+];
 
 function actions(): RunActions {
   return { cancel: vi.fn(), pause: vi.fn(), resume: vi.fn(), send: vi.fn() };
 }
 
 function host(): WizardHost {
+  return { effects: {}, knowledge: KNOWLEDGE };
+}
+
+function connection() {
+  const dispatched: DispatchInfo = {
+    kind: "workflow",
+    name: "check-api",
+    runId: "run-900",
+    status: "queued",
+  };
+  const settled: RunInfo = { ...dispatched, status: "completed" };
   return {
-    effects: {},
-    knowledge: { load: () => Promise.resolve(FALLBACK_KNOWLEDGE) },
+    cancelRun: vi.fn(() => Promise.resolve(settled)),
+    dispatchAgent: vi.fn(() => Promise.resolve(dispatched)),
+    dispatchWorkflow: vi.fn(() => Promise.resolve(dispatched)),
+    getRun: vi.fn(() => Promise.resolve(settled)),
   };
 }
 
@@ -37,8 +74,20 @@ function hosted(state: HostedWorkspace["state"], error?: string) {
     state,
     workspaces: [
       { config: null, id: "ws-foundry", root: "/repos/foundry", state },
+      { config: null, id: "ws-handbook", root: "/repos/handbook", state },
     ],
   } satisfies HostedWorkspace;
+}
+
+function elsewhere(snapshot: DashboardSnapshot): DashboardSnapshot {
+  return {
+    ...snapshot,
+    runs: snapshot.runs.map((run) =>
+      run.id === "run-103"
+        ? { ...run, workspace: { id: "ws-handbook", name: "handbook" } }
+        : run
+    ),
+  };
 }
 
 async function commandK(ui: Rendered, query: string) {
@@ -47,6 +96,16 @@ async function commandK(ui: Rendered, query: string) {
   await act(async () => ui.mockInput.typeText(query));
   await flush(ui);
   await press(ui, "RETURN");
+}
+
+async function choose(ui: Rendered, explanation: string) {
+  for (let step = 0; step < 8; step += 1) {
+    if (ui.captureCharFrame().includes(explanation)) {
+      return;
+    }
+    await press(ui, "DOWN");
+  }
+  throw new Error(`No proposal explaining "${explanation}"`);
 }
 
 test("opens the Wizard over a failed run, holds the dashboard's keys, and returns to the same run", async () => {
@@ -62,6 +121,8 @@ test("opens the Wizard over a failed run, holds the dashboard's keys, and return
     { height: 40, width: 120 }
   );
   await commandK(ui, "check-api");
+  await press(ui, "]");
+  await press(ui, "]");
   const before = ui.captureCharFrame();
   expect(before, "failed run details").toContain("W wizard");
 
@@ -70,7 +131,7 @@ test("opens the Wizard over a failed run, holds the dashboard's keys, and return
   expect(opened, "run failure").toContain(FAILURE_TITLE);
   expect(opened, "observed error").toContain("Connection refused");
 
-  for (const key of ["j", "k", "y", "c", "p", "3", "?", "/", "q"]) {
+  for (const key of SWEEP) {
     await press(ui, key);
   }
   await act(async () => ui.mockInput.pressKey("k", { ctrl: true }));
@@ -105,7 +166,60 @@ test("opens the Wizard over a failed run, holds the dashboard's keys, and return
   );
 });
 
-test("explains a workspace the daemon failed to load from Command K", async () => {
+test("runs an approved proposal through the workspace connection, and only for its own runs", async () => {
+  const runs = actions();
+  const workspace = connection();
+  const wizard = wizardHost(workspace, KNOWLEDGE);
+  const ui = await mount(
+    <GuidedDashboard
+      actions={runs}
+      hosted={hosted("ready")}
+      onClose={close}
+      snapshot={dashboardSnapshot}
+      wizard={wizard}
+    />,
+    { height: 40, width: 120 }
+  );
+  await commandK(ui, "check-api");
+  await press(ui, "W");
+  expect(await frameWith(ui, RUN_AGAIN), "rerun offered").toContain(RUN_AGAIN);
+  await choose(ui, "Starts one new run of");
+  await press(ui, "y");
+  expect(
+    await frameWith(ui, "Started check-api · run run-900"),
+    "outcome"
+  ).toContain("Started check-api · run run-900");
+  expect(workspace.dispatchWorkflow, "dispatched once").toHaveBeenCalledWith(
+    "check-api",
+    {}
+  );
+  expect(workspace.dispatchWorkflow).toHaveBeenCalledTimes(1);
+  expect(
+    vi.mocked(runs.resume),
+    "not a dashboard resume"
+  ).not.toHaveBeenCalled();
+
+  await unmount();
+  const foreign = await mount(
+    <GuidedDashboard
+      hosted={hosted("ready")}
+      onClose={close}
+      snapshot={elsewhere(dashboardSnapshot)}
+      wizard={wizard}
+    />,
+    { height: 40, width: 120 }
+  );
+  await press(foreign, "g");
+  await commandK(foreign, "check-api");
+  await press(foreign, "W");
+  const shown = await frameWith(foreign, FAILURE_TITLE);
+  expect(shown, "another workspace's run is explained").toContain(
+    FAILURE_TITLE
+  );
+  expect(shown, "but not started from here").not.toContain(RUN_AGAIN);
+});
+
+test("explains a workspace the daemon failed to load from Command K and help", async () => {
   const ui = await mount(
     <GuidedDashboard
       hosted={hosted("failed", "SyntaxError: Unexpected token in index.ts")}
@@ -125,21 +239,42 @@ test("explains a workspace the daemon failed to load from Command K", async () =
   expect(ui.captureCharFrame(), "closed").not.toContain(
     "Why Marbles could not load"
   );
+  await press(ui, "?");
+  await press(ui, "W");
+  expect(
+    await frameWith(ui, "Why Marbles could not load"),
+    "Shift+W from help"
+  ).toContain("Unexpected token");
 });
 
-test("hands a first run straight to its details", async () => {
+test("hands a first run to its details once the run is listed", async () => {
   const focused = vi.fn();
-  const ui = await mount(
-    <GuidedDashboard
-      focusRun="run-103"
-      hosted={hosted("ready")}
-      onClose={close}
-      onFocusRun={focused}
-      snapshot={dashboardSnapshot}
-      wizard={host()}
-    />,
-    { height: 40, width: 120 }
-  );
+  let reveal = () => undefined;
+  function Listing() {
+    const [snapshot, setSnapshot] = useState<DashboardSnapshot>({
+      ...dashboardSnapshot,
+      runs: dashboardSnapshot.runs.filter((run) => run.id !== "run-103"),
+    });
+    reveal = () => {
+      setSnapshot(dashboardSnapshot);
+    };
+    return (
+      <GuidedDashboard
+        focusRun="run-103"
+        hosted={hosted("ready")}
+        onClose={close}
+        onFocusRun={focused}
+        snapshot={snapshot}
+        wizard={host()}
+      />
+    );
+  }
+  const ui = await mount(<Listing />, { height: 40, width: 120 });
+  expect(focused, "waits for the run").not.toHaveBeenCalled();
+  expect(ui.captureCharFrame(), "not yet").not.toContain("W wizard");
+
+  await act(async () => reveal());
+  await flush(ui);
   expect(ui.captureCharFrame(), "the started run").toContain("W wizard");
   expect(focused, "handoff consumed once").toHaveBeenCalledTimes(1);
 });

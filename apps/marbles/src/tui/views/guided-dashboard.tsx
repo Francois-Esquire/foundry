@@ -1,17 +1,20 @@
 import { useKeyboard } from "@opentui/react";
 import { type ComponentProps, useCallback, useMemo, useState } from "react";
 import type { SetupSection, SetupSnapshot } from "~/setup/types";
-import { type WizardOpener, wizardContextFor } from "~/tui/state/wizard";
+import {
+  type WizardOpener,
+  type WizardOpening,
+  wizardOpening,
+} from "~/tui/state/wizard";
 import { DashboardView } from "~/tui/views/dashboard";
 import { WizardOverlay } from "~/tui/views/wizard";
-import type { WizardContext } from "~/wizard/context";
 import type { WizardKnowledgeSource } from "~/wizard/knowledge";
 import type { WizardEffects } from "~/wizard/proposals";
 
 export interface WizardHost {
   readonly effects: WizardEffects;
   readonly knowledge: WizardKnowledgeSource;
-  readonly setup?: SetupSnapshot;
+  readonly setup?: () => SetupSnapshot;
 }
 
 type GuidedDashboardProps = ComponentProps<typeof DashboardView> & {
@@ -34,42 +37,53 @@ function closingFirst(
       };
 }
 
+function scoped(effects: WizardEffects, controlled: boolean): WizardEffects {
+  if (controlled) {
+    return effects;
+  }
+  const { launch: _launch, ...rest } = effects;
+  return rest;
+}
+
 export function GuidedDashboard({
   wizard: host,
   ...props
 }: GuidedDashboardProps) {
-  const [context, setContext] = useState<WizardContext>();
-  const close = useCallback(() => setContext(undefined), []);
+  const [opening, setOpening] = useState<WizardOpening>();
+  const close = useCallback(() => setOpening(undefined), []);
+  const controlled = opening?.controlled ?? true;
   const effects = useMemo(
-    () => host && closingFirst(host.effects, close),
-    [host, close]
+    () => host && scoped(closingFirst(host.effects, close), controlled),
+    [host, close, controlled]
   );
   useKeyboard((key) => {
-    if (context !== undefined && key.ctrl && key.name === "c") {
+    if (opening !== undefined && key.ctrl && key.name === "c") {
       key.preventDefault();
       close();
     }
   });
   const open: WizardOpener | undefined =
     host &&
-    ((request) =>
-      setContext(
-        wizardContextFor(request, {
+    ((request) => {
+      const setup = host.setup?.();
+      setOpening(
+        wizardOpening(request, {
           ...(props.hosted === undefined ? {} : { hosted: props.hosted }),
-          ...(host.setup === undefined ? {} : { setup: host.setup }),
+          ...(setup === undefined ? {} : { setup }),
           snapshot: props.snapshot,
         })
-      ));
+      );
+    });
   return (
     <>
       <DashboardView
         {...props}
         onOpenWizard={open}
-        paused={context !== undefined}
+        paused={opening !== undefined}
       />
-      {context !== undefined && host !== undefined && (
+      {opening !== undefined && host !== undefined && (
         <WizardOverlay
-          context={context}
+          context={opening.context}
           effects={effects}
           knowledge={host.knowledge}
           onClose={close}

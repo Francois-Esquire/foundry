@@ -190,6 +190,20 @@ function contentHeight(
   return Math.max(1, height - statusRows - (prompt ? 2 : 0));
 }
 
+function useRunFocus(
+  snapshot: DashboardSnapshot,
+  focusRun: string | undefined,
+  focus: (id: string) => void
+) {
+  const ready =
+    focusRun !== undefined && snapshot.runs.some((run) => run.id === focusRun);
+  useEffect(() => {
+    if (ready && focusRun !== undefined) {
+      focus(focusRun);
+    }
+  }, [focusRun, ready]);
+}
+
 export function useDashboard({
   bodyHeight: availableHeight = Number.POSITIVE_INFINITY,
   bodyWidth = Number.POSITIVE_INFINITY,
@@ -433,12 +447,10 @@ export function useDashboard({
       }
     };
 
-  useEffect(() => {
-    if (focusRun !== undefined) {
-      send({ id: focusRun, type: "show-run" });
-      onFocusRun?.();
-    }
-  }, [focusRun]);
+  useRunFocus(snapshot, focusRun, (id) => {
+    send({ id, type: "show-run" });
+    onFocusRun?.();
+  });
 
   useKeyboard((key) => {
     if (form !== undefined || overlaid || quit.handleKey(key)) {

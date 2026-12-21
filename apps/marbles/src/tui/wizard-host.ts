@@ -11,7 +11,7 @@ export interface WizardSetupAccess {
   readonly hub: SetupHubActions;
   readonly openSetup: (section: SetupSection) => void;
   readonly refresh: () => Promise<void>;
-  readonly setup: SetupSnapshot;
+  readonly setup: () => SetupSnapshot;
 }
 
 function setupEffects({
@@ -29,13 +29,16 @@ function setupEffects({
       thenRefresh(hub.scaffoldWorkspace(starterFor(kind).draft, kind)),
     enableProviders: (scope, providers) =>
       thenRefresh(hub.applyDetectedProviders(scope, providers)),
-    installSkill: (scope) => hub.installSkill(scope),
+    installSkill: (scope) => thenRefresh(hub.installSkill(scope)),
     openSetup,
   };
 }
 
 export function wizardHost(
-  connection: WorkspaceConnection,
+  connection: Pick<
+    WorkspaceConnection,
+    "cancelRun" | "dispatchAgent" | "dispatchWorkflow" | "getRun"
+  >,
   knowledge: WizardKnowledgeSource,
   access?: WizardSetupAccess
 ): WizardHost {

@@ -32,6 +32,11 @@ export interface WizardScene {
   readonly snapshot: DashboardSnapshot;
 }
 
+export interface WizardOpening {
+  readonly context: WizardContext;
+  readonly controlled: boolean;
+}
+
 const FAILED_LOAD = "The workspace failed to load.";
 
 function stepWhere(
@@ -108,14 +113,22 @@ function runFor(
   );
 }
 
-export function wizardContextFor(
+export function wizardOpening(
   request: WizardRequest,
   scene: WizardScene
-): WizardContext {
+): WizardOpening {
+  const { snapshot } = scene;
   const target = request.trigger === "command-k" ? undefined : request;
   const run =
     target?.trigger === "help"
-      ? target.run && runFor(target.run, scene.snapshot)
-      : target && runFor(target, scene.snapshot);
-  return run ? runContext(run, scene.setup) : workspaceContext(scene);
+      ? target.run && runFor(target.run, snapshot)
+      : target && runFor(target, snapshot);
+  if (run === undefined) {
+    return { context: workspaceContext(scene), controlled: true };
+  }
+  return {
+    context: runContext(run, scene.setup),
+    controlled:
+      (run.workspace?.id ?? snapshot.workspaceId) === snapshot.workspaceId,
+  };
 }
