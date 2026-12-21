@@ -10,10 +10,12 @@ import type {
 import { sourceKey } from "~/lib/events/source";
 import type {
   ClaimResult,
+  DeliveryStore,
   DeliveryTarget,
   ObserverKey,
   OutcomeInput,
 } from "~/lib/events/store";
+import { DEFAULT_LEASE_TTL_MS } from "~/lib/events/store";
 import type { ExecutionContext } from "~/lib/runs/context";
 import { inContext } from "~/lib/runs/context";
 import { current } from "~/lib/runs/scope";
@@ -61,18 +63,22 @@ export interface ObserveOptions {
   readonly types?: readonly string[];
 }
 
-export interface DeliveryOptions {
+export type DeliveryOptions = {
   readonly clock?: DeliveryClock;
   readonly context?: ExecutionContext;
   readonly handlerTimeout?: number | undefined;
+  readonly leaseHeartbeatMs?: number | undefined;
+  readonly leaseTtlMs?: number | undefined;
   readonly parentScope?:
     | (() => string | undefined | Promise<string | undefined>)
     | undefined;
   readonly print: (line: string) => void;
-  readonly records: WorkspaceRecords;
   readonly retention?: number | undefined;
   readonly stopGrace?: number | undefined;
-}
+} & (
+  | { readonly records: WorkspaceRecords; readonly store?: undefined }
+  | { readonly records?: undefined; readonly store: DeliveryStore }
+);
 
 type ClaimedItem = Extract<ClaimResult, { readonly kind: "claimed" }>;
 type Outcome =
@@ -102,16 +108,38 @@ interface PendingOutcome {
   readonly target: DeliveryTarget;
 }
 
+function resolveHeartbeatIntervalMs(
+  leaseTtlMs: number,
+  leaseHeartbeatMs: number | undefined
+): number | undefined {
+  const defaultIntervalMs = Math.max(1, Math.floor(leaseTtlMs / 3));
+  if (leaseHeartbeatMs !== undefined) {
+    if (!Number.isFinite(leaseHeartbeatMs) || leaseHeartbeatMs <= 0) {
+      return undefined;
+    }
+    return leaseHeartbeatMs < leaseTtlMs ? leaseHeartbeatMs : defaultIntervalMs;
+  }
+  return defaultIntervalMs;
+}
+
 export class Delivery {
   readonly #observers: Observer[] = [];
   readonly #context: ExecutionContext | undefined;
-  readonly #records: WorkspaceRecords;
+  readonly #store: DeliveryStore;
+  readonly #claimLease: (
+    now: number,
+    ttlMs: number
+  ) => Promise<string | undefined>;
+  readonly #renewLease: (now: number, ttlMs: number) => Promise<boolean>;
+  readonly #releaseLease: () => Promise<void>;
   readonly #parentScope: DeliveryOptions["parentScope"];
   readonly #print: (line: string) => void;
   readonly #clock: DeliveryClock;
   readonly #retention: number;
   readonly #handlerTimeout: number;
   readonly #stopGrace: number;
+  readonly #leaseTtlMs: number;
+  readonly #leaseHeartbeatMs: number | undefined;
   readonly #stop = new AbortController();
   readonly #idleWaiters = new Set<() => void>();
   readonly #problems = new Map<string, string>();
@@ -119,15 +147,49 @@ export class Delivery {
   readonly #built = ambient.snapshot();
   #claimed = false as boolean;
   #claiming: Promise<void> | undefined;
+  #renewing: Promise<void> | undefined;
   #flushingOutcomes: Promise<void> | undefined;
   #generation = 0;
   #phase: "new" | "starting" | "waiting" | "running" | "stopped" = "new";
   #timer: { cancel(): void } | undefined;
+  #heartbeatTimer: { cancel(): void } | undefined;
   #pruneTimer: { cancel(): void } | undefined;
   #pruning: Promise<void> | undefined;
 
   constructor(options: DeliveryOptions) {
-    this.#records = options.records;
+    const leaseTtlMs = options.leaseTtlMs ?? DEFAULT_LEASE_TTL_MS;
+    if (!Number.isFinite(leaseTtlMs) || leaseTtlMs <= 0) {
+      throw new RangeError(
+        "Delivery: leaseTtlMs must be a positive finite number"
+      );
+    }
+    this.#leaseTtlMs = leaseTtlMs;
+    this.#leaseHeartbeatMs = resolveHeartbeatIntervalMs(
+      leaseTtlMs,
+      options.leaseHeartbeatMs
+    );
+    if (options.store === undefined) {
+      const { records } = options;
+      this.#store = records.deliveries;
+      this.#claimLease = (now, ttlMs) => records.claimDelivery(now, ttlMs);
+      this.#renewLease =
+        records.renewDelivery === undefined
+          ? async (now, ttlMs) =>
+              (await records.deliveries.renewLease(now, ttlMs)) !== null
+          : (now, ttlMs) =>
+              records.renewDelivery?.(now, ttlMs) ?? Promise.resolve(false);
+      this.#releaseLease = () => records.releaseDelivery();
+    } else {
+      const { store } = options;
+      this.#store = store;
+      this.#claimLease = async (now, ttlMs) => {
+        const result = await store.claimLease(now, ttlMs);
+        return result.kind === "claimed" ? undefined : result.holder;
+      };
+      this.#renewLease = async (now, ttlMs) =>
+        (await store.renewLease(now, ttlMs)) !== null;
+      this.#releaseLease = () => store.releaseLease();
+    }
     this.#parentScope = options.parentScope;
     this.#print = options.print;
     this.#context = options.context;
@@ -196,6 +258,7 @@ export class Delivery {
     }
     if (holder === undefined) {
       this.#phase = "running";
+      this.#startHeartbeat(this.#generation);
       this.#startConsumers();
     } else {
       this.#print(
@@ -231,8 +294,10 @@ export class Delivery {
   async stop(options: { readonly grace?: number } = {}): Promise<void> {
     this.#phase = "stopped";
     this.#timer?.cancel();
+    this.#heartbeatTimer?.cancel();
     this.#pruneTimer?.cancel();
     this.#timer = undefined;
+    this.#heartbeatTimer = undefined;
     this.#pruneTimer = undefined;
     const grace = options.grace ?? this.#stopGrace;
     if (grace <= 0) {
@@ -241,6 +306,7 @@ export class Delivery {
     this.#wakeAll();
     try {
       await this.#claiming;
+      await this.#renewing;
       await this.#pruning;
       await this.#flushingOutcomes;
       await Promise.allSettled(
@@ -277,6 +343,7 @@ export class Delivery {
   #isIdle(): boolean {
     return (
       this.#claiming === undefined &&
+      this.#renewing === undefined &&
       this.#flushingOutcomes === undefined &&
       this.#pruning === undefined &&
       this.#observers.every(
@@ -293,6 +360,64 @@ export class Delivery {
       resolve();
     }
     this.#idleWaiters.clear();
+  }
+
+  #startHeartbeat(generation: number): void {
+    this.#heartbeatTimer?.cancel();
+    this.#heartbeatTimer = undefined;
+    if (this.#leaseHeartbeatMs === undefined) {
+      return;
+    }
+    this.#heartbeatTimer = this.#clock.every(this.#leaseHeartbeatMs, () => {
+      if (
+        this.#phase !== "running" ||
+        !this.#claimed ||
+        generation !== this.#generation ||
+        this.#renewing !== undefined
+      ) {
+        return;
+      }
+      this.#renewing = this.#built(() =>
+        current.exit(async () => {
+          try {
+            const kept = await this.#renewLease(
+              this.#clock.now(),
+              this.#leaseTtlMs
+            );
+            if (generation !== this.#generation || this.#phase !== "running") {
+              return;
+            }
+            this.#problems.delete("lease");
+            if (!kept) {
+              this.#lostLease();
+            }
+          } catch (error) {
+            this.#report("lease", `[observe] lease renewal: ${String(error)}`);
+          } finally {
+            this.#renewing = undefined;
+            this.#notifyIdle();
+          }
+        })
+      );
+    });
+  }
+
+  #lostLease(): void {
+    this.#print(
+      "[observe] delivery lease expired or was taken by another engine; waiting to reclaim"
+    );
+    this.#heartbeatTimer?.cancel();
+    this.#heartbeatTimer = undefined;
+    this.#claimed = false;
+    this.#generation += 1;
+    this.#pendingOutcomes.length = 0;
+    if (this.#phase === "running") {
+      this.#phase = "waiting";
+      for (const observer of this.#observers) {
+        observer.dirty = false;
+      }
+      this.#wakeAll();
+    }
   }
 
   #startConsumers(): void {
@@ -322,10 +447,7 @@ export class Delivery {
       }
       let claimed: ClaimResult;
       try {
-        claimed = await this.#records.deliveries.claimNext(
-          o.key,
-          this.#clock.now()
-        );
+        claimed = await this.#store.claimNext(o.key, this.#clock.now());
         this.#problems.delete("poll");
       } catch (error) {
         this.#report("poll", `[observe] ${String(error)}`);
@@ -420,7 +542,7 @@ export class Delivery {
       return;
     }
     try {
-      const released = await this.#records.deliveries.releaseClaim(
+      const released = await this.#store.releaseClaim(
         o.key,
         { id: item.id, scope: item.scope },
         item.attempts,
@@ -451,12 +573,7 @@ export class Delivery {
     const input = this.#outcomeInput(o, item, outcome, now);
     const target: DeliveryTarget = { id: item.id, scope: item.scope };
     try {
-      const saved = await this.#records.deliveries.recordOutcome(
-        o.key,
-        target,
-        input,
-        now
-      );
+      const saved = await this.#store.recordOutcome(o.key, target, input, now);
       if (!saved) {
         this.#dropped(o, "recording its outcome");
       }
@@ -486,7 +603,7 @@ export class Delivery {
         continue;
       }
       try {
-        const saved = await this.#records.deliveries.recordOutcome(
+        const saved = await this.#store.recordOutcome(
           next.key,
           next.target,
           next.outcome,
@@ -548,7 +665,7 @@ export class Delivery {
     ) {
       return;
     }
-    const saved = await this.#records.deliveries.addReceiver(
+    const saved = await this.#store.addReceiver(
       { id: item.id, scope: item.scope },
       target,
       this.#clock.now()
@@ -640,6 +757,8 @@ export class Delivery {
     this.#print(
       `[observe] ${o.key.name} (${o.key.source}): not ${what}: this engine no longer delivers this workspace's changes`
     );
+    this.#heartbeatTimer?.cancel();
+    this.#heartbeatTimer = undefined;
     this.#claimed = false;
     this.#generation += 1;
     this.#pendingOutcomes.length = 0;
@@ -653,15 +772,14 @@ export class Delivery {
   }
 
   async #clearRemovedObservers(): Promise<boolean> {
-    const holder = await this.#records.claimDelivery();
+    const holder = await this.#claimLease(this.#clock.now(), this.#leaseTtlMs);
     if (holder !== undefined) {
       return false;
     }
     this.#claimed = true;
     try {
       if (this.#phase === "starting" || this.#phase === "waiting") {
-        await this.#records.deliveries.syncObservers([], this.#clock.now());
-        return true;
+        return await this.#store.syncObservers([], this.#clock.now());
       }
       return false;
     } finally {
@@ -672,7 +790,7 @@ export class Delivery {
   async #takeControl(
     expect: "starting" | "waiting"
   ): Promise<string | undefined> {
-    const holder = await this.#records.claimDelivery();
+    const holder = await this.#claimLease(this.#clock.now(), this.#leaseTtlMs);
     if (holder !== undefined) {
       return holder;
     }
@@ -681,17 +799,17 @@ export class Delivery {
     try {
       if (this.#phase === expect) {
         const now = this.#clock.now();
-        await this.#records.deliveries
+        await this.#store
           .pruneFailed(now - this.#retention, now)
           .catch((e: unknown) => {
             this.#report("prune", `[observe] cleanup: ${String(e)}`);
           });
         if (this.#phase === expect) {
-          await this.#records.deliveries.syncObservers(
+          const synced = await this.#store.syncObservers(
             this.#observers.map((o) => ({ ...o.key, types: o.types })),
-            now
+            this.#clock.now()
           );
-          ok = this.#phase === expect;
+          ok = synced && this.#phase === expect;
           if (ok) {
             this.#generation += 1;
           }
@@ -706,8 +824,10 @@ export class Delivery {
   }
 
   async #release(): Promise<void> {
+    this.#heartbeatTimer?.cancel();
+    this.#heartbeatTimer = undefined;
     if (this.#claimed) {
-      await this.#records.releaseDelivery();
+      await this.#releaseLease();
       this.#claimed = false;
     }
   }
@@ -764,6 +884,7 @@ export class Delivery {
         "[observe] delivering here: the engine that delivered let go"
       );
       this.#phase = "running";
+      this.#startHeartbeat(this.#generation);
       this.#startConsumers();
     }
   }
@@ -780,7 +901,7 @@ export class Delivery {
       const now = this.#clock.now();
       this.#pruning = this.#built(() =>
         current.exit(() =>
-          this.#records.deliveries.pruneFailed(now - this.#retention, now).then(
+          this.#store.pruneFailed(now - this.#retention, now).then(
             () => {
               this.#problems.delete("prune");
             },

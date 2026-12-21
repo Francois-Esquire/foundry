@@ -87,18 +87,20 @@ export type {
 } from "./events/source";
 export type {
   ClaimResult,
-  DeliveryRecord,
   DeliveryStore,
   DeliveryTarget,
   FailedDelivery,
+  Lease,
+  LeaseResult,
+  MemoryScopeOptions,
   ObserverDeclaration,
-  ObserverDelivery,
   ObserverDeliveryStatus,
   ObserverKey,
+  ObserverStatus,
   ObserverSummary,
   OutcomeInput,
   PersistedObserver,
 } from "./events/store";
-export { MemoryDeliveryStore } from "./events/store";
+export { DEFAULT_LEASE_TTL_MS, MemoryDeliveryStore } from "./events/store";
 export type { RunQuery, RunView } from "./managers/runs";
 export type { ActivityRecord, ActivityStore } from "./sandbox/activities";

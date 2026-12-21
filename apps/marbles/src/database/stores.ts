@@ -27,7 +27,6 @@ import {
   sourceKey,
   WORKSPACES,
 } from "~/lib/events/source";
-import type { OwnerLiveness } from "~/lib/recovery/liveness";
 
 export interface WorkspaceStores {
   readonly artifacts: SqliteArtifactStore;
@@ -137,7 +136,6 @@ const WORKSPACES_KEY = sourceKey(WORKSPACES) ?? "workspaces";
 export interface SqliteWorkspaceStoresOptions {
   readonly blobs?: BlobFiles;
   readonly changes?: ChangeRecorder;
-  readonly liveness?: OwnerLiveness;
   readonly location?: string;
 }
 
@@ -162,12 +160,11 @@ export function assembleSqliteWorkspaceStores(
   scope: string,
   options: SqliteWorkspaceStoresOptions = {}
 ): SqliteWorkspaceStores {
-  const { blobs, liveness, location } = options;
+  const { blobs, location } = options;
   const records = new DatabaseWorkspaceRecords({
     database,
     scope,
     ...(options.changes === undefined ? {} : { changes: options.changes }),
-    ...(liveness === undefined ? {} : { liveness }),
   });
   const { changes } = records;
   const stores = workspaceStores(database, scope, {

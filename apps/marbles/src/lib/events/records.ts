@@ -8,8 +8,8 @@ import {
   TASKS,
   toMarblesEvent,
 } from "~/lib/events/source";
-import type { DeliveryRecord, DeliveryStore } from "~/lib/events/store";
-import { MemoryDeliveryStore } from "~/lib/events/store";
+import type { DeliveryStore } from "~/lib/events/store";
+import { DEFAULT_LEASE_TTL_MS, MemoryDeliveryStore } from "~/lib/events/store";
 import { EmitListeners, RecordsGate } from "./records-gate";
 
 export interface WorkspaceRecords extends DeliveryLease {
@@ -21,12 +21,12 @@ export interface WorkspaceRecords extends DeliveryLease {
 }
 
 export interface DeliveryLease {
-  claimDelivery(): Promise<string | undefined>;
+  claimDelivery(now?: number, ttlMs?: number): Promise<string | undefined>;
   releaseDelivery(): Promise<void>;
+  renewDelivery?(now?: number, ttlMs?: number): Promise<boolean>;
 }
 
 interface MemoryHub {
-  readonly deliveryOwners: Map<string, string>;
   readonly listeners: Map<string, EmitListeners>;
   readonly store: MemoryDeliveryStore;
 }
@@ -51,7 +51,6 @@ function hubOf(backing: MemoryTaskStore): MemoryHub {
   let hub = hubsByStore.get(backing);
   if (hub === undefined) {
     hub = {
-      deliveryOwners: new Map(),
       listeners: new Map(),
       store: new MemoryDeliveryStore(),
     };
@@ -80,7 +79,7 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
   readonly #gate = new RecordsGate();
   readonly #hub: MemoryHub;
   readonly #listeners: EmitListeners;
-  readonly #owner = crypto.randomUUID();
+  readonly #rawDeliveries: DeliveryStore;
   readonly #scope: string;
 
   constructor(options: MemoryWorkspaceRecordsOptions) {
@@ -92,12 +91,11 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
     const hub = hubOf(backing);
     this.#hub = hub;
     this.#listeners = listenersOf(hub, scope);
-    this.deliveries = gated(
-      hub.store.forScope(scope, (receiver) => {
-        hub.listeners.get(receiver)?.emit();
-      }),
-      this.#gate
-    );
+    const rawDeliveries = hub.store.forScope(scope, (receiver) => {
+      hub.listeners.get(receiver)?.emit();
+    });
+    this.#rawDeliveries = rawDeliveries;
+    this.deliveries = gateDeliveryStore(rawDeliveries, this.#gate);
     interface PendingBatch {
       readonly events: readonly MarblesEvent[];
       readonly recordedAt: number;
@@ -175,58 +173,40 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
     };
   }
 
-  claimDelivery(): Promise<string | undefined> {
-    return this.#gate.run(() => {
-      const holder = this.#hub.deliveryOwners.get(this.#scope);
-      if (holder !== undefined && holder !== this.#owner) {
-        return Promise.resolve("another engine in this process");
-      }
-      this.#hub.deliveryOwners.set(this.#scope, this.#owner);
-      return Promise.resolve(undefined);
-    });
+  async claimDelivery(
+    now = Date.now(),
+    ttlMs = DEFAULT_LEASE_TTL_MS
+  ): Promise<string | undefined> {
+    const result = await this.deliveries.claimLease(now, ttlMs);
+    return result.kind === "claimed" ? undefined : result.holder;
+  }
+
+  async renewDelivery(
+    now = Date.now(),
+    ttlMs = DEFAULT_LEASE_TTL_MS
+  ): Promise<boolean> {
+    return (await this.deliveries.renewLease(now, ttlMs)) !== null;
   }
 
   async close(): Promise<void> {
     await this.#gate.close();
-    this.#release();
+    await this.#rawDeliveries.releaseLease();
   }
 
   releaseDelivery(): Promise<void> {
-    return this.#gate.run(() => {
-      this.#release();
-      return Promise.resolve();
-    });
+    return this.deliveries.releaseLease();
   }
 
-  #release(): void {
-    if (this.#hub.deliveryOwners.get(this.#scope) === this.#owner) {
-      this.#hub.deliveryOwners.delete(this.#scope);
-    }
+  events(): readonly MarblesEvent[] {
+    return this.#hub.store.events(this.#scope);
   }
 
-  records(): readonly DeliveryRecord[] {
-    return this.#hub.store
-      .records()
-      .filter((r) => r.receivers.includes(this.#scope));
-  }
-
-  record(source: string, events: readonly RawEvent[]): Promise<void> {
+  async record(source: string, events: readonly RawEvent[]): Promise<void> {
     if (events.length === 0) {
-      return Promise.resolve();
+      return;
     }
-    return this.#gate.run(() => {
-      const prepared = events.map((raw) => toMarblesEvent(raw, this.#scope));
-      const woken = this.#hub.store.record(
-        source,
-        prepared,
-        [this.#scope],
-        Date.now()
-      );
-      for (const receiver of woken) {
-        this.#hub.listeners.get(receiver)?.emit();
-      }
-      return Promise.resolve();
-    });
+    const prepared = events.map((raw) => toMarblesEvent(raw, this.#scope));
+    await this.deliveries.record(source, prepared, [this.#scope], Date.now());
   }
 
   watch(listener: () => void): () => void {
@@ -234,19 +214,28 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
   }
 }
 
-function gated(store: DeliveryStore, gate: RecordsGate): DeliveryStore {
+function gateDeliveryStore(
+  store: DeliveryStore,
+  gate: RecordsGate
+): DeliveryStore {
   return {
     addReceiver: (target, receiver, now) =>
       gate.run(() => store.addReceiver(target, receiver, now)),
+    claimLease: (now, ttlMs) => gate.run(() => store.claimLease(now, ttlMs)),
     claimNext: (key, now) => gate.run(() => store.claimNext(key, now)),
     failed: () => gate.run(() => store.failed()),
     observers: () => gate.run(() => store.observers()),
     pruneFailed: (before, now) =>
       gate.run(() => store.pruneFailed(before, now)),
+    record: (source, events, receivers, recordedAt) =>
+      gate.run(() => store.record(source, events, receivers, recordedAt)),
     recordOutcome: (key, target, outcome, now) =>
       gate.run(() => store.recordOutcome(key, target, outcome, now)),
     releaseClaim: (key, target, attempts, now) =>
       gate.run(() => store.releaseClaim(key, target, attempts, now)),
+    releaseLease: () => gate.run(() => store.releaseLease()),
+    renewLease: (now, ttlMs) => gate.run(() => store.renewLease(now, ttlMs)),
+    status: () => gate.run(() => store.status()),
     syncObservers: (declared, now) =>
       gate.run(() => store.syncObservers(declared, now)),
   };
