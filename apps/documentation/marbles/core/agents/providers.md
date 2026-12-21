@@ -172,6 +172,7 @@ Use `defineProvider` from `@foundry.sh/marbles/providers` to wrap any custom
 
 ```ts
 import { defineProvider } from "@foundry.sh/marbles/providers";
+import { vercelProvider } from "@foundry.sh/marbles/providers/vercel";
 import { z } from "zod";
 
 export const internalLlm = defineProvider({
@@ -183,12 +184,16 @@ export const internalLlm = defineProvider({
   }),
   secrets: ["apiKey"],
   catalog: () => [
-    { id: "internal-fast", kind: "text", label: "Internal Fast" },
+    {
+      id: "internal-fast",
+      kind: "text",
+      label: "Internal Fast",
+      modelId: "fast-v2",
+    },
   ],
   create: ({ defaults, env, id, models, settings }) => ({
-    provider: myAiSdkProvider({
-      apiKey: env[settings.apiKey],
-      baseURL: settings.baseURL,
+    provider: vercelProvider({
+      config: { apiKey: env[settings.apiKey], baseURL: settings.baseURL },
       id,
       models: [...models],
       ...(defaults ? { defaults } : {}),

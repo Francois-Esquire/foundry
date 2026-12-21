@@ -114,7 +114,7 @@ export const dispatch = observe(tasks, async () => {
   const ready = await tasks.ready({ tags: { all: ["review"] } });
   for (const task of ready.items) {
     await run.enqueue(
-      reviewWorkflow,
+      "review",
       { task: task.id },
       { key: `review:${task.id}` }
     );

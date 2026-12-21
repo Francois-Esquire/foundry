@@ -35,6 +35,7 @@ import { sandbox, step, workflow, workspace } from "@foundry.sh/marbles";
 
 const api = workspace({ path: "../api" });
 const box = sandbox({ image: "docker.io/oven/bun:1-slim", mount: "." });
+const runChecks = step("checks").exec("bun test");
 
 export const verify = workflow("verify")
   .config({

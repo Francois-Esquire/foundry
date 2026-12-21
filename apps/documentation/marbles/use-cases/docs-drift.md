@@ -18,9 +18,9 @@ Save this as `.foundry/marbles/docs-drift.ts`:
 
 <include>/_shared/marbles/use-cases/docs-drift.ts</include>
 
-The monitor passes changed paths to `docs-drift` by returning the step with
-its input (`audit.with({ paths })`). That launches the step as its own
-run attributed to the monitor. Returning `undefined` launches nothing.
+The monitor handler collects the changed paths and queues `docs-drift` with
+`run.enqueue(audit, { paths })`, so each audit is its own run. When nothing
+matching changed, the handler queues nothing.
 
 The agent replies with an object matching `drift`. Each finding lands in
 the **Docs drift** artifact, and the readable summary goes to the

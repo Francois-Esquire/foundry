@@ -60,7 +60,7 @@ import {
 | [Tasks](#tasks) | `tasks` | [Core / Tasks](/marbles/core/tasks) |
 | [Artifacts](#artifacts) | `artifact` | [Core / Artifacts](/marbles/core/artifacts) |
 | [Configuration](#configuration) | `defineConfig` | [Core / Configuration](/marbles/core/configuration) |
-| Budgets | `budget`, `isBudgetDeclaration`, `budgetAccount`, `isBudgetAccount`, `parseGatewayBudget` | None |
+| [Budgets](#budgets) | `budget`, `isBudgetDeclaration`, `budgetAccount`, `isBudgetAccount`, `parseGatewayBudget` | [Primitives / budget](/marbles/primitives#budget) |
 | Errors | `CommandError`, `PromptError`, `TaskError`, `UsageError` | None |
 
 ### Other package subpaths
@@ -90,7 +90,7 @@ step(name)
   .describe(text)
   .input(schema)
   .output(schema)
-  .config({ timeout?, retry? })
+  .config({ timeout?, retry?, pool?, profile?, workspace?, worktree?, sandbox? })
   .do((input) => result);
 
 step(name)
@@ -111,7 +111,8 @@ step<Input, Output>(name).do((input) => result);
   a workflow's input schema. Use `.input(schema)` to validate.
 - **Awaiting a step.** Inside a running step or workflow body,
   `await step("Read diff", () => ...)` runs it as a child step with no input.
-- **`.config(config)`:**
+- **`.config(config)`.** Takes the workflow `.config` fields
+  (`workspace`, `worktree`, `sandbox`, `pool`, `profile`) plus:
   - `timeout`: duration string (`"30s"`, `"10m"`) or milliseconds.
   - `retry`: `{ maxAttempts, backoff?: { kind: "fixed" | "exponential", initial, factor?, max? }, shouldRetry?(error) }`.
     `maxAttempts` includes the first attempt.
@@ -144,7 +145,7 @@ workflow(name, async () => result);
 
 workflow(name)
   .describe(text)
-  .config({ workspace?, worktree?, sandbox? })
+  .config({ workspace?, worktree?, sandbox?, pool?, profile? })
   .input(schema)
   .parallel({ a, b })
   .next(target);
@@ -175,8 +176,12 @@ of both forms and the rules for what each stage receives.
   Awaiting a step inside the body runs it as a child step.
 - **`workflow(name, body)`.** The short form of `workflow(name).do(body)` for a
   workflow with no input.
-- **`.config({ workspace?, worktree?, sandbox? })`.** Configures a shared run
-  environment for all steps and nested workflows in the run.
+- **`.config({ workspace?, worktree?, sandbox?, pool?, profile? })`.**
+  Configures a shared run environment for all steps and nested workflows in
+  the run. `pool` names the
+  [concurrency pool](/marbles/core/configuration#concurrency-pools) its runs
+  take a slot from, and `profile` sets the agents'
+  [permission profile](/marbles/reference/operations/agent-sessions).
 - **Nesting.** To use one workflow inside another, pass it to `.next(...)` or
   `.parallel({ ... })` in a chain, or `await run.invoke(child, input)` in a
   body; nested steps run under the reserved `$workflow` segment. Cycles are
@@ -325,6 +330,9 @@ const named = await durable("step-name", work, deps?);
   key derived from workspace, owning callback, optional `name`, `work.toString()`,
   and JSON-serializable `deps`.
 - Survives retries, replays, callback schedules, and engine restarts.
+- The key does not include the run. A later run of the same step with the
+  same `deps` reuses the stored value. Include `run.id` in `deps` to keep a
+  value for one run only.
 - Rejects native/bound functions (no stable source) and non-JSON `deps`.
 
 ### `bail`
@@ -430,8 +438,8 @@ models.available({ provider: "codex", model: "gpt-5.6-sol" });
 
 ### `usage`
 
-- `usage.list()`: registered account names (default includes `"anthropic"` and
-  `"openai"` when signed in).
+- `usage.list()`: registered account names. Each enabled provider registers
+  an account under its provider ID, such as `"claude-code"` or `"codex"`.
 - `usage.has(name)`: checks whether an account is registered.
 - `await usage.query(name?, { since? }?)`: returns one `Snapshot` or all
   snapshots (`limits`, `hourly`, `weekly`, `monthly`, `consumption`).
@@ -570,6 +578,45 @@ await feed.post({ artifact, title: "Notes" });
 
 ---
 
+## Budgets
+
+### `budget`
+
+```ts
+export const gateway = budget("team-gateway", {
+  endpoint: { apiKey: "LITELLM_API_KEY", url: "https://litellm.example.com/key/info" },
+  providers: ["claude-code", "codex"],
+});
+export const pool = budget("team-cap", { cap: 500, providers: "*", read: () => ({ spent: 120 }) });
+```
+
+- Declares a dollar budget named `name`. Export it, or list it in
+  `defineConfig({ budgets })`, to register it.
+- **Options.** `cap?`, `endpoint?`, `read?`, `providers?`, `label?`,
+  `identity?`, `timeoutMs?`. Supply `endpoint` (polled over HTTP) or `read`
+  (a function returning `{ spent?, remaining?, cap?, startsAt?, resetsAt?, ... }`).
+- **`endpoint`.** `{ url, method?, headers?, body?, apiKey?, parse?, fetch?, maxBytes? }`.
+  `apiKey` is an environment variable name, never the key itself. `headers`
+  may be a function of `{ env }`.
+- **`providers`.** Provider or harness IDs whose usage the budget binds to,
+  or `"*"` for every provider. Defaults to none.
+- Read it with `usage.budget(name)`. `isBudgetDeclaration(value)` tests for
+  a declaration.
+
+### `budgetAccount`
+
+```ts
+usage.add(budgetAccount({ name: "team-cap", cap: 500, read: () => ({ spent: 120 }) }));
+```
+
+- Builds an undeclared budget `Account` from the same options plus `name`
+  (`endpoint` takes a literal `headers` value instead of an `apiKey` name).
+  Register it with `usage.add(...)`. `isBudgetAccount(value)` tests for one.
+- `parseGatewayBudget(json)` parses a gateway response into a budget
+  reading; it is the default `endpoint.parse`.
+
+---
+
 ## Configuration
 
 Export `defineConfig(...)` as the `default` export of `.foundry/marbles/index.ts`
@@ -595,6 +642,7 @@ export default defineConfig({
 | `pools` | Workspace | `Record<string, number \| { limit: number }>` |
 | `pool` | Per-file | `string` |
 | `providers` | Workspace | `readonly ProviderPlugin[]` |
+| `budgets` | Workspace | `readonly BudgetDeclaration[]` |
 | `profile` | Workspace | `HarnessPermissionProfile` |
 | `sandbox` | Workspace | `boolean \| SandboxSpec \| SandboxInstance` |
 | `worktree` | Workspace | `boolean \| { base?, branch?, cleanup?, ifNotGit? }` |
