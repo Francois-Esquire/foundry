@@ -1,20 +1,14 @@
 import type { SetupSnapshot } from "~/setup/types";
 import type { WizardContext } from "~/wizard/context";
-import {
-  type Diagnosis,
-  diagnoseError,
-  enableDetected,
-  errorLocation,
-  manual,
-  openSetup,
-} from "~/wizard/errors";
+import { type Diagnosis, diagnoseError, errorLocation } from "~/wizard/errors";
 import {
   excerpt,
   FALLBACK_KNOWLEDGE,
   type WizardKnowledge,
 } from "~/wizard/knowledge";
 import { onboardingReport } from "~/wizard/onboarding";
-import { sanitizeContext } from "~/wizard/redact";
+import { enableDetected, manual, openSetup } from "~/wizard/proposals";
+import { sanitizeValue } from "~/wizard/redact";
 import type { WizardFact, WizardProposal, WizardReport } from "~/wizard/report";
 import { diagnoseBlocked, diagnoseFailure, runFacts } from "~/wizard/runs";
 
@@ -179,19 +173,17 @@ function compose(goal: string, knowledge: WizardKnowledge): WizardReport {
 }
 
 function askAgent(found: WizardReport, request: string): WizardProposal {
-  const question = [
-    request,
-    "",
-    `Context (${found.context}, observed):`,
+  const evidence = [
+    `Context: ${found.context}`,
+    "Observed:",
     ...found.observed.map((fact) => `- ${fact.label}: ${fact.value}`),
-    "",
     "Deterministic diagnosis (inferred):",
     ...found.inferred.map((finding) => `- ${finding}`),
   ].join("\n");
   return {
-    action: { kind: "ask-agent", question },
+    action: { evidence, kind: "ask-agent", request },
     explanation:
-      "Sends the observed facts and diagnosis above, with secrets redacted, to an agent on your enabled provider. It spends tokens. The agent is told to change nothing; its answer comes back here as a suggestion, not as an action.",
+      "Sends the observed facts and diagnosis above, with secrets redacted, to an agent on your enabled provider. It spends tokens. The agent runs read-only: it cannot edit files or run commands, and its answer comes back here as a suggestion, not as an action.",
     id: "agent:ask",
     title: "Ask an agent for a second opinion",
   };
@@ -230,7 +222,12 @@ function deterministic(
       return report(
         "help",
         context.topic === undefined ? "Marbles help" : `Help: ${context.topic}`,
-        [knowledgeFact(knowledge)],
+        [
+          ...(context.topic === undefined
+            ? []
+            : [{ label: "Question", value: context.topic }]),
+          knowledgeFact(knowledge),
+        ],
         { inferred: [], proposals: [] },
         excerpt(knowledge, context.topic ?? DEFAULT_TOPIC)
       );
@@ -257,14 +254,10 @@ export function diagnose(
   context: WizardContext,
   options: DiagnoseOptions = {}
 ): WizardReport {
-  const clean = sanitizeContext(context, options.secrets ?? []);
+  const clean = sanitizeValue(context, options.secrets ?? []);
   const found = deterministic(clean, options.knowledge ?? FALLBACK_KNOWLEDGE);
   const request = AGENT_REQUESTS[clean.kind];
-  const topic =
-    clean.kind === "help" && clean.topic !== undefined
-      ? `${request} Question: ${clean.topic}`
-      : request;
-  return topic === undefined
+  return request === undefined
     ? found
-    : { ...found, proposals: [...found.proposals, askAgent(found, topic)] };
+    : { ...found, proposals: [...found.proposals, askAgent(found, request)] };
 }

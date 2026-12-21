@@ -280,9 +280,12 @@ export class BackgroundRuns {
 
   async #sessionOptions(options: DispatchOptions): Promise<SessionOptions> {
     const defaultProfile = this.#catalog.executionDefaults().profile;
-    const profile = this.#engine.interactions.askable
+    let profile = this.#engine.interactions.askable
       ? defaultProfile
       : withUnresolvedDeny(defaultProfile);
+    if (options.readOnly === true) {
+      profile = withUnresolvedDeny("read-only");
+    }
     return {
       ...(options.compaction === undefined
         ? {}

@@ -19,6 +19,12 @@ export const dispatchSchema = z.object({
   model: z.string().min(1).optional(),
   prompt: z.string().trim().min(1),
   provider: z.string().min(1).optional(),
+  readOnly: z
+    .literal(true)
+    .optional()
+    .describe(
+      "Run the agent read-only: it may read and search but never edit, run commands, or reach the web, whatever the workspace allows."
+    ),
   session: z
     .object({
       id: z.string().min(1),

@@ -257,6 +257,23 @@ export async function openDashboard(
         })
       );
     },
+    onboardWizard(options: {
+      readonly actions: SetupHubActions;
+      readonly initialSnapshot: SetupSnapshot;
+    }): Promise<{ readonly completed: boolean } & OnboardingResult> {
+      let outcome: OnboardingResult = {};
+      return showSetup((finishSetup) =>
+        createElement(OnboardingWizardView, {
+          actions: options.actions,
+          initialSnapshot: options.initialSnapshot,
+          onClose: actions.close,
+          onDone: (result: OnboardingResult) => {
+            outcome = result;
+            finishSetup(true);
+          },
+        })
+      ).then((completed) => ({ completed, ...outcome }));
+    },
     reviewProviders(
       root: string,
       review: Awaited<ReturnType<typeof discoverProviderSetup>>,
@@ -278,22 +295,26 @@ export async function openDashboard(
       readonly actions: SetupHubActions;
       readonly initialSnapshot: SetupSnapshot;
       readonly mode: "onboarding" | "standalone";
-    }): Promise<{ readonly completed: boolean } & OnboardingResult> {
-      let outcome: OnboardingResult = {};
-      return showSetup((finishSetup) => {
-        const props = {
+    }): Promise<{
+      readonly completed: boolean;
+      readonly createdDraft?: SetupDraft;
+    }> {
+      let createdDraft: SetupDraft | undefined;
+      return showSetup((finishSetup) =>
+        createElement(SetupHubView, {
           actions: options.actions,
           initialSnapshot: options.initialSnapshot,
+          mode: options.mode,
           onClose: actions.close,
-          onDone: (result: OnboardingResult) => {
-            outcome = result;
+          onDone: (result: { readonly createdDraft?: SetupDraft }) => {
+            ({ createdDraft } = result);
             finishSetup(true);
           },
-        };
-        return options.mode === "onboarding"
-          ? createElement(OnboardingWizardView, props)
-          : createElement(SetupHubView, { ...props, mode: options.mode });
-      }).then((completed) => ({ completed, ...outcome }));
+        })
+      ).then((completed) => ({
+        completed,
+        ...(createdDraft === undefined ? {} : { createdDraft }),
+      }));
     },
     update(
       snapshot: DashboardSnapshot,

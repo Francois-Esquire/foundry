@@ -1,8 +1,8 @@
 import type { WorkspaceConnection } from "~/model/connection";
-import { needsAutoSetup } from "~/setup/index";
+import { needsAutoSetup } from "~/setup/needs";
 import type { StarterKind } from "~/setup/starters";
 import type { SetupSnapshot } from "~/setup/types";
-import { enableDetected, openSetup } from "~/wizard/errors";
+import { enableDetected, openSetup } from "~/wizard/proposals";
 import type { WizardFact, WizardProposal, WizardReport } from "~/wizard/report";
 
 function providerReady(setup: SetupSnapshot): boolean {

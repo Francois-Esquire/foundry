@@ -4,7 +4,7 @@ import { QuitDialog } from "~/components/blocks/quit-dialog";
 import { SetupFlow } from "~/components/layouts/setup-flow";
 import { theme } from "~/components/ui/theme";
 import { type StarterKind, starterFor } from "~/setup/starters";
-import type { SetupScope, SetupSnapshot } from "~/setup/types";
+import type { SetupScope, SetupSection, SetupSnapshot } from "~/setup/types";
 import { useQuitGuard } from "~/tui/hooks/use-quit-guard";
 import { type SetupHubActions, SetupHubView } from "~/tui/views/setup";
 import { WizardView } from "~/tui/views/wizard";
@@ -28,9 +28,13 @@ export function OnboardingWizardView({
   readonly onDone: (result: OnboardingResult) => void;
 }) {
   const [snapshot, setSnapshot] = useState(initialSnapshot);
-  const [manual, setManual] = useState(false);
+  const [manual, setManual] = useState<{ readonly section?: SetupSection }>();
   const quit = useQuitGuard(onClose);
-  const openManual = useCallback(() => setManual(true), []);
+  const openManual = useCallback(
+    (section?: SetupSection) =>
+      setManual(section === undefined ? {} : { section }),
+    []
+  );
   const startAsItIs = useCallback(() => onDone({}), [onDone]);
   const refreshAfter = useCallback(
     async (work: () => Promise<string>) => {
@@ -51,8 +55,8 @@ export function OnboardingWizardView({
         });
         return message;
       },
-      enableProviders: (scope: SetupScope) =>
-        refreshAfter(() => actions.applyDetectedProviders(scope)),
+      enableProviders: (scope: SetupScope, providers: readonly string[]) =>
+        refreshAfter(() => actions.applyDetectedProviders(scope, providers)),
       installSkill: (scope: SetupScope) =>
         refreshAfter(() => actions.installSkill(scope)),
       openSetup: openManual,
@@ -64,7 +68,7 @@ export function OnboardingWizardView({
     [snapshot]
   );
   useKeyboard((key) => {
-    if (manual || quit.handleKey(key)) {
+    if (manual !== undefined || quit.handleKey(key)) {
       return;
     }
     if (key.name === "q") {
@@ -74,10 +78,13 @@ export function OnboardingWizardView({
       openManual();
     }
   });
-  if (manual) {
+  if (manual !== undefined) {
     return (
       <SetupHubView
         actions={actions}
+        {...(manual.section === undefined
+          ? {}
+          : { initialSection: manual.section })}
         initialSnapshot={snapshot}
         mode="onboarding"
         onClose={onClose}

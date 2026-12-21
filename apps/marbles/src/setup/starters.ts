@@ -14,14 +14,12 @@ export interface Starter {
 const INVENTORY_NAME = "inventory";
 
 const INVENTORY_SOURCE = [
+  'import { readdir } from "node:fs/promises";',
   'import { run, step } from "@foundry.sh/marbles";',
   "",
   `export const ${INVENTORY_NAME} = step(${JSON.stringify(INVENTORY_NAME)})`,
   '  .describe("Lists the files at the root of this workspace, without an agent")',
-  "  .do(async () => {",
-  '    const listing = await run.exec(["ls", "-A"]);',
-  '    return listing.stdout.split("\\n").filter(Boolean);',
-  "  });",
+  '  .do(async () => (await readdir(run.cwd ?? ".")).sort());',
   "",
 ].join("\n");
 

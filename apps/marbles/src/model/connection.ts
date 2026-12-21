@@ -99,6 +99,7 @@ export interface DispatchOptions {
   readonly model?: string;
   readonly prompt: string;
   readonly provider?: string;
+  readonly readOnly?: true;
   readonly session?: SessionRef;
   readonly timeoutMs?: number;
 }

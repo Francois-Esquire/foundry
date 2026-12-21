@@ -1,24 +1,27 @@
-import type { SetupSnapshot } from "~/setup/types";
-import type { WizardContext, WizardRun } from "~/wizard/context";
+import { redactHarnessDetail } from "@foundry/agents/harness";
 
 export const REDACTED = "[redacted]";
 
-const MIN_SECRET_LENGTH = 8;
+const MIN_ENV_SECRET_LENGTH = 8;
 const SECRET_NAME =
-  /(?:token|secret|password|passwd|credential|authorization|api[_-]?key|access[_-]?key|private[_-]?key)/i;
+  /token|secret|password|passwd|passphrase|credential|authorization|cookie|api[_-]?key|access[_-]?key|private[_-]?key/i;
+const SECRET_FIELD = new RegExp(`^settings$|${SECRET_NAME.source}`, "i");
+const SECRET_OBJECT = new RegExp(
+  `(["']?[A-Za-z0-9_-]*(?:${SECRET_NAME.source})[A-Za-z0-9_-]*["']?\\s*[:=]\\s*)\\{`,
+  "gi"
+);
+const PRIVATE_KEY_BLOCK =
+  /-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----[\s\S]*?(?:-----END \1-----|$)/g;
 const TOKEN_SHAPES: readonly RegExp[] = [
   /\bsk-[A-Za-z0-9_-]{16,}/g,
   /\b(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{20,}/g,
   /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
+  /\bglpat-[A-Za-z0-9_-]{20,}/g,
   /\bxox[abposr]-[A-Za-z0-9-]{10,}/g,
   /\bAKIA[0-9A-Z]{16}\b/g,
   /\bAIza[0-9A-Za-z_-]{35}/g,
   /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
 ];
-const SCHEME_CREDENTIAL = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
-const URL_CREDENTIAL = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)[^\s@/]+@/gi;
-const ASSIGNMENT =
-  /\b([A-Za-z0-9_]*(?:token|secret|password|passwd|credential|api[_-]?key|access[_-]?key|private[_-]?key)[A-Za-z0-9_]*)(["']?\s*[:=]\s*["']?)([^\s"',}]{4,})/gi;
 
 export function secretValues(
   env: Readonly<Record<string, string | undefined>>
@@ -26,104 +29,72 @@ export function secretValues(
   return Object.entries(env).flatMap(([name, value]) =>
     SECRET_NAME.test(name) &&
     value !== undefined &&
-    value.length >= MIN_SECRET_LENGTH
+    value.length >= MIN_ENV_SECRET_LENGTH
       ? [value]
       : []
   );
 }
 
+export function envSecrets(): readonly string[] {
+  return secretValues(globalThis.process?.env ?? {});
+}
+
+function closingBrace(text: string, open: number): number {
+  let depth = 0;
+  for (let index = open; index < text.length; index += 1) {
+    if (text[index] === "{") {
+      depth += 1;
+    } else if (text[index] === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        return index;
+      }
+    }
+  }
+  return text.length - 1;
+}
+
+function redactSecretObjects(text: string): string {
+  let output = "";
+  let cursor = 0;
+  for (const match of text.matchAll(SECRET_OBJECT)) {
+    const open = match.index + match[0].length - 1;
+    if (match.index < cursor) {
+      continue;
+    }
+    output += `${text.slice(cursor, match.index)}${match[1]}"${REDACTED}"`;
+    cursor = closingBrace(text, open) + 1;
+  }
+  return output + text.slice(cursor);
+}
+
 export function redact(text: string, secrets: readonly string[] = []): string {
   let clean = text;
   for (const secret of [...secrets].sort((a, b) => b.length - a.length)) {
-    if (secret.length >= MIN_SECRET_LENGTH) {
+    if (secret.length > 0) {
       clean = clean.replaceAll(secret, REDACTED);
     }
   }
+  clean = redactSecretObjects(clean.replace(PRIVATE_KEY_BLOCK, REDACTED));
   for (const shape of TOKEN_SHAPES) {
     clean = clean.replace(shape, REDACTED);
   }
-  return clean
-    .replace(SCHEME_CREDENTIAL, `$1 ${REDACTED}`)
-    .replace(URL_CREDENTIAL, `$1${REDACTED}@`)
-    .replace(ASSIGNMENT, `$1$2${REDACTED}`);
+  return redactHarnessDetail(clean, Number.POSITIVE_INFINITY);
 }
 
-function sanitizeSetup(setup: SetupSnapshot, secrets: readonly string[]) {
-  return {
-    ...setup,
-    providers: {
-      ...setup.providers,
-      detected: setup.providers.detected.map(
-        ({ settings: _settings, ...entry }) => entry
-      ),
-      unavailable: setup.providers.unavailable.map((entry) => ({
-        ...entry,
-        reason: redact(entry.reason, secrets),
-      })),
-    },
-    ...(setup.settingsProblem === undefined
-      ? {}
-      : { settingsProblem: redact(setup.settingsProblem, secrets) }),
-  };
-}
-
-function sanitizeRun(run: WizardRun, secrets: readonly string[]): WizardRun {
-  const clean = (text: string) => redact(text, secrets);
-  return {
-    ...run,
-    ...(run.error === undefined ? {} : { error: clean(run.error) }),
-    ...(run.failedStep === undefined
-      ? {}
-      : {
-          failedStep: {
-            name: run.failedStep.name,
-            ...(run.failedStep.error === undefined
-              ? {}
-              : { error: clean(run.failedStep.error) }),
-          },
-        }),
-    logs: run.logs.map((entry) => ({
-      ...entry,
-      message: clean(entry.message),
-    })),
-  };
-}
-
-export function sanitizeContext(
-  context: WizardContext,
-  secrets: readonly string[]
-): WizardContext {
-  const setup =
-    "setup" in context && context.setup !== undefined
-      ? { setup: sanitizeSetup(context.setup, secrets) }
-      : {};
-  switch (context.kind) {
-    case "config-error":
-      return {
-        ...context,
-        ...setup,
-        message: redact(context.message, secrets),
-      };
-    case "provider-unavailable":
-      return {
-        ...context,
-        setup: sanitizeSetup(context.setup, secrets),
-        ...(context.reason === undefined
-          ? {}
-          : { reason: redact(context.reason, secrets) }),
-      };
-    case "run-failure":
-    case "run-blocked":
-      return { ...context, ...setup, run: sanitizeRun(context.run, secrets) };
-    case "onboarding":
-      return { ...context, setup: sanitizeSetup(context.setup, secrets) };
-    case "compose":
-      return { ...context, goal: redact(context.goal, secrets) };
-    case "help":
-      return context.topic === undefined
-        ? context
-        : { ...context, topic: redact(context.topic, secrets) };
-    default:
-      return context;
+export function sanitizeValue<T>(value: T, secrets: readonly string[]): T {
+  if (typeof value === "string") {
+    return redact(value, secrets) as T;
   }
+  if (Array.isArray(value)) {
+    return value.map((item: unknown) => sanitizeValue(item, secrets)) as T;
+  }
+  if (value === null || typeof value !== "object") {
+    return value;
+  }
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([key]) => !SECRET_FIELD.test(key))
+      .map(([key, item]) => [key, sanitizeValue(item, secrets)])
+  ) as T;
 }

@@ -1,4 +1,4 @@
-import { act } from "react";
+import { act, useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { RunSnapshot } from "~/model/dashboard";
 import type { SetupSnapshot } from "~/setup/types";
@@ -6,7 +6,7 @@ import { ConfigErrorView } from "~/tui/views/config-error";
 import { OnboardingWizardView } from "~/tui/views/onboarding-wizard";
 import type { SetupHubActions } from "~/tui/views/setup";
 import { WizardOverlay } from "~/tui/views/wizard";
-import { runContext } from "~/wizard/context";
+import { runContext, type WizardContext } from "~/wizard/context";
 import {
   flush,
   frameWith,
@@ -16,7 +16,10 @@ import {
   unmount,
 } from "./helpers/render";
 
-afterEach(unmount);
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await unmount();
+});
 
 async function pressEnter(ui: Rendered) {
   await act(async () => ui.mockInput.pressEnter());
@@ -138,10 +141,11 @@ it("explains a failed run and runs nothing until the operator approves", async (
 });
 
 it("diagnoses a load failure inline and closes only once dismissed", async () => {
+  vi.stubEnv("MARBLES_WIZARD_TEST_TOKEN", "envsecretvalue99");
   const onClose = vi.fn();
   const ui = await mount(
     <ConfigErrorView
-      message='Error: a.ts: unknown pool "review" (apiKey: "zzzzzzzzzz")'
+      message='Error: a.ts: unknown pool "review" (apiKey: "zzzzzzzzzz") seen envsecretvalue99'
       onClose={onClose}
       secrets={["zzzzzzzzzz"]}
       workspace="/repo"
@@ -151,12 +155,18 @@ it("diagnoses a load failure inline and closes only once dismissed", async () =>
   expect(frame, "diagnosis").toContain('Declare pool "review"');
   expect(frame, "manual steps").toContain("pools: { review: 1 }");
   expect(frame, "redacted").not.toContain("zzzzzzzzzz");
+  expect(frame, "env secret redacted").not.toContain("envsecretvalue99");
+
+  await pressEnter(ui);
+  await press(ui, "q");
+  expect(onClose, "Enter and q stay in the Wizard").not.toHaveBeenCalled();
 
   await pressEscape(ui);
   expect(onClose, "Esc dismisses the Wizard first").not.toHaveBeenCalled();
   const plain = await frameWith(ui, "unknown pool");
   expect(plain, "message kept").not.toContain("Declare pool");
   expect(plain, "still redacted").not.toContain("zzzzzzzzzz");
+  expect(plain, "env secret still redacted").not.toContain("envsecretvalue99");
 
   await pressEscape(ui);
   expect(onClose, "then Esc closes").toHaveBeenCalledTimes(1);
@@ -222,9 +232,10 @@ it("walks a new operator to a first run on approval", async () => {
     await frameWith(ui, "Enabled Codex"),
     "provider enabled on approval"
   ).toContain("Enabled Codex");
-  expect(actions.applyDetectedProviders, "global scope").toHaveBeenCalledWith(
-    "global"
-  );
+  expect(
+    actions.applyDetectedProviders,
+    "exactly the proposed providers, globally"
+  ).toHaveBeenCalledWith("global", ["codex"]);
   expect(actions.refresh, "refreshed after change").toHaveBeenCalled();
   expect(
     await frameWith(ui, "hello"),
@@ -292,4 +303,53 @@ it("answers help from the knowledge it is handed", async () => {
   const frame = await frameWith(ui, "Declare pools");
   expect(frame, "docs section").toContain("From the Marbles docs");
   expect(frame, "bundled").toContain("bundled Marbles docs (1 files)");
+});
+
+it("starts over and stops pending work when its context changes", async () => {
+  const signals: AbortSignal[] = [];
+  const askAgent = vi.fn(
+    (_question: unknown, signal?: AbortSignal) =>
+      new Promise<string>(() => {
+        if (signal) {
+          signals.push(signal);
+        }
+      })
+  );
+  const launch = vi.fn(() => Promise.resolve("Started deploy · run-43"));
+  const other: WizardContext = runContext({
+    ...failedRun,
+    error: "disk full",
+    id: "run-77",
+    name: "backup",
+  });
+  let show: (context: WizardContext) => void = () => undefined;
+  function Switching() {
+    const [context, setContext] = useState(runContext(failedRun));
+    show = setContext;
+    return (
+      <WizardOverlay
+        context={context}
+        effects={{ askAgent, launch }}
+        onClose={vi.fn()}
+      />
+    );
+  }
+  const ui = await mount(<Switching />, { height: 60 });
+  await frameWith(ui, "Proposals");
+  await press(ui, "y");
+  await frameWith(ui, "Started deploy");
+  for (const _ of [1, 2, 3, 4, 5, 6]) {
+    await press(ui, "j");
+  }
+  await press(ui, "y");
+  await frameWith(ui, "Working");
+  expect(signals, "the agent got a signal").toHaveLength(1);
+  expect(signals[0]?.aborted, "running").toBe(false);
+
+  await act(async () => show(other));
+  await flush(ui);
+  const frame = await frameWith(ui, "backup");
+  expect(signals[0]?.aborted, "pending work stopped").toBe(true);
+  expect(frame, "earlier outcome dropped").not.toContain("Started deploy");
+  expect(frame, "nothing running").not.toContain("Working");
 });

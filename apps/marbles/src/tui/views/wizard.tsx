@@ -1,16 +1,21 @@
+import type { ScrollBoxRenderable } from "@opentui/core";
 import { useKeyboard } from "@opentui/react";
 import {
   type ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
+import { blockMouse } from "~/components/ui/dialog";
+import { KeyValue } from "~/components/ui/key-value";
 import { SelectableRow } from "~/components/ui/selectable-row";
 import { Text } from "~/components/ui/text";
 import { theme } from "~/components/ui/theme";
 import { errorMessage } from "~/tui/hooks/use-async-action";
-import type { WizardContext } from "~/wizard/context";
+import { contextKey, type WizardContext } from "~/wizard/context";
 import { diagnose } from "~/wizard/diagnose";
 import type {
   WizardKnowledge,
@@ -23,7 +28,7 @@ import {
   requiresApproval,
   type WizardEffects,
 } from "~/wizard/proposals";
-import { redact, secretValues } from "~/wizard/redact";
+import { envSecrets, redact } from "~/wizard/redact";
 import type { WizardProposal } from "~/wizard/report";
 
 export interface WizardViewProps {
@@ -40,8 +45,10 @@ interface Outcome {
   readonly state: "applied" | "failed" | "running";
 }
 
+type Decision = "approve" | "open";
+
 const NO_EFFECTS: WizardEffects = {};
-const ENV_SECRETS = secretValues(process.env);
+const NO_SECRETS: readonly string[] = [];
 
 function visible(
   proposals: readonly WizardProposal[],
@@ -67,33 +74,37 @@ const STEPS: Readonly<Record<string, number>> = {
   up: -1,
 };
 
+function decisionOf(
+  proposal: WizardProposal | undefined,
+  effects: WizardEffects
+): Decision | undefined {
+  if (proposal === undefined || !canApply(proposal, effects)) {
+    return undefined;
+  }
+  return requiresApproval(proposal) ? "approve" : "open";
+}
+
 function decisionFor(
   key: string,
-  proposal: WizardProposal,
+  proposal: WizardProposal | undefined,
   effects: WizardEffects
-): "approve" | "open" | undefined {
-  if (key === "y" && requiresApproval(proposal)) {
-    return "approve";
-  }
-  const opens =
-    (key === "return" || key === "enter") &&
-    !requiresApproval(proposal) &&
-    canApply(proposal, effects);
-  return opens ? "open" : undefined;
+): Decision | undefined {
+  const decision = decisionOf(proposal, effects);
+  const pressed =
+    decision === "approve" ? key === "y" : key === "return" || key === "enter";
+  return pressed ? decision : undefined;
 }
 
 function hintFor(
   proposals: readonly WizardProposal[],
+  selected: WizardProposal | undefined,
   effects: WizardEffects
 ): string {
-  const approvable = proposals.some(requiresApproval);
-  const openable = proposals.some(
-    (proposal) => !requiresApproval(proposal) && canApply(proposal, effects)
-  );
+  const decision = decisionOf(selected, effects);
   return [
     proposals.length > 1 ? "↑↓ choose" : undefined,
-    approvable ? "y approve" : undefined,
-    openable ? "Enter open" : undefined,
+    decision === "approve" ? "y approve" : undefined,
+    decision === "open" ? "Enter open" : undefined,
     "Esc dismiss",
   ]
     .filter(Boolean)
@@ -131,8 +142,8 @@ function ProposalDetail({
         {proposal.explanation}
       </text>
       {action.kind === "manual" &&
-        action.steps.map((step) => (
-          <Text key={step} wrapMode="word">{`· ${step}`}</Text>
+        action.steps.map((step, index) => (
+          <Text key={`${index}:${step}`} wrapMode="word">{`· ${step}`}</Text>
         ))}
       {outcome !== undefined && (
         <text
@@ -158,14 +169,15 @@ function useKnowledge(
   const [knowledge, setKnowledge] = useState<WizardKnowledge>();
   useEffect(() => {
     let live = true;
-    source
-      ?.load()
-      .then((loaded) => {
+    setKnowledge(undefined);
+    source?.load().then(
+      (loaded) => {
         if (live) {
           setKnowledge(loaded);
         }
-      })
-      .catch(() => undefined);
+      },
+      () => undefined
+    );
     return () => {
       live = false;
     };
@@ -173,14 +185,61 @@ function useKnowledge(
   return knowledge;
 }
 
-export function WizardView({
-  active = true,
+function useOutcomes(
+  effects: WizardEffects,
+  secrets: readonly string[]
+): {
+  readonly apply: (proposal: WizardProposal, approved: boolean) => void;
+  readonly outcomes: ReadonlyMap<string, Outcome>;
+} {
+  const [outcomes, setOutcomes] = useState<ReadonlyMap<string, Outcome>>(
+    () => new Map()
+  );
+  const controller = useRef<AbortController>(null);
+  useEffect(() => {
+    const own = new AbortController();
+    controller.current = own;
+    return () => own.abort();
+  }, []);
+  const apply = useCallback(
+    (proposal: WizardProposal, approved: boolean) => {
+      const signal = controller.current?.signal;
+      const record = (outcome: Outcome) => {
+        if (!signal?.aborted) {
+          setOutcomes((current) => new Map(current).set(proposal.id, outcome));
+        }
+      };
+      record({ message: "Working…", state: "running" });
+      applyProposal(
+        proposal,
+        effects,
+        approved ? approve(proposal) : undefined,
+        signal
+      ).then(
+        (message) =>
+          record({ message: redact(message, secrets), state: "applied" }),
+        (error: unknown) =>
+          record({
+            message: redact(errorMessage(error), secrets),
+            state: "failed",
+          })
+      );
+    },
+    [effects, secrets]
+  );
+  return { apply, outcomes };
+}
+
+function WizardBody({
+  active,
   context,
-  effects = NO_EFFECTS,
+  effects,
   knowledge: source,
   onClose,
-  secrets = ENV_SECRETS,
-}: WizardViewProps) {
+  secrets,
+}: Required<Omit<WizardViewProps, "knowledge">> & {
+  readonly knowledge: WizardKnowledgeSource | undefined;
+}) {
   const knowledge = useKnowledge(source);
   const report = useMemo(
     () =>
@@ -192,9 +251,7 @@ export function WizardView({
   );
   const proposals = visible(report.proposals, effects);
   const [chosen, setChosen] = useState<string>();
-  const [outcomes, setOutcomes] = useState<ReadonlyMap<string, Outcome>>(
-    () => new Map()
-  );
+  const { apply, outcomes } = useOutcomes(effects, secrets);
   const index =
     chosen === undefined
       ? 0
@@ -210,38 +267,12 @@ export function WizardView({
   const busy = [...outcomes.values()].some(
     (outcome) => outcome.state === "running"
   );
-  const record = useCallback(
-    (id: string, outcome: Outcome) =>
-      setOutcomes((current) => new Map(current).set(id, outcome)),
-    []
-  );
-  const apply = useCallback(
-    (proposal: WizardProposal, approved: boolean) => {
-      record(proposal.id, { message: "Working…", state: "running" });
-      applyProposal(
-        proposal,
-        effects,
-        approved ? approve(proposal) : undefined
-      ).then(
-        (message) =>
-          record(proposal.id, {
-            message: redact(message, secrets),
-            state: "applied",
-          }),
-        (error: unknown) =>
-          record(proposal.id, {
-            message: redact(errorMessage(error), secrets),
-            state: "failed",
-          })
-      );
-    },
-    [effects, record, secrets]
-  );
   useKeyboard((key) => {
     if (!active) {
       return;
     }
     if (key.name === "escape") {
+      key.preventDefault();
       onClose();
       return;
     }
@@ -250,31 +281,36 @@ export function WizardView({
     }
     const step = STEPS[key.name];
     if (step !== undefined) {
+      key.preventDefault();
       move(step);
       return;
     }
-    const decision = selected && decisionFor(key.name, selected, effects);
+    const decision = decisionFor(key.name, selected, effects);
     if (selected && decision) {
+      key.preventDefault();
       apply(selected, decision === "approve");
     }
   });
+  const facts = report.observed.map((fact) => ({
+    key: fact.label,
+    value: fact.value,
+    wholeWords: true,
+  }));
   return (
     <box flexDirection="column" gap={1}>
       <text fg={theme.colors.accent}>
         <strong>{`✦ ${report.title}`}</strong>
       </text>
       <Section title="Observed">
-        {report.observed.map((fact) => (
-          <text key={`${fact.label}:${fact.value}`} wrapMode="word">
-            <span fg={theme.colors.mutedForeground}>{`${fact.label} · `}</span>
-            {fact.value}
-          </text>
-        ))}
+        <KeyValue items={facts} separator="·" />
       </Section>
       {report.inferred.length > 0 && (
         <Section title="Inferred · not verified">
-          {report.inferred.map((finding) => (
-            <Text key={finding} wrapMode="word">{`· ${finding}`}</Text>
+          {report.inferred.map((finding, position) => (
+            <Text
+              key={`${position}:${finding}`}
+              wrapMode="word"
+            >{`· ${finding}`}</Text>
           ))}
         </Section>
       )}
@@ -318,19 +354,49 @@ export function WizardView({
         </Section>
       )}
       <text fg={theme.colors.mutedForeground}>
-        {hintFor(proposals, effects)}
+        {hintFor(proposals, selected, effects)}
       </text>
     </box>
   );
 }
 
-export function WizardOverlay(props: WizardViewProps) {
+export function WizardView({
+  active = true,
+  context,
+  effects = NO_EFFECTS,
+  knowledge,
+  onClose,
+  secrets = NO_SECRETS,
+}: WizardViewProps) {
+  const merged = useMemo(() => [...secrets, ...envSecrets()], [secrets]);
   return (
+    <WizardBody
+      active={active}
+      context={context}
+      effects={effects}
+      key={contextKey(context)}
+      knowledge={knowledge}
+      onClose={onClose}
+      secrets={merged}
+    />
+  );
+}
+
+export function WizardOverlay(props: WizardViewProps) {
+  const content = useRef<ScrollBoxRenderable>(null);
+  useLayoutEffect(() => {
+    content.current?.focus();
+  }, []);
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: Modal backdrop blocks mouse events; WizardView handles the keyboard.
     <box
       alignItems="center"
+      backgroundColor={`${theme.colors.background}e6`}
       height="100%"
       justifyContent="center"
       left={0}
+      onMouseDown={blockMouse}
+      onMouseScroll={blockMouse}
       position="absolute"
       top={0}
       width="100%"
@@ -340,12 +406,13 @@ export function WizardOverlay(props: WizardViewProps) {
         backgroundColor={theme.colors.background}
         border
         borderColor={theme.border.color}
+        borderStyle={theme.border.style}
         flexDirection="column"
         maxHeight="90%"
         paddingX={1}
         width="80%"
       >
-        <scrollbox flexGrow={1} scrollX={false}>
+        <scrollbox flexGrow={1} ref={content} scrollX={false}>
           <WizardView {...props} />
         </scrollbox>
       </box>

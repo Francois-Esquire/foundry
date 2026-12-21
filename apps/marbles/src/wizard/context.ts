@@ -85,3 +85,21 @@ export function runContext(
     ...(setup === undefined ? {} : { setup }),
   };
 }
+
+export function contextKey(context: WizardContext): string {
+  switch (context.kind) {
+    case "onboarding":
+      return context.kind;
+    case "config-error":
+      return `${context.kind}:${context.workspace ?? ""}:${context.message}`;
+    case "provider-unavailable":
+      return `${context.kind}:${context.provider ?? ""}`;
+    case "run-failure":
+    case "run-blocked":
+      return `${context.kind}:${context.run.id}`;
+    case "help":
+      return `${context.kind}:${context.topic ?? ""}`;
+    default:
+      return `${context.kind}:${context.goal}`;
+  }
+}

@@ -1,9 +1,4 @@
-import { existsSync } from "node:fs";
-import { readdir, readFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-
-interface KnowledgeDocument {
+export interface KnowledgeDocument {
   readonly path: string;
   readonly text: string;
 }
@@ -17,9 +12,6 @@ export interface WizardKnowledgeSource {
   load(): Promise<WizardKnowledge>;
 }
 
-const SKILL = join("skills", "marbles", "SKILL.md");
-const REFERENCES = join("skills", "marbles", "references");
-const LLMS = "llms.txt";
 const HEADING = /^#{1,3} /;
 const WORD = /[a-z][a-z0-9-]{2,}/g;
 const SECTION_LINES = 14;
@@ -44,64 +36,6 @@ export const FALLBACK_KNOWLEDGE: WizardKnowledge = {
   documents: [{ path: "built-in", text: FALLBACK_TEXT }],
   origin: "fallback",
 };
-
-function packageRoot(start: string): string | undefined {
-  let current = start;
-  while (!existsSync(join(current, "package.json"))) {
-    const parent = dirname(current);
-    if (parent === current) {
-      return undefined;
-    }
-    current = parent;
-  }
-  return current;
-}
-
-async function readIfPresent(
-  path: string
-): Promise<KnowledgeDocument | undefined> {
-  try {
-    return { path, text: await readFile(path, "utf8") };
-  } catch {
-    return undefined;
-  }
-}
-
-async function referencePaths(root: string): Promise<readonly string[]> {
-  try {
-    const entries = await readdir(join(root, REFERENCES));
-    return entries
-      .filter((entry) => entry.endsWith(".md"))
-      .sort()
-      .map((entry) => join(root, REFERENCES, entry));
-  } catch {
-    return [];
-  }
-}
-
-export function bundledKnowledge(
-  from = dirname(fileURLToPath(import.meta.url))
-): WizardKnowledgeSource {
-  return {
-    async load() {
-      const root = packageRoot(from);
-      if (root === undefined) {
-        return FALLBACK_KNOWLEDGE;
-      }
-      const paths = [
-        join(root, LLMS),
-        join(root, SKILL),
-        ...(await referencePaths(root)),
-      ];
-      const documents = (await Promise.all(paths.map(readIfPresent))).filter(
-        (document) => document !== undefined
-      );
-      return documents.length === 0
-        ? FALLBACK_KNOWLEDGE
-        : { documents, origin: "bundled" };
-    },
-  };
-}
 
 function sectionsOf(document: KnowledgeDocument): readonly string[] {
   const sections: string[][] = [];
@@ -141,4 +75,10 @@ export function excerpt(
     .map(({ section }) =>
       section.split("\n").slice(0, SECTION_LINES).join("\n")
     );
+}
+
+export function knowledgeOf(
+  source: WizardKnowledge | WizardKnowledgeSource
+): Promise<WizardKnowledge> {
+  return "load" in source ? source.load() : Promise.resolve(source);
 }
