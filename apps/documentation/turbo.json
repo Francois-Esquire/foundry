@@ -27,9 +27,12 @@
     "test": {
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/apps/marbles/package.json",
         "$TURBO_ROOT$/apps/marbles/src/**",
         "$TURBO_ROOT$/apps/marbles/tsconfig.json",
+        "$TURBO_ROOT$/packages/*/package.json",
         "$TURBO_ROOT$/packages/*/src/**",
+        "$TURBO_ROOT$/packages/tsconfig/**",
         "$TURBO_ROOT$/packages/assets/examples/marbles/**"
       ]
     },

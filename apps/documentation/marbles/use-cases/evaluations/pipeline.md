@@ -407,15 +407,7 @@ import {
   workspace,
 } from "@foundry.sh/marbles";
 import { z } from "zod";
-import {
-  type Accepted,
-  accepted,
-  limits,
-  pct,
-  regressions,
-  results,
-  type Summary,
-} from "./_evals/results";
+import { accepted, limits, pct, regressions, results } from "./_evals/results";
 import { scoreVariant, type VariantScore } from "./_evals/score";
 
 export { scoreVariant };
@@ -474,8 +466,16 @@ export const evalPipeline = workflow("triage-eval")
         variant: { ...variant, skill },
       });
     }
-    const suiteDigest: string = Object.values(scores)[0]?.suiteDigest ?? "";
-    const summary: Summary = { scores, suiteDigest };
+    const digests = [
+      ...new Set(Object.values(scores).map((s) => s.suiteDigest)),
+    ];
+    if (digests.length !== 1) {
+      throw new Error(
+        `Variants scored different suites: ${digests.join(", ")}.`
+      );
+    }
+    const [suiteDigest = ""] = digests;
+    const summary = { scores, suiteDigest };
     const version = await durable(
       "triage-eval-write",
       () =>
@@ -489,9 +489,9 @@ export const evalPipeline = workflow("triage-eval")
         ),
       [run.id]
     );
-    const prior: Accepted | null = await accepted(baselineVersion);
+    const prior = await accepted(baselineVersion);
     const comparable = prior?.summary.suiteDigest === suiteDigest;
-    const findings: string[] =
+    const findings =
       prior && comparable ? regressions(summary, prior.summary) : [];
     const lines = Object.entries(scores).map(
       ([name, score]) =>
@@ -537,6 +537,12 @@ usage predictable. Each `run.invoke(scoreVariant, ...)` is a durable child
 frame, so a variant that already finished is not scored again if the body
 replays.
 
+Every variant must have scored the same suite. Each scoring frame reads
+`cases.json` itself, so an edit that lands between two variants would leave
+them scored against different cases. The pipeline collects every variant's
+`suiteDigest` and fails the run if they differ, before it writes results or
+compares anything. The monitor's next poll queues a run for the edited suite.
+
 `results.write(...)` and `fileRegression(...)` sit inside `durable(...)` keyed
 by `run.id`. A replay of the same run reuses the recorded version and task.
 The next night's run has a new id and does its own work.
@@ -552,19 +558,18 @@ Save `.foundry/marbles/triage-eval-promote.ts`:
 ```ts
 import { artifact, feed, run, step, workflow } from "@foundry.sh/marbles";
 import { z } from "zod";
-import { baseline, pct, readVersion, type Summary } from "./_evals/results";
-import type { VariantScore } from "./_evals/score";
+import { baseline, pct, readVersion } from "./_evals/results";
 
 const promoteInput = z.object({ resultsVersion: z.string() });
 
 const approvePromotion = step("triage-eval-approve")
   .input(promoteInput)
   .do(async ({ resultsVersion }) => {
-    const summary: Summary = await readVersion(resultsVersion);
+    const summary = await readVersion(resultsVersion);
     const content = await artifact.getContent(resultsVersion);
     const table = Object.entries(summary.scores)
       .map(
-        ([name, s]: [string, VariantScore]) =>
+        ([name, s]) =>
           `- ${name}: exact ${pct(s.passRate)}, restraint ${pct(s.restraint)}, failed ${s.failed.join(", ") || "none"}`
       )
       .join("\n");
@@ -586,7 +591,7 @@ const writeBaseline = step("triage-eval-baseline")
       await feed.post({ caption: note, title: "Triage baseline unchanged" });
       return { promoted: false };
     }
-    const summary: Summary = await readVersion(resultsVersion);
+    const summary = await readVersion(resultsVersion);
     const version = await baseline.write(
       { "results.json": JSON.stringify(summary, null, 2) },
       { metadata: { note, promotedFrom: resultsVersion } }
@@ -668,6 +673,10 @@ block anything.
 - **Durable suspension.** A promotion waiting on approval survives
   `marbles stop`, restarts, and module reloads. Answer it in the dashboard
   Feed whenever you get to it.
+- **A suite edited mid-run.** If the variants' suite digests differ, the run
+  fails with "Variants scored different suites" and writes nothing. The
+  monitor's next poll queues a run that scores every variant against the new
+  suite.
 - **Overlap.** A schedule skips an occurrence while the previous one is still
   running. A file change during a run launches another run through the
   monitor; it compares against the same baseline.

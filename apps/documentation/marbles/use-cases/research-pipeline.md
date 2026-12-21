@@ -42,7 +42,7 @@ to say.
 | [`run.exec`](/marbles/primitives#run) | Lists recent release pages with `gh api`. |
 | [`durable`](/marbles/core/runtime/durability#durable) | Keeps each fetch and each check, so a retry does not fetch again. |
 | [`agent`](/marbles/core/agents) | Researcher, writer, and reviewer, each with structured output where code reads it. |
-| [`bail`](/marbles/core/runtime/durability#bail) | Stops a run with nothing verified instead of retrying it. |
+| [`bail`](/marbles/core/runtime/durability#bail) | Stops a run with no readable sources or nothing verified instead of retrying it. |
 | [`artifact`](/marbles/core/artifacts) | Stores the brief, sources, evidence, and review per run. |
 | [`feed`](/marbles/core/runtime/feed) | Shows each draft and its score. |
 | [`run.ask.approval`](/marbles/core/runtime/approvals) | Gates publication on a person. |
@@ -194,6 +194,9 @@ export const investigate = step("research-investigate")
     const pages = sources
       .filter((page) => page.status >= 200 && page.status < 300 && page.text)
       .map((page) => `<source url="${page.url}">\n${page.text}\n</source>`);
+    if (pages.length === 0) {
+      return bail({ reason: "no-readable-sources", task: id });
+    }
     const reply = await researcher.generate(
       `# ${task?.title ?? id}\n\n${task?.description ?? ""}\n\n${pages.join("\n\n")}`,
       { output: cited }
@@ -275,8 +278,9 @@ import {
 } from "@foundry.sh/marbles";
 import { z } from "zod";
 
-const CITATION = /\[(\d+)\]/g;
+const CITATION = /(?<!\w(?:\[\d+\])*)\[([1-9]\d*)\](?![(:])/g;
 const SLUG = /[^a-z0-9]+/g;
+const EDGES = /^-+|-+$/g;
 const researchInput = z.object({ task: z.string() });
 const claim = z.object({
   claim: z.string(),
@@ -320,7 +324,12 @@ export const draft = step("research-draft")
     if (!task) {
       return bail({ reason: "task-missing", task: id });
     }
-    const slug = task.title.toLowerCase().replace(SLUG, "-").slice(0, 60);
+    const slug =
+      task.title
+        .toLowerCase()
+        .replace(SLUG, "-")
+        .slice(0, 60)
+        .replace(EDGES, "") || id;
     const previous = await workspace.readText(`docs/research/${slug}.md`);
     const numbered = evidence
       .map(
@@ -342,7 +351,10 @@ export const draft = step("research-draft")
     const before = z.array(z.string()).parse(task.metadata.published ?? []);
     const added = urls.filter((url) => !before.includes(url));
     const dropped = before.filter((url) => !urls.includes(url));
-    const brief = `${written.text}\n\n## Sources\n\n${urls.map((url) => `- ${url}`).join("\n")}\n`;
+    const sources = evidence
+      .map((item, i) => `${i + 1}. ${item.url}\n   > ${item.quote}`)
+      .join("\n");
+    const brief = `${written.text}\n\n## Sources\n\n${sources}\n`;
     const version = await artifact.write(
       artifact({ name: `Research: ${task.title}`, type: "text/markdown" }),
       {
@@ -397,9 +409,20 @@ export const publish = step("research-publish")
 The writer gets the numbered evidence and the brief now on your checkout, so
 it can open with what changed. Before any model judges the draft, code checks
 that it cites something and that every citation number points at verified
-evidence. A draft that fails gets one more try. Only then does the reviewer,
+evidence. A citation is a bracketed number on its own, like `[3]`; code such
+as `items[0]` and Markdown links are not counted. A draft that fails gets
+one more try. Only then does the reviewer,
 on Codex, score the draft against the same evidence. The reviewer runs on a
 different provider so the writer's blind spots are less likely to be its own.
+
+The published brief ends with a numbered source list in the same order as
+the evidence the writer saw, so `[3]` in the text is item 3 in the list,
+with its URL and the quote that was checked. Two claims from one page get
+two entries.
+
+The slug comes from the task title, cut to 60 characters with leading and
+trailing hyphens removed. A title with no letters or digits uses the task
+id.
 
 `sources.json` records which sources are new since the last approval and
 which dropped out. The baseline is the URL list in the task's `published`
@@ -548,6 +571,9 @@ next step, so it runs once. See [Approvals](/marbles/core/runtime/approvals).
   keeps each finished fetch and check, so a retry does only what is left.
 - **A bad draft.** `research-draft` retries once when the citation check
   fails. A second failure fails the run.
+- **No readable sources.** When every page failed to load or came back
+  empty, `investigate` returns `bail(...)` before the researcher runs, so no
+  agent session is spent on nothing.
 - **Nothing verified.** `verify` returns `bail(...)` when no claim survives.
   Retrying would fetch the same pages and find the same nothing, so the run
   fails at once with the rejected claims in its error.
@@ -577,7 +603,7 @@ You need:
   reviewer. Change `provider` on `reviewer` if you use only one.
 - An authenticated [GitHub CLI](https://cli.github.com/) for `gh api` and
   `gh pr create`, and an `origin` remote.
-- `zod` and `ai` installed in the project.
+- `zod` installed in the project.
 
 File a question with `research-question`, then run one pass by hand with the
 task id it returns:

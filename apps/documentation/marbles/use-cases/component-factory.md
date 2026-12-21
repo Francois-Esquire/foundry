@@ -126,8 +126,8 @@ function gatesFor(component: string): [string, string[]][] {
     ["unit", ["npx", "vitest", "run", folder]],
     ["tokens", ["npx", "stylelint", `${folder}/**/*.css`]],
     ["storybook", ["npx", "storybook", "build"]],
-    ["visual", [...playwright, "--project=visual"]],
-    ["a11y", [...playwright, "--project=a11y"]],
+    ["visual", [...playwright, "--project=visual", "--output=results/visual"]],
+    ["a11y", [...playwright, "--project=a11y", "--output=results/a11y"]],
   ];
 }
 
@@ -165,7 +165,7 @@ export const gates = step("components-gates")
     const pictures = {
       ...(await images(wt, "diffs", [
         "find",
-        "test-results",
+        "results/visual",
         "-name",
         "*-diff.png",
       ])),
@@ -213,11 +213,14 @@ The commands assume a common setup. Change them to match yours:
   screenshots with `toHaveScreenshot`; the second runs `@axe-core/playwright`
   on each story. Both serve the `storybook-static` folder the `storybook`
   gate builds, through Playwright's `webServer` setting.
-- When a screenshot differs, Playwright writes `*-diff.png` files under
-  `test-results/`. When a story has no baseline yet, Playwright writes the
-  new screenshot into its `-snapshots` folder and fails the test. The step
-  copies both kinds into the artifact, under `diffs/` and `new/`, before the
-  worktree is removed, and returns how many it found.
+- Playwright empties its output folder at the start of every run, so each
+  project writes to its own folder with `--output`. When a screenshot
+  differs, Playwright writes `*-diff.png` files under `results/visual/`, and
+  the accessibility run cannot erase them. When a story has no baseline yet,
+  Playwright writes the new screenshot into its `-snapshots` folder and
+  fails the test. The step copies both kinds into the artifact, under
+  `diffs/` and `new/`, before the worktree is removed, and returns how many
+  it found.
 
 ### Review and verdict
 
@@ -426,11 +429,11 @@ import {
   observe,
   run,
   step,
+  TaskError,
   tasks,
   workflow,
   worktree,
 } from "@foundry.sh/marbles";
-import { TaskError } from "@foundry.sh/marbles/lib";
 import { z } from "zod";
 import { baseline as baselineWorkflow } from "./_components/baseline";
 import { gates as gatesStep } from "./_components/gates";
