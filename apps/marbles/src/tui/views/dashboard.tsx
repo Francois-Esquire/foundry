@@ -124,7 +124,9 @@ export function DashboardView({
             {state.help && (
               <KeyboardHelp
                 active={!ui.quit.quitting}
-                sections={helpSections()}
+                sections={helpSections({
+                  wizard: options.onOpenWizard !== undefined,
+                })}
               />
             )}
             {(snapshot.notices ?? []).map((notice) => (

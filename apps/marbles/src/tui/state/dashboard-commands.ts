@@ -144,16 +144,22 @@ export function footer(context: CommandContext): {
   };
 }
 
-export function helpSections(): readonly {
+export function helpSections({
+  wizard = false,
+}: {
+  readonly wizard?: boolean;
+} = {}): readonly {
   readonly title: Section;
   readonly items: readonly { readonly key: string; readonly value: string }[];
 }[] {
-  return SECTIONS.flatMap((title) => {
-    const items = COMMANDS.flatMap((command) =>
-      command.section === title && command.help
-        ? [{ key: command.key, value: command.help }]
-        : []
-    );
-    return items.length > 0 ? [{ items, title }] : [];
-  });
+  return SECTIONS.filter((title) => wizard || title !== "Wizard").flatMap(
+    (title) => {
+      const items = COMMANDS.flatMap((command) =>
+        command.section === title && command.help
+          ? [{ key: command.key, value: command.help }]
+          : []
+      );
+      return items.length > 0 ? [{ items, title }] : [];
+    }
+  );
 }

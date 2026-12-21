@@ -4,7 +4,6 @@ import {
   ProviderAccountDetail,
   ProviderAccountsPanel,
 } from "~/components/blocks/provider-usage";
-import { PAGE_ORDER } from "~/tui/state/control-room/pages";
 import {
   modelPriceRows,
   providerAccountDetail,
@@ -25,11 +24,7 @@ const claudeDetail = sampleReport.accounts[0]
 const priceRows = modelPriceRows(sampleReport.prices);
 const loadSampleReport = () => Promise.resolve(sampleReport);
 const menu = { ctrl: true, name: "k", sequence: "\u000b" };
-const openAccountsKeys = [
-  menu,
-  ...PAGE_ORDER.slice(0, PAGE_ORDER.indexOf("accounts")).map(() => "down"),
-  "enter",
-];
+const openAccountsKeys = [menu, ..."accounts", "enter"];
 
 export default defineStories({
   component: "ProviderAccountsPanel, ProviderAccountDetail, ModelPricesPanel",

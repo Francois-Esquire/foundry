@@ -12,14 +12,15 @@ import type { ResolvedSelection } from "../dashboard-model";
 import { describeFilter } from "../dashboard-rows";
 import type { DashboardState } from "../dashboard-state";
 import type { InventoryState } from "./inventory";
-import type { Navigation, Page, Search } from "./navigation";
-import { PAGES, pageTitle, projectPage, searchRows } from "./pages";
+import type { MenuAction, Navigation, Page, Search } from "./navigation";
+import { PAGES, pageTitle, projectPage } from "./pages";
 import {
   ACTIVITY_FILTER_LABELS,
   inProgress,
   projects,
   type RoomRow,
 } from "./rows";
+import { searchRows } from "./search";
 import { liveResources } from "./summary";
 import { pendingRequests, type WorkflowModel, workflowModel } from "./workflow";
 
@@ -72,6 +73,7 @@ export interface RoomModelInput {
   readonly bodyWidth: number;
   readonly global: boolean;
   readonly inventory: InventoryState;
+  readonly menuActions?: readonly MenuAction[];
   readonly newPosts: ReadonlySet<string>;
   readonly overflowingPost?: string;
   readonly resolved: ResolvedSelection;
@@ -133,23 +135,17 @@ function resolveBrowsing(
   };
 }
 
-function resolveSearch(
-  menu: Search | undefined,
-  snapshot: DashboardSnapshot,
-  global: boolean,
-  workspaces: readonly WorkspaceSummary[],
-  inventory: InventoryState
-) {
+function resolveSearch(menu: Search | undefined, input: RoomModelInput) {
   if (!menu) {
     return { match: undefined, matches: [] as readonly RoomRow[] };
   }
-  const matches = searchRows(
-    menu,
-    snapshot,
-    global,
-    workspaces,
-    inventory.search
-  );
+  const matches = searchRows(menu, {
+    actions: input.menuActions ?? [],
+    global: input.global,
+    inventory: input.inventory.search,
+    snapshot: input.snapshot,
+    workspaces: input.workspaces,
+  });
   return { match: current(matches, menu.cursor), matches };
 }
 
@@ -176,7 +172,6 @@ export function roomModel(input: RoomModelInput): RoomModel {
     resolved,
     snapshot,
     state,
-    workspaces,
   } = input;
   const nav = state.room;
   const { menu, page } = nav;
@@ -218,13 +213,7 @@ export function roomModel(input: RoomModelInput): RoomModel {
     layout.compact,
     overflowingPost
   );
-  const { match, matches } = resolveSearch(
-    menu,
-    snapshot,
-    global,
-    workspaces,
-    inventory
-  );
+  const { match, matches } = resolveSearch(menu, input);
   const workflow = activeWorkflow(state, resolved);
   const map = Boolean(
     workflow && resolved.kind === "run" && !resolved.path.length

@@ -1,7 +1,7 @@
 import type { ListItem } from "~/components/blocks/control-room/list";
 import type { FeedEntrySnapshot } from "~/lib/feed/read";
 import type { DashboardSnapshot, RunSnapshot } from "~/model/dashboard";
-import { isTerminal } from "~/model/run-status";
+import { isPaused, isTerminal } from "~/model/run-status";
 import type { UsageGroup } from "~/model/usage";
 import {
   type DashboardSelection,
@@ -16,9 +16,10 @@ import { feedKey, feedMeta } from "../feed-model";
 import { duration, operatingStats, workflowRankings } from "../operating-model";
 import { costCell, costLabel, tokensLabel } from "../usage-format";
 import { ownedElsewhere } from "../workspace-scope";
+import { triageRuns } from "./attention";
 import type { InventoryItem } from "./inventory";
 import type { Destination, Page } from "./navigation";
-import { signal } from "./workflow";
+import { type Signal, signal } from "./workflow";
 
 export type RoomColor =
   | "primary"
@@ -91,7 +92,9 @@ export function inspectRow({
 }
 
 export function runRow(run: RunSnapshot): RoomRow {
-  const state = signal(run);
+  const state: Signal = isPaused(run.status)
+    ? { ...signal(run), color: "warning", mark: "◆" }
+    : signal(run);
   const steps = flattenSteps(run.steps).map(({ step }) => step);
   const current =
     steps.findLast((step) => step.attention) ??
@@ -369,11 +372,8 @@ export function workRows(
   snapshot: DashboardSnapshot,
   filter?: CatalogSelection
 ): RoomRow[] {
-  return scopedRuns(snapshot, filter)
-    .toSorted(
-      (a, b) => Number(isTerminal(a.status)) - Number(isTerminal(b.status))
-    )
-    .map(runRow);
+  const { byUrgency } = triageRuns(snapshot.runs);
+  return scopedRuns(snapshot, filter).toSorted(byUrgency).map(runRow);
 }
 
 const SEGMENT_COLORS = ["info", "accent", "secondary", "warning"] as const;
@@ -562,6 +562,7 @@ export function agentRows(
 export function inProgress(snapshot: DashboardSnapshot): RoomRow[] {
   const runs = snapshot.runs
     .filter((run) => !isTerminal(run.status))
+    .toSorted(triageRuns(snapshot.runs).byUrgency)
     .map(runRow);
   const schedules = horizonRows({
     ...snapshot,
