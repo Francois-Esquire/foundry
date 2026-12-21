@@ -268,12 +268,16 @@ const proposal = z.object({
   title: z.string(),
   why: z.string(),
 });
-const proposals = z.object({ proposals: z.array(proposal) });
+const dismissal = z.object({ metric: z.enum(metricNames), why: z.string() });
+const review = z.object({
+  dismissed: z.array(dismissal),
+  proposals: z.array(proposal),
+});
 
 const architect = agent({
   name: "architecture-steward",
   prompt:
-    "You are given measurements that got worse since the last run, with the tools' output. For each, open the files the tools named and find the cause. Propose at most one bounded maintenance task per metric: the metric, a title, why it matters, and acceptance criteria a command can check. Propose nothing the measurements do not show. Do not edit files.",
+    "You are given measurements that got worse since the last run, with the tools' output. For each, open the files the tools named and find the cause. Propose at most one bounded maintenance task per metric: the metric, a title, why it matters, and acceptance criteria a command can check. When a regression needs no task, list it under dismissed with the reason. Propose nothing the measurements do not show. Do not edit files.",
 });
 
 interface Measured {
@@ -349,34 +353,46 @@ export const steward = workflow("codebase-steward")
     step("steward-triage", async (found: Measured) => {
       if (found.worse.length === 0) {
         await record(found, [], []);
-        return { filed: [], skipped: "nothing got worse" };
+        return { filed: [], pending: [], skipped: "nothing got worse" };
       }
       const left = await usage.share("claude-code");
       if (left !== undefined && left < 0.25) {
         const note = `Review skipped at ${Math.round(left * 100)}% quota. Carried to the next run.`;
         await record(found, found.worse, [note]);
-        return { filed: [], skipped: "low quota" };
+        return { filed: [], pending: found.worse, skipped: "low quota" };
       }
-      const proposed = await durable("steward-review", async () => {
+      const reviewed = await durable("steward-review", async () => {
         const reply = await architect.generate(
           `Measurements:\n${found.lines.join("\n")}\n\n${found.evidence}`,
-          { output: proposals }
+          { output: review }
         );
-        return reply.output.proposals;
+        return reply.output;
       }, [found.head, found.worse]);
-      const bounded = proposed
+      const usable = reviewed.proposals
         .filter((item) => found.worse.includes(item.metric))
-        .filter((item) => item.acceptance.length > 0)
-        .slice(0, 3);
+        .filter((item) => item.acceptance.length > 0);
+      const covered = new Set<string>();
       const filed: string[] = [];
-      for (const item of bounded) {
+      for (const item of usable.slice(0, 3)) {
         const task = await file(item, found.head);
+        covered.add(item.metric);
         if (task) {
           filed.push(task.id);
         }
       }
-      await record(found, [], [`Filed ${filed.length} task(s).`]);
-      return { filed, skipped: null };
+      const dismissed = reviewed.dismissed.filter(
+        (item) => found.worse.includes(item.metric) && !covered.has(item.metric)
+      );
+      for (const item of dismissed) {
+        covered.add(item.metric);
+      }
+      const pending = found.worse.filter((name) => !covered.has(name));
+      await record(found, pending, [
+        `Filed ${filed.length} task(s).`,
+        ...dismissed.map((item) => `Dismissed ${item.metric}: ${item.why}`),
+        ...(pending.length > 0 ? [`Still pending: ${pending.join(", ")}`] : []),
+      ]);
+      return { filed, pending, skipped: null };
     })
   );
 
@@ -406,12 +422,21 @@ The first run has nothing to compare with, so it records a baseline and
 files nothing.
 
 The reviewer's answer is filtered by code. Its `metric` field is an enum of
-the metric names, a proposal must name a metric that got worse and carry at
-least one acceptance criterion, and at most three are kept. Before filing,
-`file` looks for an unsettled `stewardship` task with the same metric in its
-metadata. A regression that persists for weeks produces one task, not one
-per week, and the next task for that metric is filed only after the first is
-completed or cancelled.
+the metric names, and a proposal must name a metric that got worse and carry
+at least one acceptance criterion. Before filing, `file` looks for an
+unsettled `stewardship` task with the same metric in its metadata. A
+regression that persists for weeks produces one task, not one per week, and
+the next task for that metric is filed only after the first is completed or
+cancelled. At most three proposals are acted on per run, so a retry of the
+step handles the same three.
+
+A regression leaves `pending` only when it has a task, new or already open,
+or when the reviewer dismisses it with a reason. Everything else, including
+a fourth regression past the cap or one the reviewer skipped, stays in
+`pending`. The next run adds it to that run's regressions. The review is
+stored under the commit and the regressed metrics, so a run at the same
+commit with the same regressions reuses the stored answer; a new commit or
+a new regression gets a fresh review.
 
 The monitor watches the root `package.json` and `bun.lock`. The lockfile
 changes whenever a dependency of any workspace package changes. The monitor
@@ -423,16 +448,18 @@ commit again.
 
 - **Feed.** Each run posts the numbers, each with its previous value and a
   `(worse)` mark, linked to the new **Codebase health** version. The last
-  line says how many tasks were filed, or that the review was skipped and
-  carried over.
+  lines say how many tasks were filed, which regressions the reviewer
+  dismissed and why, and which are still pending, or that the review was
+  skipped and carried over.
 - **Artifact.** Every version of **Codebase health** holds `health.json`:
-  the metrics, and any regressions still waiting for review. Its metadata
+  the metrics, and any regressions that have neither a task nor a
+  dismissal. Its metadata
   names the commit. The versions are your trend. Use
   `marbles artifacts list` to find it and
   `marbles artifacts get <id> --file health.json` to read one.
 - **Runs.** `marbles list` shows `codebase-steward`, the weekly schedule,
   and the `manifests` monitor. A run's result lists the tasks it filed, or
-  why it skipped the review.
+  why it skipped the review, and the regressions still pending.
 - **Tasks.** `marbles tasks list --tag stewardship` lists everything the
   steward has filed, with the metric in each task's metadata.
 
@@ -457,7 +484,9 @@ marbles tasks update <id> --tag factory --tag stewardship
 
 The numbers are facts from your tools. The reviewer's explanation is a
 reading of them. Check its cause against the tool output in the run before
-you approve the factory's fix.
+you approve the factory's fix. A dismissal is also the reviewer's reading:
+the feed shows each one with its reason, and if you disagree, file the task
+yourself.
 
 ## Failure and recovery
 

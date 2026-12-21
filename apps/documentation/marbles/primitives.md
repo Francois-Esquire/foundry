@@ -38,7 +38,7 @@ runs it. Everything else on this page builds on that pattern.
           └── Coordination: tasks · feed · artifact
                 what other runs and people see
                          ▲
- Economics and configuration: usage · budget · budgetAccount · defineConfig
+ Economics and configuration: usage · budget · defineConfig
    how much may run, and with what defaults
 ```
 
@@ -68,7 +68,7 @@ Three rules hold for every primitive:
 | [Intelligence](#intelligence) | [`agent`](#agent), [`prompt`](#prompt), [`skills`](#skills), [`models`](#models) | Where is judgment needed, and from whom? |
 | [Environments](#environments) | [`workspace`](#workspace), [`worktree`](#worktree), [`sandbox`](#sandbox), [`git`](#git) | Where do commands and agents run? |
 | [Coordination](#coordination) | [`tasks`](#tasks), [`feed`](#feed), [`artifact`](#artifact) | What do other runs and people see? |
-| [Economics and configuration](#economics-and-configuration) | [`usage`](#usage), [`budget`](#budget), [`budgetAccount`](#budgetaccount), [`defineConfig`](#defineconfig) | How much may run, and with what defaults? |
+| [Economics and configuration](#economics-and-configuration) | [`usage`](#usage), [`budget`](#budget), [`defineConfig`](#defineconfig) | How much may run, and with what defaults? |
 
 ## Composition
 
@@ -596,19 +596,35 @@ clients all read and write the same backlog.
   metadata to carry attempts and findings between runs, and the dashboard.
 
 ```ts
-import { observe, run, tasks } from "@foundry.sh/marbles";
+import { observe, run, TaskError, tasks } from "@foundry.sh/marbles";
+
+const conflicts = ["revision_conflict", "not_ready"];
 
 export const dispatch = observe(tasks, async () => {
   const ready = await tasks.ready({ tags: { all: ["review"] } });
   for (const task of ready.items) {
-    await run.enqueue("review", { task: task.id }, { key: `review:${task.id}` });
-    await tasks.start(task.id, {
-      expectedRevision: task.revision,
-      requireReady: true,
-    });
+    try {
+      const claimed = await tasks.start(task.id, {
+        expectedRevision: task.revision,
+        requireReady: true,
+      });
+      await run.enqueue(
+        "review",
+        { task: task.id },
+        { key: `review:${task.id}:${claimed.revision}` }
+      );
+    } catch (error) {
+      if (!(error instanceof TaskError && conflicts.includes(error.code))) {
+        throw error;
+      }
+    }
   }
 });
 ```
+
+Claim the task first, so two observers never dispatch the same task, and put
+the claimed revision in the key, so a reopened task gets a new run instead of
+the old one.
 
 The task is the record of the work. Keep what each run learned in its
 metadata, and the request and acceptance criteria in its description.
@@ -732,34 +748,9 @@ export const guard = step("budget-guard").do(async () => {
 ```
 
 `endpoint.apiKey` names an environment variable; Marbles reads it when it
-queries the endpoint. [API](/marbles/reference/api#budget)
-
-### `budgetAccount`
-
-`budgetAccount(options)` builds the same kind of budget account without
-declaring it, for code that registers accounts itself with `usage.add`.
-
-- **Use it when** you build the account at run time, or in an embedding host,
-  rather than declare it in a module.
-- **Composes with** `usage.add` and `usage.budget`.
-
-```ts
-import { budgetAccount, step, usage } from "@foundry.sh/marbles";
-
-export const teamCap = step("team-cap").do(async () => {
-  if (!usage.has("team-cap")) {
-    usage.add(
-      budgetAccount({
-        cap: 500,
-        name: "team-cap",
-        read: () => ({ spent: 120 }),
-      })
-    );
-  }
-  return usage.budget("team-cap");
-});
-```
-
+queries the endpoint. An embedding host that registers accounts itself can
+build the same account without declaring it, with
+[`budgetAccount`](/marbles/reference/api#budgetaccount) and `usage.add`.
 [API](/marbles/reference/api#budget)
 
 ### `defineConfig`

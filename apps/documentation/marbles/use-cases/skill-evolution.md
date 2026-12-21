@@ -49,7 +49,7 @@ A person adopts.
 | [`run.ask.approval`](/marbles/core/runtime/approvals) | The single adoption gate. |
 | [`artifact`](/marbles/core/artifacts) | `triage-skill-versions` records each approved skill and the one it replaced. |
 | [`tasks`](/marbles/core/tasks) | Supplies regression notes; receives the `needs-owner` handoff. |
-| [`durable`](/marbles/core/runtime/durability) | Files the handoff once per run. |
+| [`durable`](/marbles/core/runtime/durability) | Pins the active skill text and the starting turn count, and files the handoff once per run. |
 | [`feed`](/marbles/core/runtime/feed) | Posts the outcome of every run. |
 | [`skills`](/marbles/core/agents/prompts-and-skills) | The candidate is scored as an inline skill manifest, not loaded from disk. |
 
@@ -90,7 +90,6 @@ import {
   feed,
   run,
   step,
-  workspace,
   worktree,
 } from "@foundry.sh/marbles";
 import { z } from "zod";
@@ -102,18 +101,6 @@ const versions = artifact({
   type: "text/markdown",
 });
 
-export interface Proposal {
-  base: string;
-  branch: string;
-  commit: string | null;
-  reason: string;
-}
-
-export interface Decision {
-  approved: boolean;
-  note: string;
-}
-
 const improver = agent({
   name: "triage-skill-improver",
   prompt: `Improve the triage skill in ${skillPath}. Edit only that file. Make the smallest change that fixes the listed failures without copying their wording into the skill. Do not open files under evals/. Commit once with a message naming the failures you addressed. Do not push.`,
@@ -122,7 +109,7 @@ const improver = agent({
 export const propose = step("skill-evolution-propose")
   .input(z.object({ attempt: z.number().int(), brief: z.string() }))
   .config({ timeout: "20m" })
-  .do(async ({ attempt, brief }): Promise<Proposal> => {
+  .do(async ({ attempt, brief }) => {
     const branch = `skill-evolution/${run.id ?? "local"}/${attempt}`;
     await using wt = await worktree.create({ branch });
     const base = await wt.git.head();
@@ -149,6 +136,7 @@ export const propose = step("skill-evolution-propose")
   });
 
 export const candidate = z.object({
+  base: z.string(),
   branch: z.string(),
   commit: z.string(),
   diff: z.string(),
@@ -158,81 +146,88 @@ export const candidate = z.object({
 
 export const approveSkill = step("skill-evolution-approve")
   .input(candidate)
-  .do(
-    async ({
-      branch,
-      commit,
-      diff,
-      digest: candidateDigest,
-      report,
-    }): Promise<Decision> => {
-      const answer = await run.ask.approval({
-        body: [
-          report,
-          `Candidate digest ${candidateDigest}, commit ${commit} on ${branch}.`,
-          "Approval pushes this commit and opens a pull request. The active skill changes only when that pull request merges.",
-          diff,
-        ].join("\n\n"),
-        title: `Adopt triage skill ${candidateDigest.slice(0, 12)}?`,
-      });
-      return { approved: answer.approved, note: answer.note ?? "" };
-    }
-  );
+  .do(async ({ branch, commit, diff, digest: candidateDigest, report }) => {
+    const answer = await run.ask.approval({
+      body: [
+        report,
+        `Candidate digest ${candidateDigest}, commit ${commit} on ${branch}.`,
+        "Approval pushes this commit and opens a pull request. The active skill changes only when that pull request merges.",
+        diff,
+      ].join("\n\n"),
+      title: `Adopt triage skill ${candidateDigest.slice(0, 12)}?`,
+    });
+    return { approved: answer.approved, note: answer.note ?? "" };
+  });
 
 export const adoptSkill = step("skill-evolution-adopt")
   .input(candidate.extend({ approved: z.boolean(), note: z.string() }))
-  .do(async ({ approved, branch, commit, digest: approvedDigest, note }) => {
-    if (!approved) {
-      await feed.post({
-        caption: note,
-        title: `Triage skill candidate on ${branch} declined`,
-      });
-      return { adopted: false };
-    }
-    const head = (
-      await run.exec(["git", "rev-parse", `refs/heads/${branch}`])
-    ).stdout.trim();
-    const text = (await run.exec(["git", "show", `${commit}:${skillPath}`]))
-      .stdout;
-    if (head !== commit || digest(text) !== approvedDigest) {
-      throw new Error("The candidate changed after approval.");
-    }
-    const previous = await versions.latest();
-    const active = (await workspace.readText(skillPath)) ?? "";
-    await run.exec(["git", "push", "origin", `${commit}:refs/heads/${branch}`]);
-    const pullRequest = (
-      await run.exec([
-        "gh",
-        "pr",
-        "create",
-        "--head",
-        branch,
-        "--title",
-        `Update triage skill (${approvedDigest.slice(0, 12)})`,
-        "--body",
-        note || `Approved at ${commit}.`,
-      ])
-    ).stdout.trim();
-    const version = await versions.write(
-      { "SKILL.md": text, "previous.md": active },
-      {
-        metadata: {
-          commit,
-          digest: approvedDigest,
-          previousDigest: digest(active),
-          previousVersion: previous?.version.id ?? null,
-          pullRequest,
-        },
+  .do(
+    async ({
+      approved,
+      base,
+      branch,
+      commit,
+      digest: approvedDigest,
+      note,
+    }) => {
+      if (!approved) {
+        await feed.post({
+          caption: note,
+          title: `Triage skill candidate on ${branch} declined`,
+        });
+        return { adopted: false };
       }
-    );
-    await feed.post({
-      artifact: version,
-      caption: pullRequest,
-      milestone: true,
-      title: "Triage skill change approved",
-    });
-    return { adopted: true, pullRequest, version: version.id };
-  });
+      const head = (
+        await run.exec(["git", "rev-parse", `refs/heads/${branch}`])
+      ).stdout.trim();
+      const text = (await run.exec(["git", "show", `${commit}:${skillPath}`]))
+        .stdout;
+      if (head !== commit || digest(text) !== approvedDigest) {
+        throw new Error("The candidate changed after approval.");
+      }
+      const previous = await versions.latest();
+      const replaced = (await run.exec(["git", "show", `${base}:${skillPath}`]))
+        .stdout;
+      await run.exec([
+        "git",
+        "push",
+        "origin",
+        `${commit}:refs/heads/${branch}`,
+      ]);
+      const pullRequest = (
+        await run.exec([
+          "gh",
+          "pr",
+          "create",
+          "--head",
+          branch,
+          "--title",
+          `Update triage skill (${approvedDigest.slice(0, 12)})`,
+          "--body",
+          note || `Approved at ${commit}.`,
+        ])
+      ).stdout.trim();
+      const version = await versions.write(
+        { "SKILL.md": text, "previous.md": replaced },
+        {
+          metadata: {
+            commit,
+            digest: approvedDigest,
+            previousDigest: digest(replaced),
+            previousVersion: previous?.version.id ?? null,
+            pullRequest,
+          },
+        }
+      );
+      await feed.post({
+        artifact: version,
+        caption: pullRequest,
+        milestone: true,
+        title: "Triage skill change approved",
+      });
+      return { adopted: true, pullRequest, version: version.id };
+    }
+  );
 ```
 
 `propose` is the only step that lets an agent edit anything, and it edits a
@@ -244,7 +239,10 @@ uncommitted changes, or touches any file other than `SKILL.md` is discarded.
 nothing expensive. `adoptSkill` checks that the branch still points at the
 approved commit and that the bytes at that commit still have the approved
 digest before it pushes. Both checks protect against someone moving the
-branch while the approval waited.
+branch while the approval waited. The `previous.md` it records is read from
+the commit the candidate branch was cut from, not from your checkout, so it is
+exactly what the pull request replaces even if your working tree has local
+edits.
 
 ### Criteria and the failure brief
 
@@ -255,7 +253,7 @@ builds the improver's failure brief from failing regression cases and open
 
 ```ts
 import { tasks, workspace } from "@foundry.sh/marbles";
-import type { Trial, VariantScore } from "../_evals/score";
+import type { VariantScore } from "../_evals/score";
 
 const criteria = { heldOutDrop: 0, judgeDrop: 0.2, maxBroken: 0, minFixed: 1 };
 const pct = (value: number) => `${Math.round(value * 100)}%`;
@@ -267,10 +265,10 @@ export interface Scores {
 
 export function unmet(base: Scores, next: Scores): string[] {
   const misses: string[] = [];
-  const broken = next.regression.failed.filter((id: string) =>
+  const broken = next.regression.failed.filter((id) =>
     base.regression.passed.includes(id)
   );
-  const fixed = next.regression.passed.filter((id: string) =>
+  const fixed = next.regression.passed.filter((id) =>
     base.regression.failed.includes(id)
   );
   if (broken.length > criteria.maxBroken) {
@@ -321,8 +319,8 @@ export async function failures(base: VariantScore): Promise<string[]> {
     .filter((c) => base.failed.includes(c.id))
     .map((c) => {
       const seen = base.trials
-        .filter((t: Trial) => t.case === c.id)
-        .map((t: Trial) =>
+        .filter((t) => t.case === c.id)
+        .map((t) =>
           t.output ? `${t.output.label}/${t.output.severity}` : "error"
         );
       return `- ${c.id}: "${c.issue}" expected ${c.label}/${c.severity}, got ${seen.join(", ")}`;
@@ -359,12 +357,10 @@ import { digest, scoreVariant } from "./_evals/score";
 import {
   adoptSkill,
   approveSkill,
-  type Decision,
-  type Proposal,
   propose,
   skillPath,
 } from "./_skills/candidate";
-import { failures, report, type Scores, unmet } from "./_skills/criteria";
+import { failures, report, unmet } from "./_skills/criteria";
 
 const subject = { model: "sonnet", provider: "claude-code" } as const;
 const caps = { attempts: 3, turns: 80 };
@@ -386,7 +382,7 @@ async function handoff(history: string[]) {
 export const skillEvolution = workflow("skill-evolution")
   .input(z.object({ trials: z.number().int().min(1).max(3) }))
   .do(async ({ trials }) => {
-    const score = async (skill: string, name: string): Promise<Scores> => {
+    const score = async (skill: string, name: string) => {
       const variant = { ...subject, name, skill };
       return {
         heldOut: await run.invoke(scoreVariant, {
@@ -401,20 +397,26 @@ export const skillEvolution = workflow("skill-evolution")
         }),
       };
     };
-    const base = await score(
-      (await workspace.readText(skillPath)) ?? "",
-      "active"
+    const active = await durable(
+      "skill-evolution-active",
+      async () => (await workspace.readText(skillPath)) ?? "",
+      [run.id]
     );
+    const base = await score(active, "active");
     if (base.regression.failed.length === 0) {
       await feed.post({ title: "Triage skill: no failing case to fix" });
       return { adopted: false };
     }
-    const found: string[] = await durable(
+    const found = await durable(
       "skill-evolution-failures",
       () => failures(base.regression),
       [run.id]
     );
-    const spent = run.stats.turns;
+    const spent = await durable(
+      "skill-evolution-spent",
+      () => run.stats.turns,
+      [run.id]
+    );
     const history: string[] = [];
     for (let attempt = 1; attempt <= caps.attempts; attempt += 1) {
       const used = run.stats.turns - spent;
@@ -430,7 +432,7 @@ export const skillEvolution = workflow("skill-evolution")
         "Earlier attempts:",
         ...history,
       ].join("\n");
-      const proposal: Proposal = await run.invoke(propose, { attempt, brief });
+      const proposal = await run.invoke(propose, { attempt, brief });
       if (!proposal.commit) {
         history.push(`attempt ${attempt} discarded: ${proposal.reason}`);
         continue;
@@ -457,13 +459,14 @@ export const skillEvolution = workflow("skill-evolution")
         ])
       ).stdout;
       const chosen = {
+        base: proposal.base,
         branch: proposal.branch,
         commit: proposal.commit,
         diff,
         digest: digest(text),
         report: report(base, next),
       };
-      const decision: Decision = await run.invoke(approveSkill, chosen);
+      const decision = await run.invoke(approveSkill, chosen);
       return await run.invoke(adoptSkill, { ...chosen, ...decision });
     }
     const task = await durable(
@@ -478,6 +481,13 @@ export const skillEvolution = workflow("skill-evolution")
 The candidate is scored from `git show <commit>:skills/triage/SKILL.md`, the
 bytes in the commit, passed to the scoring step as an inline manifest. The
 file in your checkout is never read for a candidate, and never written.
+
+The active skill's text and the starting turn count are each read once, inside
+`durable(...)` keyed by `run.id`. The workflow body replays from the top after
+the approval suspends it. Without `durable`, a replay would read the skill
+again, and if you edited it meanwhile, the baseline would be rescored against
+different text. It would also read `run.stats.turns` again and reset the turn
+cap.
 
 The improver sees the failing regression cases and, on later attempts, why
 earlier attempts were rejected. It never sees held-out cases. A rejection
@@ -522,7 +532,8 @@ opened. It does not mean the pull request merged; check `pullRequest` for
 that.
 
 - `SKILL.md`: the approved bytes.
-- `previous.md`: the skill that was active when it was approved.
+- `previous.md`: the skill at the commit the candidate branch was cut from,
+  which is what the pull request replaces.
 - Metadata: `commit`, `digest`, `previousDigest`, `previousVersion` (the
   artifact version id of the prior approval), and `pullRequest`.
 
@@ -550,8 +561,8 @@ goes through the same review.
 - **Attempt cap.** Three attempts per run. A discarded attempt (no commit,
   dirty checkout, or an edit outside `SKILL.md`) counts.
 - **Model-call cap.** The loop records `run.stats.turns` after scoring the
-  active skill, and before each attempt stops once attempts have used 80
-  turns since then. `run.stats` counts every session in the run, including
+  active skill, in `durable(...)` so a replay keeps the same starting count,
+  and before each attempt stops once attempts have used 80 turns since then. `run.stats` counts every session in the run, including
   the scoring child frames. One attempt costs one improver session plus, per
   split, a subject turn and up to one judge turn for each case and trial, so
   size the cap from your suite: with 20 cases, two splits, and `trials: 1`,
@@ -562,6 +573,7 @@ goes through the same review.
   `history`. `durable(...)` keyed by `run.id` keeps a replay from filing it
   twice. Find these with `marbles tasks list --tag needs-owner`.
 - **Durable approval.** The approval survives restarts. On replay, the
+  recorded active skill text and turn count come back from `durable`, and the
   finished scoring and proposal frames return their recorded results.
 - **Moved branch.** If the branch or the bytes no longer match what you
   approved, `skill-evolution-adopt` throws and nothing is pushed. Run the

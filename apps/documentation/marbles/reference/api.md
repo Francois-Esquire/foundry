@@ -348,7 +348,7 @@ return bail(reason);
 
 | Member | Behavior |
 | --- | --- |
-| `feed.post(entry)` | Emits a Feed entry and returns `Promise<void>` (`{ title, caption?, milestone?, artifact?, images?, video?, media?, key? }`; requires active run). `milestone: true` records a milestone instead of a result. `artifact` links the entry to an artifact: pass a declared artifact to link what it currently holds, or the `artifact` word for the run's own. |
+| `feed.post(entry)` | Emits a Feed entry and returns `Promise<void>` (`{ title, caption?, milestone?, artifact?, images?, video?, media?, key? }`; requires active run). `milestone: true` records a milestone instead of a result. `artifact` links the entry to an artifact: pass a declared artifact to link what it currently holds, an `ArtifactVersion` returned by a write to link that version, an `ArtifactRef` or `RunArtifactLink`, or the `artifact` word for the run's own. |
 | `feed.log(...args)` | Logs to the active run stream (also `.debug`, `.info`, `.warn`, `.error`); falls back to host logging outside a run. |
 
 ---
@@ -388,7 +388,9 @@ export const specialist = agent(
     workspace when there is none, and is rejected when the session has a
     sandbox.
   - `reviewer.session(options?)` / `agent.session(reviewer, options?)`: opens
-    a multi-turn `Session` (`{ cwd?, session?, sandbox?, maxTurns?, compaction?, authorization? }`).
+    a multi-turn `Session`. Both kinds take `{ session?, profile?, authority?, question?, runtimeMode?, compaction?, allowHandoff? }`;
+    host sessions add `{ cwd?, maxTurns?, authorization? }` and sandbox
+    sessions add `{ sandbox, apiKey?, oauthToken? }`.
   - `reviewer.extend({ provider?, model?, settings?, input? })`: returns a new
     agent keeping the same ID (`settings` deep-merge; `output` and arrays
     replace whole; changing `provider` without an explicit `model` clears any
@@ -496,8 +498,9 @@ await using wt = await worktree.create(options?);
 - `worktree.create(options?)` returns a `WorktreeHandle` implementing
   `[Symbol.asyncDispose]()` (delegating to an idempotent `remove()`), plus
   `root`, `branch`, `repository`, `git`, `exec(argv, options?)`, and workspace
-  file operations (`files()`, `entries()`, `read(...)`, `save(...)`,
-  `createFile(...)`, `refresh()`, `registration()`, `scan()`, `summary()`).
+  file operations (`files()`, `entries()`, `read(...)`, `readText(path)`,
+  `readBytes(path)`, `write(path, data)`, `save(...)`, `createFile(...)`,
+  `refresh()`, `registration()`, `scan()`, `summary()`).
 - `worktree.current`: active run/workflow `WorkspaceWorktree | null`.
 - `worktree.list()`: lists active worktrees in the current repository.
 - Observable via `observe(worktree, ...)`.
@@ -643,7 +646,7 @@ export default defineConfig({
 | `pool` | Per-file | `string` |
 | `providers` | Workspace | `readonly ProviderPlugin[]` |
 | `budgets` | Workspace | `readonly BudgetDeclaration[]` |
-| `profile` | Workspace | `HarnessPermissionProfile` |
+| `profile` | Workspace | `PermissionProfile` |
 | `sandbox` | Workspace | `boolean \| SandboxSpec \| SandboxInstance` |
 | `worktree` | Workspace | `boolean \| { base?, branch?, cleanup?, ifNotGit? }` |
 | `include` | Workspace (`index.ts` only) | `readonly string[]` |

@@ -44,7 +44,7 @@ Once this runs:
 | [`run.exec`](/marbles/primitives#run) | Reads the diff, lists each CLI's subcommands, checks pull request state, and pushes the approved commit. |
 | [`durable`](/marbles/core/runtime/durability#durable) | Keeps each link probe, so a retry does not fetch again. |
 | [`worktree`](/marbles/core/environments/workspaces#git-worktrees-worktree) | Gives the editor its own checkout. |
-| [`artifact`](/marbles/core/artifacts) and [`feed`](/marbles/core/runtime/feed) | Record each batch of findings and show what is new. |
+| [`artifact`](/marbles/core/artifacts) and [`feed`](/marbles/core/runtime/feed) | Record each batch of findings and each path's last audited commit, and show what is new. |
 | [`run.ask.approval`](/marbles/core/runtime/approvals) | Gates each push on a person who has seen the diff. |
 | [`run.enqueue`](/marbles/core/workflows#enqueue-once-per-key) with a key | Launches each audit, capture, and proposal once. |
 
@@ -166,6 +166,7 @@ Save this as `.foundry/marbles/_knowledge/findings.ts`:
 ```ts
 import {
   agent,
+  artifact,
   durable,
   run,
   step,
@@ -185,6 +186,15 @@ const finding = z.object({
   fix: z.string(),
   problem: z.string(),
 });
+const audits = artifact({
+  name: "Knowledge drift audits",
+  type: "application/json",
+});
+
+async function auditedCommits(): Promise<Record<string, string>> {
+  const text = await (await audits.latest())?.text("commits.json");
+  return text ? (JSON.parse(text) as Record<string, string>) : {};
+}
 
 const auditor = agent({
   name: "knowledge-auditor",
@@ -192,23 +202,44 @@ const auditor = agent({
     "Compare the changed source with README.md, AGENTS.md, and docs/. For each documented statement the change made untrue, give the document path, the statement quoted exactly as written, and a one-line fix. Do not edit files.",
 });
 
+const DIFF_LIMIT = 12_000;
+
 export const drift = step("knowledge-drift")
   .input(z.object({ paths: z.array(z.string()).min(1) }))
   .config({ profile: "read-only", timeout: "10m" })
   .do(async ({ paths }) => {
-    const diff = await run.exec(["git", "diff", "HEAD", "--", ...paths], {
-      throwOnError: false,
-    });
+    const head = (await run.exec(["git", "rev-parse", "HEAD"])).stdout.trim();
+    const audited = await auditedCommits();
+    let diff = "";
+    const shown: string[] = [];
+    for (const path of paths) {
+      const since = audited[path] ?? `${head}~1`;
+      const changes = await run.exec(["git", "diff", since, "--", path], {
+        throwOnError: false,
+      });
+      const fits = diff.length + changes.stdout.length <= DIFF_LIMIT;
+      if (changes.exitCode === 0 && (fits || shown.length === 0)) {
+        diff += changes.stdout.slice(0, DIFF_LIMIT);
+        shown.push(path);
+      }
+    }
+    if (shown.length === 0) {
+      throw new Error(`No changed path could be diffed: ${paths.join(", ")}`);
+    }
     const reply = await auditor.generate(
-      `Changed:\n${paths.map((path) => `- ${path}`).join("\n")}\n\nDiff:\n${diff.stdout.slice(0, 12_000)}`,
+      `Changed:\n${shown.map((path) => `- ${path}`).join("\n")}\n\nDiff:\n${diff}`,
       { output: z.object({ stale: z.array(finding) }) }
     );
-    const evidence = `Source change: ${paths.join(", ")}`;
+    const evidence = `Source change: ${shown.join(", ")}`;
     const kind = "drift" as const;
-    return record(
+    const recorded = await record(
       "Docs drift",
       reply.output.stale.map((item) => ({ ...item, evidence, kind }))
     );
+    const covered = Object.fromEntries(shown.map((path) => [path, head]));
+    const commits = { ...(await auditedCommits()), ...covered };
+    await audits.write({ "commits.json": JSON.stringify(commits, null, 2) });
+    return recorded;
   });
 
 async function probe(url: string): Promise<number> {
@@ -314,6 +345,20 @@ and `gh help`, the two fixed commands in `CLIS`. A renamed or removed
 subcommand is missing from that output. A subcommand whose flags changed, or
 whose name still appears somewhere else in the help text, is not caught.
 
+The drift audit diffs each changed path against the commit at which that path
+was last audited, kept per path in the **Knowledge drift audits** artifact.
+The diff covers both changes you committed since then and changes still in
+your working tree, so a change committed between two polls is not lost. A
+path with no record is compared against the parent of `HEAD`. The record is
+written only after the findings are recorded, so a failed audit is diffed
+again from the same point. Only paths whose diff reached the auditor are
+recorded. A path whose `git diff` fails, or whose diff would push the prompt
+past 12,000 characters, keeps its older commit and is diffed from there the
+next time it changes. The first path is always sent, cut at the limit if it
+is larger on its own. If two audits write at once and one entry is lost, that
+path is also diffed from its older commit next time, which costs a repeat
+audit rather than a skipped change.
+
 Each link probe is stored with `durable` under this run's id. A stored result
 belongs to the step's name, not to one run, so without `run.id` next week's
 check would reuse this week's statuses. With it, a retry skips the links
@@ -337,10 +382,12 @@ import {
 import { z } from "zod";
 
 const DOCS = /^(README|AGENTS|CLAUDE)\.md$|^docs\//;
+const MAIN = "main";
 const INSTALL = ["bun", "install", "--frozen-lockfile"];
 const DOCS_CHECK = ["bun", "run", "docs:build"];
 const proposal = z.object({ task: z.string() });
 const candidate = proposal.extend({
+  base: z.string(),
   branch: z.string(),
   commit: z.string(),
   diff: z.string(),
@@ -352,8 +399,8 @@ const editor = agent({
     "Make the documentation change the task describes, and nothing else. Edit only README.md, AGENTS.md, CLAUDE.md, and files under docs/. Commit your work. Do not push.",
 });
 
-async function outsideDocs(wt: WorktreeHandle, start: string) {
-  const changed = await wt.exec(["git", "diff", "--name-only", start]);
+async function outsideDocs(wt: WorktreeHandle, base: string) {
+  const changed = await wt.exec(["git", "diff", "--name-only", base]);
   const added = await wt.exec([
     "git",
     "ls-files",
@@ -374,8 +421,11 @@ const edit = step("knowledge-edit")
       return bail({ reason: "task-missing", task: id });
     }
     const branch = `knowledge/${id}`;
-    await using wt = await worktree.create({ branch, reuse: true });
+    await using wt = await worktree.create({ base: MAIN, branch, reuse: true });
     await wt.exec(INSTALL);
+    const base = (
+      await wt.exec(["git", "merge-base", MAIN, "HEAD"])
+    ).stdout.trim();
     const start = await wt.git.head();
     const session = await editor.session({ cwd: wt.root });
     await session.generate(`# ${task.title}\n\n${task.description ?? ""}`);
@@ -386,7 +436,7 @@ const edit = step("knowledge-edit")
           `The docs check failed. Fix it and commit.\n\n${failure}`
         );
       }
-      const outside = await outsideDocs(wt, start);
+      const outside = await outsideDocs(wt, base);
       if (outside.length > 0) {
         return bail({ outside, reason: "edited-outside-docs", task: id });
       }
@@ -406,8 +456,14 @@ const edit = step("knowledge-edit")
     if (commit === start || (await wt.git.isDirty())) {
       throw new Error("Expected a new commit and a clean checkout.");
     }
-    const diff = await wt.exec(["git", "diff", `${start}..${commit}`]);
-    return { branch, commit, diff: diff.stdout.slice(0, 8000), task: id };
+    const diff = await wt.exec(["git", "diff", `${base}..${commit}`]);
+    return {
+      base,
+      branch,
+      commit,
+      diff: diff.stdout.slice(0, 8000),
+      task: id,
+    };
   });
 
 const approve = step("knowledge-approve")
@@ -415,7 +471,7 @@ const approve = step("knowledge-approve")
   .do(async (input) => {
     const task = await tasks.get(input.task);
     const answer = await run.ask.approval({
-      body: `${task?.description ?? ""}\n\nThe docs check passed at ${input.commit}. Approval pushes this commit to ${input.branch} and opens a pull request.\n\n${input.diff.replace(/^/gm, "    ")}`,
+      body: `${task?.description ?? ""}\n\nThe docs check passed at ${input.commit}. Approval pushes this commit to ${input.branch} and opens a pull request. The diff covers every commit on the branch since ${input.base.slice(0, 8)} on ${MAIN}.\n\n${input.diff.replace(/^/gm, "    ")}`,
       title: `Publish "${task?.title ?? input.task}" at ${input.commit.slice(0, 8)}?`,
     });
     return { ...input, approved: answer.approved, note: answer.note ?? "" };
@@ -457,15 +513,21 @@ export const propose = workflow("knowledge-propose")
 ```
 
 The editor works only in the `knowledge/<task>` worktree, never in your
-checkout. Dependencies are installed before the editor starts, so a failing
-install fails the run instead of being handed to the editor as a docs problem.
+checkout. A reopened task reuses its branch, so the edit step finds where the
+branch left `main` with `git merge-base` and measures two things against that
+point: the outside-the-docs check and the diff the approver reads. Commits
+from earlier attempts are part of what gets pushed, so they are part of what
+you see. Each attempt must still add a commit of its own, so a reopened task
+never goes back to approval unchanged. Dependencies are installed before the
+editor starts, so a failing install fails the run instead of being handed to
+the editor as a docs problem.
 
 The docs check decides whether the work is done: `DOCS_CHECK` must exit 0,
 and the editor gets two more turns to fix a failure with the check's output in
 front of it. Replace `INSTALL` and `DOCS_CHECK` with your own install and docs
 build or lint, such as a site build or `markdownlint-cli2`. Before each check
-runs, code compares the worktree with where it started; any change outside
-the docs, committed or not, returns `bail(...)`, so the check never runs code
+runs, code compares the worktree with where the branch left `main`; any
+change outside the docs, committed or not, returns `bail(...)`, so the check never runs code
 the editor wrote. After the check passes, code confirms the editor committed
 and left nothing uncommitted.
 
@@ -481,6 +543,7 @@ import {
   observe,
   run,
   schedule,
+  type Task,
   TaskError,
   tasks,
 } from "@foundry.sh/marbles";
@@ -488,6 +551,7 @@ import { capture, drift, references } from "./_knowledge/findings";
 import { propose } from "./_knowledge/propose";
 
 const MAX_ACTIVE = 3;
+const LOST_CLAIM = new Set(["not_ready", "revision_conflict"]);
 
 export const knowledgeDrift = drift;
 export const knowledgeReferences = references;
@@ -547,21 +611,23 @@ export const dispatchProposals = observe(tasks, async () => {
   const ready = await tasks.ready({ tags: { all: ["knowledge"] } });
   const room = Math.max(0, MAX_ACTIVE - active.items.length);
   for (const task of ready.items.slice(0, room)) {
-    await run.enqueue(
-      propose,
-      { task: task.id },
-      { key: `knowledge-propose:${task.id}:${task.revision}` }
-    );
+    let claimed: Task;
     try {
-      await tasks.start(task.id, {
+      claimed = await tasks.start(task.id, {
         expectedRevision: task.revision,
         requireReady: true,
       });
     } catch (error) {
-      if (!(error instanceof TaskError)) {
-        throw error;
+      if (error instanceof TaskError && LOST_CLAIM.has(error.code)) {
+        continue;
       }
+      throw error;
     }
+    await run.enqueue(
+      propose,
+      { task: claimed.id },
+      { key: `knowledge-propose:${claimed.id}:${claimed.revision}` }
+    );
   }
 });
 
@@ -579,11 +645,11 @@ export const knowledgeFailures = observe(
       return;
     }
     await tasks.update(task.id, {
-      metadata: { failedRun: view.id, failure: view.error ?? "failed" },
+      metadata: { failedRun: view.id, failure: view.error ?? view.status },
       tags: [...task.tags, "needs-owner"],
     });
   },
-  { types: ["run.failed"] }
+  { types: ["run.cancelled", "run.failed"] }
 );
 ```
 
@@ -595,10 +661,13 @@ task completes into at most one capture.
 The dispatcher starts at most three proposals at a time. Thirty broken links
 should not become thirty editor sessions and thirty approvals at once; the
 rest wait as ready tasks until a proposal ships or is declined. It keys each
-proposal by task id and revision. Every task change
-calls it again, and a ready task with the same revision gets back the run it
-already has. It then starts the task, so the next call does not see it as
-ready. When a person reopens a task, its revision has moved, and the next
+proposal by task id and revision. Every task change calls it again, so it
+claims a task before it queues anything: `tasks.start` with the revision it
+read and `requireReady: true`. If another call claimed the task first, or the
+task changed, the claim fails with `revision_conflict` or `not_ready` and the
+dispatcher moves on. Any other error is a real problem and fails the handler.
+Only after a successful claim does it queue the proposal, keyed by the claimed
+revision. When a person reopens a task, its revision moves, so the next
 proposal is a new run.
 
 ## Observing it
@@ -607,10 +676,11 @@ proposal is a new run.
   `Reference check: 4 findings`, captioned with how many are new and how many
   were already open or rejected. Approvals for proposals appear in the same
   Feed.
-- **Artifact.** The **Knowledge findings** artifact keeps every batch as
+- **Artifacts.** The **Knowledge findings** artifact keeps every batch as
   `findings.json`, including the ones `record` skipped, with the evidence for
   each: the source paths, the HTTP status, or the command's exit code and
-  stderr.
+  stderr. **Knowledge drift audits** holds, for each source path, the commit
+  its last drift audit covered.
 - **Tasks.** `marbles tasks list` shows the backlog. A task's metadata holds
   its fingerprint, its kind, and later its pull request, rejection note, or
   failed run.
@@ -627,7 +697,8 @@ anything leaves your machine is `knowledge-approve`:
 
 - **Title:** `Publish "<task title>" at <commit>?`
 - **Body:** the finding with its evidence, the statement that the docs check
-  passed at that commit, the branch it will push to, and the diff.
+  passed at that commit, the branch it will push to, and the diff of every
+  commit on that branch since it left `main`.
 
 Open `marbles`, press `Shift+F`, read the diff, and answer.
 
@@ -650,19 +721,28 @@ answer. See [Approvals](/marbles/core/runtime/approvals).
   tags the task `needs-owner` with the run id and error.
 - **Edits outside the docs.** `bail(...)` fails the run at once, without
   retrying. The task gets `needs-owner`.
+- **Cancelled proposals.** `knowledgeFailures` listens for `run.cancelled` as
+  well as `run.failed`, so a proposal you cancel in `marbles` also tags its
+  task `needs-owner` instead of holding a slot with nothing to show for it.
+- **A claim without a run.** If the process stops between `tasks.start` and
+  `run.enqueue`, the task is active with no proposal. It holds a slot and
+  shows no run in `marbles`; set it back to `open` and the dispatcher claims
+  it again.
 - **Duplicates.** Monitor launches are keyed by the changed files' checksums,
   captures by task id, and proposals by task id and revision. Findings dedupe
   on their fingerprint in task metadata.
 - **Waiting on a person.** A suspended approval survives `marbles stop`,
   restarts, and crashes, and releases its pool slot while it waits.
-- **When it stops.** A failed proposal leaves its task active with
+- **When it stops.** A failed or cancelled proposal leaves its task active with
   `needs-owner`, and it keeps one of the three proposal slots until you act.
   Open the failed run in `marbles`, read the error, and fix the cause: an
   install or docs check that fails on `main` too, a missing `gh` login, or a
-  task too vague to edit from. Then edit the task's description if needed,
-  remove `needs-owner`, and set it back to `open`; the dispatcher queues a new
-  proposal for the new revision. Or cancel the task with a note, and its
-  finding stays quiet.
+  task too vague to edit from. If the run bailed on an edit outside the docs,
+  that commit is still on `knowledge/<task>` and every later attempt would
+  bail on it too, so delete the branch or remove the commit first. Then edit
+  the task's description if needed, remove `needs-owner`, and set it back to
+  `open`; the dispatcher queues a new proposal for the new revision. Or cancel
+  the task with a note, and its finding stays quiet.
 
 What this does not catch: a statement that is wrong but was never touched by a
 change, a link that returns 200 with the wrong content, and a command that
@@ -677,8 +757,10 @@ You need:
 - An authenticated agent CLI for the auditor, curator, and editor.
 - An authenticated [GitHub CLI](https://cli.github.com/) and an `origin`
   remote.
+- A local `main` branch. Proposal branches are cut from it and measured
+  against it; set `MAIN` if yours is named differently.
 - A docs build or lint command for `DOCS_CHECK` that exits 0 on `main`.
-- `zod` and `ai` installed in the project.
+- `zod` installed in the project.
 
 Run each part once by hand:
 

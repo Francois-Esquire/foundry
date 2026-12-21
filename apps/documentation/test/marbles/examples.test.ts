@@ -1,26 +1,42 @@
 import { readdirSync, readFileSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import ts from "typescript";
 import { expect, test } from "vitest";
 
 const docs = resolve(import.meta.dirname, "../..");
 const repository = resolve(docs, "../..");
 const pages = resolve(docs, "marbles");
+const virtualRoot = resolve(docs, ".examples");
 const sharedExamples = resolve(repository, "packages/assets/examples/marbles");
 const marblesConfig = resolve(repository, "apps/marbles/tsconfig.json");
-const authoringImport = /from "@foundry\.sh\/marbles(?:\/[\w/-]+)?"/;
+const block =
+  /^( *)```(?:ts|typescript)(?:[ \t][^\n]*)?\n([\s\S]*?)^\1```[ \t]*$|<include>\/_shared\/marbles\/([^<]+)<\/include>/gm;
+const declaration = /`\.foundry\/marbles\/([\w./-]+\.ts)`/g;
+const authoringImport =
+  /from\s+["']@foundry\.sh\/marbles(?:\/[\w/-]+)?["']|import\s+["']@foundry\.sh\/marbles["']/;
 const moduleImport =
-  /from "(?:@foundry\.sh\/marbles(?:\/[\w/-]+)?|\.\.?\/[^"]+)"/;
-const unresolvedRelativeModule = 2307;
-const fence = /^( *)```(?:ts|typescript)\n([\s\S]*?)^\1```$/gm;
-const include = /<include>\/_shared\/marbles\/([^<]+)<\/include>/g;
+  /from\s+["'](?:@foundry\.sh\/marbles(?:\/[\w/-]+)?|\.\.?\/[^"']+)["']/;
 const completeModulePages = /^(primitives\.md|use-cases\/)/;
 const markdownFile = /\.mdx?$/;
 const relativeSpecifier = /'\.\.?\//;
+const unresolvedModule = 2307;
 
-interface Example {
-  file: string;
+interface Block {
+  declared: string | undefined;
+  included: string | undefined;
   source: string;
+}
+
+interface Page {
+  blocks: Block[];
+  complete: boolean;
+  name: string;
+}
+
+interface Root {
+  file: string;
+  label: string;
+  lenient: boolean;
 }
 
 function markdownFiles(directory: string): string[] {
@@ -40,17 +56,105 @@ function dedent(source: string, indent: string): string {
     .join("\n");
 }
 
-function fencedExamples(page: string, markdown: string): Example[] {
-  return [...markdown.matchAll(fence)].map((match, index) => ({
-    file: `${page}.example-${index + 1}.ts`,
-    source: dedent(match[2] ?? "", match[1] ?? ""),
-  }));
+function lastDeclaration(prose: string): string | undefined {
+  return [...prose.matchAll(declaration)].at(-1)?.[1];
 }
 
-function includedFiles(markdown: string): string[] {
-  return [...markdown.matchAll(include)].map((match) =>
-    resolve(sharedExamples, match[1] ?? "")
+function readPage(path: string): Page {
+  const markdown = readFileSync(path, "utf8");
+  const name = relative(pages, path);
+  let previous = 0;
+  const blocks = [...markdown.matchAll(block)].map((match): Block => {
+    const [whole, indent, fenced, shared] = match;
+    const declared = lastDeclaration(markdown.slice(previous, match.index));
+    previous = match.index + whole.length;
+    if (shared !== undefined) {
+      const included = resolve(sharedExamples, shared);
+      return { declared, included, source: readFileSync(included, "utf8") };
+    }
+    return {
+      declared,
+      included: undefined,
+      source: dedent(fenced ?? "", indent ?? ""),
+    };
+  });
+  return { blocks, complete: completeModulePages.test(name), name };
+}
+
+function sharedModules(all: Page[]): Map<string, string> {
+  const declared = new Map<string, Set<string>>();
+  for (const page of all.filter((candidate) => candidate.complete)) {
+    for (const { declared: path, source } of page.blocks) {
+      if (path !== undefined) {
+        declared.set(path, (declared.get(path) ?? new Set()).add(source));
+      }
+    }
+  }
+  return new Map(
+    [...declared]
+      .filter(([, sources]) => sources.size === 1)
+      .map(([path, sources]) => [path, [...sources][0] ?? ""])
   );
+}
+
+function duplicateDeclarations(all: Page[]): string[] {
+  return all
+    .filter((page) => page.complete)
+    .flatMap((page) => {
+      const paths = page.blocks.flatMap((item) =>
+        item.declared === undefined || item.included !== undefined
+          ? []
+          : [item.declared]
+      );
+      return paths
+        .filter((path, index) => paths.indexOf(path) !== index)
+        .map((path) => `${page.name}: .foundry/marbles/${path}`);
+    });
+}
+
+function layout(all: Page[]) {
+  const library = sharedModules(all);
+  const files = new Map<string, string>();
+  const roots: Root[] = [];
+  const included = new Set<string>();
+  for (const page of all) {
+    const tree = join(virtualRoot, page.name, ".foundry/marbles");
+    if (page.complete) {
+      for (const [path, source] of library) {
+        files.set(join(tree, path), source);
+      }
+    }
+    page.blocks.forEach((item, index) => {
+      if (item.included !== undefined) {
+        included.add(item.included);
+        if (page.complete && item.declared !== undefined) {
+          files.set(join(tree, item.declared), item.source);
+        }
+        return;
+      }
+      const checked = page.complete || authoringImport.test(item.source);
+      if (!checked) {
+        return;
+      }
+      const placed =
+        page.complete && item.declared !== undefined
+          ? join(tree, item.declared)
+          : join(virtualRoot, page.name, `example-${index + 1}.ts`);
+      files.set(placed, item.source);
+      roots.push({
+        file: placed,
+        label:
+          page.complete && item.declared !== undefined
+            ? `${page.name} .foundry/marbles/${item.declared}`
+            : `${page.name} block ${index + 1}`,
+        lenient: !page.complete,
+      });
+    });
+  }
+  for (const file of included) {
+    roots.push({ file, label: relative(repository, file), lenient: false });
+  }
+  return { files, roots };
 }
 
 function compilerOptions(): ts.CompilerOptions {
@@ -58,38 +162,55 @@ function compilerOptions(): ts.CompilerOptions {
   const { options } = ts.parseJsonConfigFileContent(
     config,
     ts.sys,
-    resolve(marblesConfig, "..")
+    dirname(marblesConfig)
   );
   return { ...options, noEmit: true, noUnusedLocals: false };
+}
+
+function directoriesOf(files: Iterable<string>): Set<string> {
+  const directories = new Set<string>();
+  for (const file of files) {
+    let directory = dirname(file);
+    while (directory.startsWith(virtualRoot) && !directories.has(directory)) {
+      directories.add(directory);
+      directory = dirname(directory);
+    }
+  }
+  return directories;
 }
 
 function isSiblingModule(diagnostic: ts.Diagnostic): boolean {
   const message = ts.flattenDiagnosticMessageText(diagnostic.messageText, "");
   return (
-    diagnostic.code === unresolvedRelativeModule &&
-    relativeSpecifier.test(message)
+    diagnostic.code === unresolvedModule && relativeSpecifier.test(message)
   );
 }
 
-function typeErrors(examples: Example[], files: string[]): string[] {
-  const sources = new Map(examples.map((item) => [item.file, item.source]));
+function typeErrors(files: Map<string, string>, roots: Root[]): string[] {
   const options = compilerOptions();
   const host = ts.createCompilerHost(options);
-  const { fileExists, readFile } = host;
-  host.fileExists = (file) => sources.has(file) || fileExists(file);
-  host.readFile = (file) => sources.get(file) ?? readFile(file);
-  const roots = [...sources.keys(), ...files];
-  const program = ts.createProgram(roots, options, host);
+  const directories = directoriesOf(files.keys());
+  const { directoryExists, fileExists, readFile } = host;
+  host.fileExists = (file) => files.has(file) || fileExists(file);
+  host.readFile = (file) => files.get(file) ?? readFile(file);
+  host.directoryExists = (directory) =>
+    directories.has(directory) ||
+    (directoryExists?.(directory) ?? ts.sys.directoryExists(directory));
+  const program = ts.createProgram(
+    roots.map((root) => root.file),
+    options,
+    host
+  );
   return roots.flatMap((root) => {
-    const file = program.getSourceFile(root);
+    const file = program.getSourceFile(root.file);
     if (!file) {
-      return [`${relative(repository, root)}: not loaded`];
+      return [`${root.label}: not loaded`];
     }
     return [
       ...program.getSyntacticDiagnostics(file),
       ...program.getSemanticDiagnostics(file),
     ]
-      .filter((diagnostic) => !isSiblingModule(diagnostic))
+      .filter((diagnostic) => !(root.lenient && isSiblingModule(diagnostic)))
       .map((diagnostic) => {
         const { line } = file.getLineAndCharacterOfPosition(
           diagnostic.start ?? 0
@@ -98,32 +219,28 @@ function typeErrors(examples: Example[], files: string[]): string[] {
           diagnostic.messageText,
           "\n"
         );
-        return `${relative(repository, root)}:${line + 1} ${message}`;
+        return `${root.label}:${line + 1} ${message}`;
       });
   });
 }
 
 test("Marbles documentation examples typecheck against the authoring API", () => {
-  const markdown = markdownFiles(pages).map((page) => ({
-    page,
-    text: readFileSync(page, "utf8"),
-  }));
-  const fenced = markdown.flatMap(({ page, text }) =>
-    fencedExamples(page, text)
-  );
-  const authoring = fenced.filter((example) =>
-    authoringImport.test(example.source)
-  );
-  const incomplete = fenced
-    .filter((example) => !moduleImport.test(example.source))
-    .map((example) => relative(pages, example.file))
-    .filter((file) => completeModulePages.test(file));
-  const included = [
-    ...new Set(markdown.flatMap(({ text }) => includedFiles(text))),
-  ];
+  const all = markdownFiles(pages).map(readPage);
+  const incomplete = all
+    .filter((page) => page.complete)
+    .flatMap((page) =>
+      page.blocks
+        .map((item, index) => ({ index, item }))
+        .filter(
+          ({ item }) =>
+            item.included === undefined && !moduleImport.test(item.source)
+        )
+        .map(({ index }) => `${page.name} block ${index + 1}`)
+    );
+  const { files, roots } = layout(all);
 
-  expect(authoring.length, "fenced examples").toBeGreaterThan(0);
-  expect(included.length, "included examples").toBeGreaterThan(0);
-  expect(incomplete, "examples without an authoring import").toEqual([]);
-  expect(typeErrors(authoring, included), "type errors").toEqual([]);
+  expect(roots.length, "examples found").toBeGreaterThan(0);
+  expect(incomplete, "blocks without an import").toEqual([]);
+  expect(duplicateDeclarations(all), "files declared twice").toEqual([]);
+  expect(typeErrors(files, roots), "type errors").toEqual([]);
 }, 120_000);
