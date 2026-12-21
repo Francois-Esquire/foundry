@@ -1,7 +1,19 @@
 import { execFile } from "node:child_process";
-import { existsSync, lstatSync, readFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve as resolvePath } from "node:path";
+import {
+  getBundledVersion,
+  resolveBundledSkillDir,
+  resolvePackageRoot,
+} from "~/knowledge";
 import type {
   SetupCommandResult,
   SetupCommandRunner,
@@ -20,6 +32,10 @@ const SKILLS_BASE_ARGS = [
   "--skill",
   "marbles",
 ] as const;
+
+export type SkillTarget = "agents" | "claude";
+
+export const SKILL_TARGETS: readonly SkillTarget[] = ["agents", "claude"];
 
 export function skillInstallArgs(scope: SetupScope): readonly string[] {
   return scope === "global"
@@ -89,6 +105,7 @@ function hasMarblesSkillInLockfile(lockPath: string): boolean {
 
 export interface InspectSkillsOptions {
   readonly homeDir?: string;
+  readonly packageRoot?: string;
   readonly root: string;
 }
 
@@ -115,8 +132,14 @@ export function inspectSkillsSetup(
   const localInstalled = localPaths.length > 0;
   const globalInstalled = globalPaths.length > 0;
 
+  const bundled = resolveBundledSkillDir(
+    options.packageRoot ?? resolvePackageRoot()
+  );
   return {
-    command: [SKILLS_COMMAND, ...SKILLS_BASE_ARGS],
+    command:
+      bundled === undefined
+        ? [SKILLS_COMMAND, ...SKILLS_BASE_ARGS]
+        : ["marbles", "skill", "install"],
     global: {
       installed: globalInstalled,
       paths: globalPaths,
@@ -133,10 +156,12 @@ export function inspectSkillsSetup(
 
 export interface InstallMarblesSkillOptions {
   readonly homeDir?: string;
+  readonly packageRoot?: string;
   readonly root: string;
   readonly runner?: SetupCommandRunner;
   readonly scope: SetupScope;
   readonly signal?: AbortSignal;
+  readonly targets?: readonly SkillTarget[];
 }
 
 function findSkillsBinInAncestors(startDir: string): string | undefined {
@@ -157,14 +182,91 @@ function findSkillsBinInAncestors(startDir: string): string | undefined {
   }
 }
 
+function installBase(options: InstallMarblesSkillOptions): string {
+  return options.scope === "global"
+    ? (options.homeDir ?? process.env.HOME ?? homedir())
+    : options.root;
+}
+
+function symlinkedFolder(
+  base: string,
+  target: SkillTarget
+): string | undefined {
+  return [join(base, `.${target}`), join(base, `.${target}`, "skills")].find(
+    (path) => lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()
+  );
+}
+
+function copyBundledSkill(
+  source: string,
+  version: string,
+  options: InstallMarblesSkillOptions
+): SkillInstallResult {
+  const targets = options.targets ?? SKILL_TARGETS;
+  const args = [
+    "skill",
+    "install",
+    `--${options.scope}`,
+    "--target",
+    targets.length < SKILL_TARGETS.length ? targets.join(",") : "all",
+  ];
+  const failed = (stderr: string): SkillInstallResult => ({
+    args,
+    command: "marbles",
+    installed: false,
+    message: `Failed to install marbles skill (${options.scope}): ${stderr}`,
+    scope: options.scope,
+    stderr,
+    stdout: "",
+  });
+  if (options.signal?.aborted) {
+    return failed("Skill installation aborted.");
+  }
+  const base = installBase(options);
+  const symlinked =
+    options.scope === "local"
+      ? targets
+          .map((target) => symlinkedFolder(base, target))
+          .find((path) => path !== undefined)
+      : undefined;
+  if (symlinked !== undefined) {
+    return failed(
+      `Refusing to install into ${symlinked}, a symlink that may lead outside the workspace.`
+    );
+  }
+  const paths = targets.map((target) =>
+    join(base, `.${target}`, "skills", "marbles")
+  );
+  try {
+    for (const path of paths) {
+      rmSync(path, { force: true, recursive: true });
+      mkdirSync(dirname(path), { recursive: true });
+      cpSync(source, path, { recursive: true });
+    }
+  } catch (error) {
+    return failed(error instanceof Error ? error.message : String(error));
+  }
+  return {
+    args,
+    command: "marbles",
+    installed: true,
+    message: `Installed marbles skill ${version} (${options.scope}) into ${paths.join(", ")}.`,
+    scope: options.scope,
+    stderr: "",
+    stdout: `${paths.join("\n")}\n`,
+  };
+}
+
 export async function installMarblesSkill(
   options: InstallMarblesSkillOptions
 ): Promise<SkillInstallResult> {
+  const packageRoot = options.packageRoot ?? resolvePackageRoot();
+  const bundled = resolveBundledSkillDir(packageRoot);
+  if (bundled !== undefined) {
+    return copyBundledSkill(bundled, getBundledVersion(packageRoot), options);
+  }
   const args = skillInstallArgs(options.scope);
-  const cwd =
-    options.scope === "global"
-      ? (options.homeDir ?? process.env.HOME ?? homedir())
-      : options.root;
+  const cwd = installBase(options);
   const shadowedBin = findSkillsBinInAncestors(cwd);
   if (shadowedBin !== undefined) {
     const message = `Refusing to run npx skills in ${cwd} because ${shadowedBin} would shadow the npm package.`;

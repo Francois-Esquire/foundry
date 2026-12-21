@@ -6,6 +6,7 @@ import { IncompatibleDatabaseError } from "~/database/migrate";
 import { UnreadableDatabaseError } from "~/database/open";
 import { DuplicateResourceIdError } from "~/database/resource-changes";
 import { TaskStorageError } from "~/database/tasks";
+import { MissingKnowledgeError } from "~/knowledge";
 import { ResourceNotFoundError } from "~/lib/definitions/resources";
 import { ConfigurationError } from "~/lib/providers/store";
 import { RunEndedError } from "~/lib/runs/followed";
@@ -35,6 +36,7 @@ export function isActionableError(error: unknown): error is Error {
     error instanceof IncompatibleDatabaseError ||
     error instanceof LaunchInputError ||
     error instanceof McpConfigError ||
+    error instanceof MissingKnowledgeError ||
     error instanceof NoProcessError ||
     error instanceof ProcessMismatchError ||
     error instanceof ProcessTimeoutError ||

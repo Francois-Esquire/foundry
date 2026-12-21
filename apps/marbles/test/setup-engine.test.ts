@@ -344,6 +344,7 @@ describe("shared setup engine", () => {
     });
 
     const localSkill = await installMarblesSkill({
+      packageRoot: workspaceDir,
       root: workspaceDir,
       runner,
       scope: "local",
@@ -366,6 +367,7 @@ describe("shared setup engine", () => {
 
     const globalSkill = await installMarblesSkill({
       homeDir,
+      packageRoot: workspaceDir,
       root: workspaceDir,
       runner,
       scope: "global",
@@ -633,6 +635,7 @@ describe("shared setup engine", () => {
       return { code: 130, stderr: "aborted", stdout: "" };
     };
     const aborted = await installMarblesSkill({
+      packageRoot: workspaceDir,
       root: workspaceDir,
       runner: abortRunner,
       scope: "local",
@@ -657,6 +660,7 @@ describe("shared setup engine", () => {
       stdout: "",
     }));
     const shadowed = await installMarblesSkill({
+      packageRoot: workspaceDir,
       root: shadowedRoot,
       runner: shadowedRunner,
       scope: "local",
