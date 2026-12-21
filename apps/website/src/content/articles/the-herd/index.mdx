@@ -47,7 +47,17 @@ A task goes in. `change` builds and checks it, `secondOpinion` reviews it, and `
 
 <Snippet passage source={source} start="const verdict" end="  });" />
 
-A clean change is handed to `deliver`, which stops at [the gate](/field-notes/the-gate/). Anything else goes back to the task with the findings attached, and the task reopens for another attempt. On the third failure the task is tagged `needs-owner` and stays active, so it keeps its place in the count below until you deal with it. Three tries is enough to tell that the builder isn't going to get there alone.
+A clean change is handed to `deliver`, which stops at [the gate](/field-notes/the-gate/). Anything else goes to `sendBack`.
+
+<Snippet passage source={source} start="async function sendBack" end="}" />
+
+`sendBack` saves the findings on the task and reopens it for another attempt. On the third failure the task is tagged `needs-owner` and stays active, so it keeps its place in the count below until you deal with it. Three tries is enough to tell that the builder isn't going to get there alone.
+
+A run can also fail before it reaches a verdict. The provider isn't signed in, or the checkout can't be created, and a step throws. Nothing later in the pipeline runs after that, so an observer picks it up from outside.
+
+<Snippet passage source={source} start="export const onFailure" end=");" />
+
+`onFailure` hears about every failed run, picks out the `ranch` ones and sends the task back the same way. A crash counts as an attempt. Without it the task would stay active with nothing working on it, and it would hold a place in the count for good.
 
 <MarginNote label="Keyed" side="left">
   `deliver` is queued under a key made from the commit. Queue the same commit twice and Marbles keeps one. The dispatcher keys each run by task and claimed revision. A reopened task has a new revision, so it runs again.
