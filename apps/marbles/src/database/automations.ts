@@ -1,6 +1,12 @@
+import type { JsonValue } from "@foundry/lib/json";
+import { nextDue, type Schedule } from "@foundry/scheduling";
+import {
+  schedulingCursors,
+  schedulingOccurrences,
+  schedulingSchedules,
+} from "@foundry/scheduling/store/tables";
 import { and, asc, eq } from "drizzle-orm";
 import { asBusy } from "~/database/busy";
-import { marblesAutomations } from "~/database/tables";
 import type { StoreDatabase } from "~/database/types";
 import type { AutomationRecord } from "~/lib/automation";
 import type {
@@ -9,7 +15,11 @@ import type {
   StoredAutomation,
 } from "~/lib/automation/store";
 import { storedAutomation } from "~/lib/automation/store";
+import { AUTOMATION_MONITOR } from "~/lib/definitions/registry";
 import { RecordsGate } from "~/lib/events/records-gate";
+import { AUTOMATION_LINK_SOURCE, cadenceOf } from "~/lib/schedule";
+import { parseAt } from "~/lib/schedule/cadence";
+import { isRecord } from "~/lib/shared/json-data";
 
 export interface DatabaseAutomationStoreOptions {
   readonly database: StoreDatabase;
@@ -43,18 +53,22 @@ export class DatabaseAutomationStore implements AutomationStore {
   }
 
   put(record: AutomationRecord): Promise<void> {
-    let row: AutomationRow;
+    let entry: AutomationEntry;
     try {
-      row = rowOf(record, this.#scope);
+      entry = entryOf(record, this.#scope);
     } catch (error) {
       return Promise.reject(error);
     }
-    return this.#call(() => putRow(this.#database, row));
+    return this.#call(() =>
+      this.#database.transaction((transaction) => putEntry(transaction, entry))
+    );
   }
 
   remove(id: string): Promise<void> {
     return this.#call(() =>
-      automationsIn(this.#database, this.#scope).remove(id)
+      this.#database.transaction((transaction) =>
+        automationsIn(transaction, this.#scope).remove(id)
+      )
     );
   }
 
@@ -63,90 +77,170 @@ export class DatabaseAutomationStore implements AutomationStore {
   }
 }
 
-type AutomationRow = typeof marblesAutomations.$inferInsert;
+type ScheduleRow = typeof schedulingSchedules.$inferSelect;
+
+interface AutomationEntry {
+  readonly cursor: typeof schedulingCursors.$inferInsert;
+  readonly schedule: typeof schedulingSchedules.$inferInsert;
+}
 
 function automationsIn(database: StoreDatabase, scope: string): AutomationView {
   return {
     async list() {
       const rows = await database
         .select()
-        .from(marblesAutomations)
-        .where(eq(marblesAutomations.scope, scope))
-        .orderBy(asc(marblesAutomations.id));
-      return rows.map((row) => ({ id: row.id, value: recordOf(row) }));
+        .from(schedulingSchedules)
+        .where(eq(schedulingSchedules.scope, scope))
+        .orderBy(asc(schedulingSchedules.id));
+      return rows
+        .filter((row) => row.body.links?.source === AUTOMATION_LINK_SOURCE)
+        .map((row) => ({ id: row.id, value: recordOf(row) }));
     },
     async put(record) {
-      await putRow(database, rowOf(record, scope));
+      await putEntry(database, entryOf(record, scope));
     },
     async remove(id) {
       await database
-        .delete(marblesAutomations)
+        .delete(schedulingSchedules)
         .where(
           and(
-            eq(marblesAutomations.scope, scope),
-            eq(marblesAutomations.id, id)
+            eq(schedulingSchedules.scope, scope),
+            eq(schedulingSchedules.id, id)
+          )
+        );
+      await database
+        .delete(schedulingCursors)
+        .where(
+          and(
+            eq(schedulingCursors.scope, scope),
+            eq(schedulingCursors.scheduleId, id)
+          )
+        );
+      await database
+        .delete(schedulingOccurrences)
+        .where(
+          and(
+            eq(schedulingOccurrences.scope, scope),
+            eq(schedulingOccurrences.scheduleId, id)
           )
         );
     },
   };
 }
 
-async function putRow(database: StoreDatabase, row: AutomationRow) {
-  const { id: _id, scope: _scope, ...fields } = row;
+async function putEntry(database: StoreDatabase, entry: AutomationEntry) {
   await database
-    .insert(marblesAutomations)
-    .values(row)
+    .insert(schedulingSchedules)
+    .values(entry.schedule)
     .onConflictDoUpdate({
-      set: fields,
-      target: [marblesAutomations.scope, marblesAutomations.id],
+      set: { body: entry.schedule.body },
+      target: [schedulingSchedules.scope, schedulingSchedules.id],
     });
+  await database
+    .insert(schedulingCursors)
+    .values(entry.cursor)
+    .onConflictDoNothing();
 }
 
-function rowOf(record: AutomationRecord, scope: string): AutomationRow {
+function entryOf(record: AutomationRecord, scope: string): AutomationEntry {
   const copy = storedAutomation(record);
-  return {
-    agentId: copy.owner.agentId,
-    at: copy.at,
-    createdAt: copy.createdAt,
-    enabled: copy.enabled,
-    id: copy.id,
-    input: copy.input === undefined ? null : JSON.stringify(copy.input),
-    key: copy.key,
-    ownerDefinition: copy.owner.source.definition,
-    ownerPath: copy.owner.source.path,
-    ownerRunId: copy.owner.source.runId,
-    scope,
-    sessionId: copy.owner.sessionId,
-    source: copy.source ?? null,
+  const parsedCreatedAt = Date.parse(copy.createdAt);
+  const createdAt = Number.isFinite(parsedCreatedAt)
+    ? parsedCreatedAt
+    : Date.now();
+  const cadence = cadenceOf(parseAt(copy.at));
+  const automation: Record<string, JsonValue> = {
+    at: copy.at as JsonValue,
+    ...(copy.input === undefined ? {} : { input: copy.input as JsonValue }),
+    ...(copy.source === undefined ? {} : { source: copy.source as JsonValue }),
     version: copy.version,
     workflow: copy.workflow,
   };
-}
-
-function recordOf(row: typeof marblesAutomations.$inferSelect): unknown {
-  return {
-    at: row.at,
-    createdAt: row.createdAt,
-    enabled: row.enabled,
-    id: row.id,
-    ...(row.input === null ? {} : { input: parsedInput(row.input) }),
-    key: row.key,
-    owner: {
-      agentId: row.agentId,
-      sessionId: row.sessionId,
-      source: {
-        definition: row.ownerDefinition,
-        path: row.ownerPath,
-        runId: row.ownerRunId,
+  const body: Schedule = {
+    cadence,
+    createdAt,
+    id: copy.id,
+    links: {
+      agentId: copy.owner.agentId,
+      runId: copy.owner.source.runId,
+      sessionId: copy.owner.sessionId,
+      source: AUTOMATION_LINK_SOURCE,
+      tags: {
+        definition: copy.owner.source.definition,
+        key: copy.key,
+        path: JSON.stringify(copy.owner.source.path),
       },
     },
-    ...(row.source === null ? {} : { source: row.source }),
-    version: row.version,
-    workflow: row.workflow,
+    misfire: "run-once",
+    overlap: "skip",
+    state: copy.enabled ? "active" : "paused",
+    target: {
+      handler: { name: copy.source ? AUTOMATION_MONITOR : copy.workflow },
+      input: {
+        automation,
+        input: copy.source
+          ? { id: copy.id }
+          : ((copy.input ?? null) as JsonValue),
+        kind: copy.source ? "monitor" : "schedule",
+        label: copy.key,
+      },
+    },
+  };
+  const nextDueAt = nextDue(cadence, createdAt);
+  return {
+    cursor: {
+      body: { nextDueAt, scheduleId: copy.id },
+      nextDueAt,
+      scheduleId: copy.id,
+      scope,
+    },
+    schedule: { body, id: copy.id, scope },
   };
 }
 
-function parsedInput(text: string): unknown {
+function recordOf(row: ScheduleRow): unknown {
+  const { body } = row;
+  const { links } = body;
+  const tags = links?.tags;
+  const targetInput = isRecord(body.target.input)
+    ? body.target.input
+    : undefined;
+  const automation =
+    targetInput !== undefined && isRecord(targetInput.automation)
+      ? targetInput.automation
+      : undefined;
+  return {
+    at: automation?.at,
+    createdAt: Number.isFinite(body.createdAt)
+      ? new Date(body.createdAt).toISOString()
+      : undefined,
+    enabled: body.state === "active",
+    id: body.id,
+    ...(automation !== undefined && Object.hasOwn(automation, "input")
+      ? { input: automation.input }
+      : {}),
+    key: tags?.key,
+    owner: {
+      agentId: links?.agentId,
+      sessionId: links?.sessionId,
+      source: {
+        definition: tags?.definition,
+        path: parsedPath(tags?.path),
+        runId: links?.runId,
+      },
+    },
+    ...(automation !== undefined && Object.hasOwn(automation, "source")
+      ? { source: automation.source }
+      : {}),
+    version: automation?.version,
+    workflow: automation?.workflow,
+  };
+}
+
+function parsedPath(text: string | undefined): unknown {
+  if (text === undefined) {
+    return undefined;
+  }
   try {
     return JSON.parse(text);
   } catch {

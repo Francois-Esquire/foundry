@@ -8,6 +8,8 @@ import type {
   PoolName,
   QueueEvent,
   Run,
+  RunEntry,
+  RunEntryInput,
   RunFilter,
   RunId,
   StoreError,
@@ -39,6 +41,7 @@ export interface QueueWrite {
   readonly expected?: ExpectedRevisions;
   readonly jobs?: readonly Job[];
   readonly pools?: readonly ConcurrencyPool[];
+  readonly runEntries?: readonly RunEntryInput[];
   readonly runs?: readonly Run[];
   readonly suspensions?: readonly Suspension[];
 }
@@ -61,6 +64,9 @@ export interface QueueStoreService {
     filter?: JobFilter
   ) => Effect.Effect<readonly Job[], StoreError>;
   readonly listPools: Effect.Effect<readonly ConcurrencyPool[], StoreError>;
+  readonly listRunEntries: (
+    runId: RunId
+  ) => Effect.Effect<readonly RunEntry[], StoreError>;
   readonly listRuns: (
     filter?: RunFilter
   ) => Effect.Effect<readonly Run[], StoreError>;

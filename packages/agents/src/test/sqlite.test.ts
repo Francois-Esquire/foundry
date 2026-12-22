@@ -618,7 +618,9 @@ describe("SqliteSessionStore", () => {
     expect(
       await store.getSessions(["a", "b"]),
       "sessions written back"
-    ).toStrictEqual(records.sessions);
+    ).toStrictEqual(
+      records.sessions.map((record) => ({ ...record, revision: 1 }))
+    );
   });
 
   test("a key it could never have stored finds nothing, and pages filter and resume in SQL", async () => {
@@ -1258,7 +1260,7 @@ describe.each([
       expect(
         await view.getSession("a"),
         "inside, after rollback"
-      ).toStrictEqual(session("a"));
+      ).toStrictEqual(session("a", { revision: 1 }));
       await view.commit({ putMessages: [message("m3", "a")] });
     });
     expect(
@@ -1268,7 +1270,7 @@ describe.each([
     expect(
       await store.getSession("a"),
       "session after transaction"
-    ).toStrictEqual(session("a"));
+    ).toStrictEqual(session("a", { revision: 2 }));
   });
 });
 
@@ -1297,7 +1299,7 @@ describe("a transaction against another connection to its file", () => {
     expect(outcome.refused, "other client").toContain("SQLITE_BUSY");
     expect(outcome.after, "inside the transaction").toStrictEqual(session("a"));
     expect(await elsewhere.getSession("a"), "after").toStrictEqual(
-      session("a", { title: "inside" })
+      session("a", { revision: 1, title: "inside" })
     );
   });
 
@@ -1327,7 +1329,7 @@ describe("a transaction against another connection to its file", () => {
       expect(await outcome.writer.line(), "writer").toBe("written");
       await outcome.writer.exited();
       expect(await store.getSession("a"), "after the writer").toStrictEqual(
-        session("a", { title: "outside" })
+        session("a", { revision: 1, title: "outside" })
       );
     } finally {
       await writer?.stop();

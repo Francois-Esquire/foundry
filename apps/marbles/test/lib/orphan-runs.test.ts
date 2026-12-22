@@ -155,7 +155,7 @@ it("cancels a suspended run left by an engine that is gone, from an engine that 
   expect(await storedExecution(state, id)).toMatchObject({
     status: "cancelled",
   });
-  expect(await engine.executions.prune([id], () => "scope")).toHaveLength(1);
+  expect(await engine.executions.prune([id])).toHaveLength(1);
 });
 
 it("never resumes a suspended run that was cancelled after its process exited", async () => {

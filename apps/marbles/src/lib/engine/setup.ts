@@ -15,8 +15,6 @@ import type { AgentLike } from "~/lib/definitions/types";
 import type { EngineOptions } from "~/lib/engine";
 import type { WorktreeEvent } from "~/lib/events/source";
 import type { Executions } from "~/lib/executions";
-import type { ExecutionStore } from "~/lib/executions/store";
-import { MemoryExecutionStore } from "~/lib/executions/store";
 import type { FeedPublisher } from "~/lib/feed";
 import { AgentsManager } from "~/lib/managers/agents";
 import type { ArtifactsManager } from "~/lib/managers/artifacts";
@@ -79,14 +77,12 @@ export function sessionListing(
 
 export function storesOf(options: EngineOptions): {
   readonly automations: AutomationStore;
-  readonly executions: ExecutionStore;
   readonly runs: RunStore;
   readonly triggers: TriggerStore;
   readonly usage: UsageStore;
 } {
   return {
     automations: options.automationStore ?? new MemoryAutomationStore(),
-    executions: options.executionStore ?? new MemoryExecutionStore(),
     runs: options.runs ?? new MemoryRunStore(),
     triggers: options.triggers ?? new MemoryTriggerStore(),
     usage: options.usageStore ?? new MemoryUsageStore(),

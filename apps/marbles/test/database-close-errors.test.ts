@@ -124,7 +124,6 @@ it("reports the last store's cleanup and the handle's close when the last claim 
   await options.runs?.close();
   await options.triggers?.close();
   await options.automationStore?.close();
-  await options.executionStore?.close();
   const closing = options.usageStore?.close() ?? Promise.resolve();
   expect(await failures(closing)).toEqual([
     "usage cleanup failed",

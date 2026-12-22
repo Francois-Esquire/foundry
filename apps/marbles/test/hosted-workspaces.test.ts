@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { readLastRecovery, recordedWorkspaces } from "~/database/open";
+import { recordedWorkspaces } from "~/database/open";
 import { testHome } from "./helpers/home";
 
 const SRC = resolve("src");
@@ -625,6 +625,7 @@ const records = () =>
 try {
   const alpha = await hosted.register({ config: ${JSON.stringify(a.source)}, root: ${JSON.stringify(a.dir)} });
   report.alpha = alpha.id;
+  report.alphaRecovery = alpha.engine.lastRecovery;
   const launched = await alpha.engine.launch("hold", {});
   launched.result.catch(() => undefined);
   for (let tries = 0; tries < 400 && records().length === 0; tries += 1) {
@@ -657,9 +658,14 @@ process.exit(0);
   ) as {
     after: string[];
     alpha: string;
+    alphaRecovery: {
+      at: string;
+      steps: { detail: string; outcome: string; step: string }[];
+    };
     before: string[];
     beta: string;
     betaRecovery: {
+      at: string;
       steps: { detail: string; outcome: string; step: string }[];
     };
     holding: string;
@@ -672,17 +678,14 @@ process.exit(0);
     outcome: "done",
     step: "processes",
   });
-  const alpha = await readLastRecovery(state, report.alpha);
-  const beta = await readLastRecovery(state, report.beta);
-  expect(alpha?.steps.map((step) => step.step)).toEqual([
+  expect(report.alphaRecovery.steps.map((step) => step.step)).toEqual([
     "processes",
     "containers",
     "runs",
     "activities",
     "artifacts",
   ]);
-  expect(beta?.at).toBe((report.betaRecovery as unknown as { at: string }).at);
-  expect(alpha?.at).not.toBe(beta?.at);
+  expect(report.alphaRecovery.at).not.toBe(report.betaRecovery.at);
 }, 120_000);
 
 it("lets every workspace finish closing before it closes the database, and reports each that failed", async () => {

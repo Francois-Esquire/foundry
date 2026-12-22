@@ -1771,7 +1771,7 @@ async function recordLedger(runId: string, ledger: SQL): Promise<void> {
   }
   try {
     await opened.database.run(
-      sql`UPDATE marbles_workflow_runs SET ledger = ${ledger} WHERE scope = 'test' AND run_id = ${runId}`
+      sql`UPDATE queue_runs SET body = json_set(body, '$.checkpoint.marbles.ledger', json(${ledger})) WHERE scope = 'test' AND id = ${runId}`
     );
   } finally {
     opened.close();

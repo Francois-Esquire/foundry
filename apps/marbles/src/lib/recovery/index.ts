@@ -8,7 +8,7 @@ import type {
   RecoveryStepName,
 } from "~/lib/recovery/report";
 
-export type { RecoveryLog, RecoveryReport } from "~/lib/recovery/report";
+export type { RecoveryReport } from "~/lib/recovery/report";
 
 import type { ExecutionRun } from "~/lib/executions/record";
 import { SETTLED_EXECUTION_STATUSES } from "~/lib/executions/statuses";

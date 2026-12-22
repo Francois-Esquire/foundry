@@ -86,7 +86,6 @@ export interface WorksOptions {
   readonly builds?: (sandboxes: ModuleSandboxes) => BuildRuntime;
   readonly desktop?: DesktopBridge;
   readonly driver?: () => Promise<Driver>;
-  readonly executionStore?: WorksEngineOptions["executionStore"];
   readonly liveApprovals?: boolean | ModuleLiveApprovalsOptions;
   readonly mcpServers?: readonly McpServerAdapter[];
   readonly models?: Models;
@@ -94,6 +93,7 @@ export interface WorksOptions {
   readonly print?: (line: string) => void;
   readonly programs?: (options: ModuleRuntimeOptions) => Promise<ModuleRuntime>;
   readonly routes?: AuthoringModels;
+  readonly runs?: WorksEngineOptions["runs"];
   readonly theme?: ThemeFeed;
   readonly userData: string;
   readonly vault?: Pick<Vault, "resolve">;
@@ -172,11 +172,9 @@ export async function composeWorks(options: WorksOptions): Promise<Works> {
     const execution = await startWorksEngine({
       authorization: authority.authorization,
       directory: path.join(userData, "engine"),
-      ...(options.executionStore === undefined
-        ? {}
-        : { executionStore: options.executionStore }),
       models,
       print,
+      ...(options.runs === undefined ? {} : { runs: options.runs }),
       workflows: WORKS_WORKFLOWS,
     });
     teardown.add(2, { shutdown: () => execution.close() });
@@ -497,7 +495,11 @@ async function composeOver(
     access,
     approvals,
     artifacts,
-    audit: new ExecutionAudit({ retention, runs: execution.runs }),
+    audit: new ExecutionAudit({
+      moduleIds: async () => (await modules.list()).map((item) => item.id),
+      retention,
+      runs: execution.runs,
+    }),
     authoring,
     builds,
     editors,

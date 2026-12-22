@@ -8,8 +8,7 @@ import {
 } from "react";
 import { Link, useSearchParams } from "react-router";
 import { worksApi } from "~/app/api/client";
-import { type AuditGap, gapModule } from "~/shared/audit";
-import { Time } from "./audit-table";
+import { type AuditRetention, retentionPolicyFor } from "~/shared/audit";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const CLOCK_MS = 60_000;
@@ -163,30 +162,26 @@ export function ScopeControls({
 }
 
 export function RetentionNotice({
-  gaps,
-  names,
+  moduleId,
+  retention,
 }: {
-  gaps: readonly AuditGap[];
-  names: Names;
+  moduleId: string | undefined;
+  retention: AuditRetention | undefined;
 }) {
-  if (gaps.length === 0) {
+  const policy = retentionPolicyFor(retention, moduleId);
+  if (policy === undefined) {
     return null;
   }
+  const days = `${policy.retentionDays} ${policy.retentionDays === 1 ? "day" : "days"}`;
+  const entries = `${policy.maxTerminalEntries} settled ${policy.maxTerminalEntries === 1 ? "run" : "runs"}`;
   return (
     <section
       aria-label="Retention"
       className="rounded-lg border border-border/60 p-3 text-sm"
     >
-      <p className="font-medium">Older history was removed by retention</p>
-      <ul className="mt-1 text-muted-foreground">
-        {gaps.map((gap) => (
-          <li key={gap.scope}>
-            {names.module(gapModule(gap) ?? undefined)}: {gap.removed}{" "}
-            {gap.removed === 1 ? "run" : "runs"} that ended up to{" "}
-            <Time value={gap.through} />. Later activity is complete.
-          </li>
-        ))}
-      </ul>
+      <p className="text-muted-foreground">
+        Runs older than {days} or beyond the latest {entries} are removed.
+      </p>
     </section>
   );
 }

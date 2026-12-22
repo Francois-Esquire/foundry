@@ -8,19 +8,15 @@ import { capturedSessionWrite } from "@foundry/agents/store/sqlite";
 import type { AuthorizationStore } from "@foundry/authorization/store";
 import { SqliteAuthorizationStore } from "@foundry/authorization/store/sqlite";
 import type { Page } from "@foundry/core/pagination";
-import type { JsonValue } from "@foundry/lib/json";
 import { ownedWrite } from "@foundry/lib/plain-json";
 import type { QueueStoreService } from "@foundry/queue/store";
 import type { ScheduleStoreService } from "@foundry/scheduling/store";
 import type { TaskStore, TaskStoreWrite } from "@foundry/tasks";
-import { DatabaseActivityStore } from "~/database/activities";
 import { DatabaseAutomationStore } from "~/database/automations";
 import { surfacingBusy } from "~/database/busy";
 import { ChangeRecorder, watchScope } from "~/database/changes";
-import { DatabaseExecutionStore } from "~/database/executions";
 import type { HostDatabaseOptions, MarblesDatabase } from "~/database/open";
 import { openHostDatabase } from "~/database/open";
-import { DatabaseRecoveryLog } from "~/database/recoveries";
 import { DatabaseRunStore } from "~/database/runs";
 import { DatabaseSessionStore } from "~/database/sessions";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
@@ -41,13 +37,6 @@ import type { WorkspaceRecords } from "~/lib/events/records";
 import { RecordsGate } from "~/lib/events/records-gate";
 import type { RawEvent } from "~/lib/events/source";
 import type { DeliveryStore } from "~/lib/events/store";
-import type {
-  ExecutionObservation,
-  RetentionGap,
-  StoredAnnex,
-} from "~/lib/executions/record";
-import type { ExecutionStore, Removal } from "~/lib/executions/store";
-import { storedObservation, storedProgress } from "~/lib/executions/store";
 import type { RecordedScope } from "~/lib/runs/scope";
 import type { RunStore, StoredScope } from "~/lib/runs/store";
 import type {
@@ -97,7 +86,6 @@ export function openWorkspaceRecords(
 export interface WorkspaceDatabase extends SideStores {
   readonly automations: AutomationStore;
   close(): Promise<void>;
-  readonly executions: ExecutionStore;
   readonly records: WorkspaceRecords;
   readonly runs: RunStore;
   readonly sessions: ListedSessionStore;
@@ -126,11 +114,6 @@ export function openWorkspaceDatabase(
     options.workspaceId,
     () => Promise.resolve()
   );
-  const executions = new ManagedExecutionStore(
-    database,
-    options.workspaceId,
-    () => Promise.resolve()
-  );
   const side = new RecordsGate("the workspace database is closed");
   let closing: Promise<void> | undefined;
   const shutDown = async () => {
@@ -140,7 +123,6 @@ export function openWorkspaceDatabase(
       triggers.close(),
       usage.close(),
       automations.close(),
-      executions.close(),
       sessions.close(),
       side.close(),
     ]);
@@ -166,7 +148,6 @@ export function openWorkspaceDatabase(
       closing ??= shutDown();
       return closing;
     },
-    executions,
     records,
     runs,
     sessions,
@@ -212,9 +193,7 @@ export function defaultWorkspaceTriggers(
   return new ManagedTriggerStore(database, workspaceId, () => database.close());
 }
 
-type SideStores = Required<
-  Pick<EngineOptions, "activityStore" | "authorizationStore" | "recoveryLog">
->;
+type SideStores = Required<Pick<EngineOptions, "authorizationStore">>;
 
 function sideStores(
   database: LazyDatabase,
@@ -230,11 +209,9 @@ function sideStores(
     database: opened,
     scope: workspaceId,
   });
-  const activities = over((opened) => new DatabaseActivityStore(kept(opened)));
   const authorization = over((opened) =>
     surfacingBusy(new SqliteAuthorizationStore(kept(opened)))
   );
-  const recoveries = over((opened) => new DatabaseRecoveryLog(kept(opened)));
   const authorizationStore: AuthorizationStore = {
     commit: (write) => authorization((store) => store.commit(write)),
     durability: "commit",
@@ -248,25 +225,13 @@ function sideStores(
     transaction: (work) => authorization((store) => store.transaction(work)),
   };
   return {
-    activityStore: {
-      load: (query) => activities((store) => store.load(query)),
-      put: (key, record) => activities((store) => store.put(key, record)),
-    },
     authorizationStore,
-    recoveryLog: {
-      record: (report) => recoveries((store) => store.record(report)),
-    },
   };
 }
 
 type DatabaseKept = Pick<
   EngineOptions,
-  | "automationStore"
-  | "executionStore"
-  | "records"
-  | "runs"
-  | "triggers"
-  | "usageStore"
+  "automationStore" | "records" | "runs" | "triggers" | "usageStore"
 >;
 
 export interface WorkspaceDatabaseOptions {
@@ -291,8 +256,6 @@ export function withWorkspaceDatabase(
   } = {
     automationStore: (done) =>
       new ManagedAutomationStore(database, workspaceId, done),
-    executionStore: (done) =>
-      new ManagedExecutionStore(database, workspaceId, done),
     records: (done) => new ManagedWorkspaceRecords(database, changes, done),
     runs: (done) => new ManagedRunStore(database, changes, done),
     triggers: (done) => new ManagedTriggerStore(database, workspaceId, done),
@@ -328,13 +291,11 @@ export function withWorkspaceDatabase(
     options: {
       ...options,
       ...Object.fromEntries(missing.map((key) => [key, make[key](claim())])),
-      activityStore: options.activityStore ?? sides.activityStore,
       authorizationStore:
         options.authorizationStore ?? sides.authorizationStore,
       parentScope:
         options.parentScope ??
         (() => side.run(async () => (await resolveParent.get())())),
-      recoveryLog: options.recoveryLog ?? sides.recoveryLog,
     },
     release: claim(),
   };
@@ -894,103 +855,6 @@ class ManagedAutomationStore implements AutomationStore {
   }
 
   #run<T>(call: (store: DatabaseAutomationStore) => Promise<T>): Promise<T> {
-    return this.#gate.run(async () => call(await this.#store.get()));
-  }
-}
-
-class ManagedExecutionStore implements ExecutionStore {
-  readonly #gate = new RecordsGate("the execution store is closed");
-  readonly #release: () => Promise<void>;
-  #closing: Promise<void> | undefined;
-  readonly #store: OverDatabase<DatabaseExecutionStore>;
-
-  constructor(
-    database: LazyDatabase,
-    workspaceId: string,
-    release: () => Promise<void>
-  ) {
-    this.#release = release;
-    this.#store = new OverDatabase(
-      database,
-      (opened) =>
-        new DatabaseExecutionStore({
-          database: opened.database,
-          scope: workspaceId,
-        })
-    );
-  }
-
-  close(): Promise<void> {
-    this.#closing ??= this.#shutDown();
-    return this.#closing;
-  }
-
-  async #shutDown(): Promise<void> {
-    await this.#gate.close();
-    await inTurn(
-      async () => {
-        await (await this.#store.built())?.close();
-      },
-      () => this.#release(),
-      "Failed to close a store and give up its database"
-    );
-  }
-
-  get(id: string): Promise<StoredAnnex | undefined> {
-    return this.#run((store) => store.get(id));
-  }
-
-  gaps(): Promise<readonly RetentionGap[]> {
-    return this.#run((store) => store.gaps());
-  }
-
-  list(): Promise<readonly StoredAnnex[]> {
-    return this.#run((store) => store.list());
-  }
-
-  observe(
-    id: string,
-    observation: ExecutionObservation,
-    updatedAt: string
-  ): Promise<void> {
-    return this.#owning(
-      observation,
-      (value) => storedObservation(id, value),
-      (store, owned) => store.observe(id, owned, updatedAt)
-    );
-  }
-
-  progress(id: string, progress: JsonValue, updatedAt: string): Promise<void> {
-    return this.#owning(
-      progress,
-      (value) => storedProgress(id, value),
-      (store, owned) => store.progress(id, owned, updatedAt)
-    );
-  }
-
-  remove(
-    ids: readonly string[],
-    removals: readonly Removal[],
-    updatedAt: string
-  ): Promise<readonly RetentionGap[]> {
-    return this.#run((store) => store.remove(ids, removals, updatedAt));
-  }
-
-  #owning<V, T>(
-    value: V,
-    stored: (value: V) => V,
-    call: (store: DatabaseExecutionStore, owned: V) => Promise<T>
-  ): Promise<T> {
-    let owned: V;
-    try {
-      owned = stored(value);
-    } catch (error) {
-      return Promise.reject(error);
-    }
-    return this.#run((store) => call(store, owned));
-  }
-
-  #run<T>(call: (store: DatabaseExecutionStore) => Promise<T>): Promise<T> {
     return this.#gate.run(async () => call(await this.#store.get()));
   }
 }

@@ -33,14 +33,12 @@ workspace this machine has run, and says which of them the process hosts.
                           every workspace's tasks, by workspace id, with each
                           change they committed and which observers completed it;
                           and, by workspace id, its workflow Runs, Execution Runs
-                          and their observations, retention gaps, each schedule's
-                          cursor and occurrences, each monitor's state, the
-                          triggers agents created, each agent turn's usage, its
+                          and their observations (as queue run entries), each schedule
+                          (including agent-created automations), cursor, and occurrence,
+                          each monitor's state, each agent turn's usage, its
                           artifact and sandbox records, its agent grants, the
-                          approvals waiting in the feed, its harness activities
-                          (`marbles_harness_activities`, indexed by workspace
-                          scope with `run_id` and `status`),
-                          and which engine delivers its task changes; and the
+                          approvals waiting in the feed, and which engine
+                          delivers its task changes; and the
                           machine's and each workspace's provider configuration,
                           with the key instance identities are digested with.
                           Readable by its owner only (mode 0600), as provider
@@ -209,13 +207,12 @@ tags are JSON and keep such characters.
 ### Sessions
 
 A workspace's agent sessions live in the Marbles database, scoped by the
-workspace id: the `@foundry/agents` session tables, and Marbles' own
-`marbles_session_revisions`, one row per session record with a revision
-that every change to the session raises, written in the same transaction.
-A message moved to another session raises both. A session's row starts
-when its record is put, even if messages were written under its id first. Usage
-recovery, `marbles sessions` and `status` list a workspace's sessions
-through it. Detaching a workspace keeps them. A `sessions/` directory left
+workspace id, in the `@foundry/agents` session tables. Each session record
+carries a `revision` column in `agent_sessions` that every session or message
+write raises in the same transaction. A message moved to another session raises
+both. A session row starts when its record is put, even if messages were written
+under its id first. Usage recovery, `marbles sessions` and `status` list a
+workspace's sessions from `agent_sessions`. Detaching a workspace keeps them. A `sessions/` directory left
 in a workspace's directory by an earlier Marbles is ignored, not imported,
 and left as it is, like `tasks.json`. Its sessions behave as if their files
 had been removed: they are not listed; a session a suspended run or a host
@@ -283,7 +280,7 @@ execution can still finish even when its output cannot be saved.
 
 ### Run records
 
-What Marbles keeps beside each Run (`marbles_workflow_runs`) contains:
+What Marbles keeps in each Run's checkpoint (`queue_runs`) contains:
 
 - **ledger**: what each step opened, by step path and call position. The
   session a step's first `agent.session` returned, the sandbox its first
@@ -390,17 +387,16 @@ database start it once. `run.enqueue(target, input, { key })` with a step, a
 workflow or a name, and `marbles trigger <name> --async --key <key>` launch
 with the key as the `source`.
 
-`get`, `list` and `gaps` on `engine.executions` answer from the engine at
+`get` and `list` on `engine.executions` answer from the engine at
 once: what it changed, and what it last read of other processes' runs, at
 start or at the latest `subscribe`. Subscribing reads the database again,
 so a fresh subscription's snapshot carries what other processes wrote or
 pruned since; their changes are not announced between subscriptions.
 
 Pruning removes a settled run's own files (a workflow's Run and output
-journal) before its record. A failure, or an exit in between, leaves the
-settled record for a later prune to retry. Each removal and its scope's
-retention gap are written in one transaction, so two processes pruning at
-once never count one removal twice.
+journal) before its queue job. A failure, or an exit in between, leaves the
+settled record for a later prune to retry. Deleting the queue job removes
+the run and its observations together.
 
 When a workflow's Run suspends or resumes, its Execution Run's status is
 written in the Run's own commit. A settle is written by the engine after

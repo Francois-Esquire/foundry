@@ -12,7 +12,7 @@ Foundry packages run across Node/Bun CLI hosts (`apps/marbles`), Electron (`apps
 | Concern | Owner | Role |
 | --- | --- | --- |
 | **Domain facts** | `packages/*` | Stateless values returned on results or emitted on normal **module** events (for example, `SessionStream.ending`, token usage, provider metadata, model route, status, and `DomainError.code`). |
-| **Execution evidence** | Host durable layer | Durable, user-owned, redacted records persisted by the host (for example, Marbles `ExecutionObservation` / `RecordedUsageFact`, projected in Works as `AuditRun` / `CallRow`). |
+| **Execution evidence** | Host decides the content; the owning package may store it | Durable, user-owned, redacted records the host captures (for example, Marbles `ExecutionObservation` / `RecordedUsageFact`, projected in Works as `AuditRun` / `CallRow`). A package may keep them in its own store as opaque records attached to its own entity (see §3.1). |
 | **Operational analytics** | Host read-side | Pure projections over durable execution evidence, queue, authorization, and task stores (spend, latency, autonomy, quality, and audit dashboards). |
 | **Product telemetry and process diagnostics** | Host edge | Opt-in, consent-gated, disposable outbound **adapters** (product analytics, crash reporting, OpenTelemetry, wide-event logs) wired at the host composition root. |
 
@@ -30,6 +30,14 @@ Hosts (`apps/marbles`, `apps/works`, and external embedders) own the composition
 - **Capture**: Hosts capture durable, redacted execution evidence and usage facts from returned domain facts (such as `SessionStream.ending`) alongside their own run, authorization, queue, and task state, without injecting telemetry sinks or `LanguageModelV4` middleware into packages.
 - **Project**: Operational metrics are derived by pure read-side projections over those durable stores rather than by scattering emit calls through package **implementations**.
 - **Export**: Outbound telemetry and diagnostic **adapters** live exclusively at the host edge, stay opt-in and consent-gated, and project outbound events from already-redacted structural host records by default.
+
+### 3.1 Where execution evidence is stored
+
+Capture stays a host concern, but storage does not have to be. A second host (Works) had to copy Marbles' execution tables by hand because the evidence for a queue Run lived in a host-private table. To stop that:
+
+- A package may store execution evidence for an entity it already owns, as opaque JSON the package never reads or interprets. `@foundry/queue` keeps a Run's append-only log beside the Run.
+- The host still decides what is recorded and redacts it before the write. The package adds no logging, telemetry, or analytics dependency and emits nothing on its own, so §2 holds unchanged.
+- Records that belong to no package entity (for example, usage facts across runs) stay in the host's durable layer.
 
 ## 4. Known Deviations and Follow-Up
 

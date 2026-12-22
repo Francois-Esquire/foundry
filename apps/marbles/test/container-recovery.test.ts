@@ -6,8 +6,6 @@ import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
 import { createFakeDriver } from "@foundry/sandbox/testing";
 import { sandbox } from "@foundry.sh/marbles";
 import { afterEach, expect, it } from "vitest";
-import { readLastRecovery } from "~/database/open";
-import { DatabaseRecoveryLog } from "~/database/recoveries";
 import { workspaceStores } from "~/database/stores";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { SandboxesManager } from "~/lib/managers/sandboxes";
@@ -307,7 +305,7 @@ it("takes back only its own workspace's rows and VMs, beside another workspace i
   await betaNext.shutdown();
 });
 
-it("keeps the names of passed-over VMs in the report as the database keeps it and marbles status reads it", async () => {
+it("keeps the names of passed-over VMs in the report and logs them", async () => {
   const { ours, runtime, stores, theirs } = await fixture();
   await theirs.start(SPEC);
   const other = createContainers({
@@ -316,14 +314,7 @@ it("keeps the names of passed-over VMs in the report as the database keeps it an
     store: new MemoryContainerStore(),
   });
   const held = await other.start(SPEC);
-  const machine = machines.at(-1);
-  if (machine === undefined) {
-    throw new Error("no machine");
-  }
-  const log = new DatabaseRecoveryLog({
-    database: machine.database.database,
-    scope: "ws",
-  });
+  const lines: string[] = [];
   const recovered = new CrashRecovery({
     activities: new HarnessActivities(),
     artifacts: { recover: () => Promise.resolve({}) },
@@ -331,14 +322,21 @@ it("keeps the names of passed-over VMs in the report as the database keeps it an
     containers: () => Promise.resolve(ours()),
     executions: () => [],
     liveness: NODE_OWNER_LIVENESS,
-    print: () => undefined,
+    print: (line) => {
+      lines.push(line);
+    },
   });
   const { report } = await recovered.recover(RUNS);
-  await log.record(report);
-  const read = await readLastRecovery(machine.root, "ws");
+  const expected = `not provably this engine's: ${held.row.nativeId}`;
   expect(
-    read?.steps.find((step) => step.step === "containers")?.detail
-  ).toContain(`not provably this engine's: ${held.row.nativeId}`);
+    report.steps.find((step) => step.step === "containers")?.detail
+  ).toContain(expected);
+  expect(
+    lines.some(
+      (line) =>
+        line.startsWith("[recovery] containers:") && line.includes(expected)
+    )
+  ).toBe(true);
   await held.close();
   await other.shutdown();
 });

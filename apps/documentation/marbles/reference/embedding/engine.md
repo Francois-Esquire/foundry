@@ -156,14 +156,13 @@ and defines them.
 | `worktrees` | Sets the default checkout directory, otherwise `Engine.worktreesFor(state)`. |
 | `dry` | Runs sandbox agent requests in the host process. |
 | `pools` | Pool limits as `{ [DEFAULT_POOL]: 4, review: { limit: 2 } }`. `DEFAULT_POOL` is `"default"`. Limits are positive integers or `Infinity`. Raw engines default to limit 1; hosted engines default to 4. |
-| `runs` | Keeps workflow Runs and what each run's scope recorded. |
-| `executionStore` | Keeps every run's Execution Run, its observations, and what pruning removed. |
+| `runs` | Keeps workflow Runs, their run log entries, and what each run's scope recorded. |
 | `triggers` | Keeps each schedule's cursor and occurrences and each monitor's state. |
 | `automationStore` | Keeps the triggers agents create. |
 | `usageStore` | Keeps each agent turn's usage fact. |
 
 Each store is in memory when it is omitted (`MemoryRunStore`,
-`MemoryExecutionStore`, `MemoryTriggerStore`, `MemoryAutomationStore`,
+`MemoryTriggerStore`, `MemoryAutomationStore`,
 `MemoryUsageStore`, all exported). The `Engine` the package publishes keeps
 each one it is not handed in the [Marbles database](/marbles/reference/operations/state)
 when `state` is set, over one handle it closes on `dispose`. `records`, the
@@ -240,7 +239,7 @@ Marbles bundles its Foundry dependencies, so import their classes from
 | `workspaces` | `Workspaces`, `directory`, `git`, `nodeObserver` | [Workspaces](https://github.com/Francois-Esquire/foundry/blob/main/packages/workspaces/README.md) |
 | `containers` | `createContainers`, `MemoryContainerStore` | [Sandbox](https://github.com/Francois-Esquire/foundry/blob/main/packages/sandbox/README.md) |
 | `artifacts` | `Artifacts`, `MemoryArtifactStore`, `JsonArtifactStore`, `blobFiles` | [Artifacts](https://github.com/Francois-Esquire/foundry/blob/main/packages/artifacts/README.md) |
-| `runs`, `executionStore`, `triggers`, `automationStore`, `usageStore` | `MemoryRunStore`, `MemoryExecutionStore`, `MemoryTriggerStore`, `MemoryAutomationStore`, `MemoryUsageStore` | Marbles' own stores; database-backed when `state` is set. |
+| `runs`, `triggers`, `automationStore`, `usageStore` | `MemoryRunStore`, `MemoryTriggerStore`, `MemoryAutomationStore`, `MemoryUsageStore` | Marbles' own stores; database-backed when `state` is set. |
 
 Also exported from `@foundry.sh/marbles/lib`: `Catalog`, `collectCatalog`,
 `defineWorkspace`, `moduleSource`, `Tasks`, `MemoryTaskStore`, `TaskError`,

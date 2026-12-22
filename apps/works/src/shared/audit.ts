@@ -24,28 +24,30 @@ export type AuditRun = Omit<ExecutionRun, "correlation" | "input" | "owner"> & {
   readonly correlation: Readonly<Partial<Record<string, string>>>;
 };
 
-export interface AuditGap {
-  readonly removed: number;
-  readonly scope: string;
-  readonly through: string;
-  readonly updatedAt: string;
+export interface RetentionPolicy {
+  readonly maxTerminalEntries: number;
+  readonly retentionDays: number;
+}
+
+export interface AuditRetention {
+  readonly defaultPolicy: RetentionPolicy;
+  readonly modules: Readonly<Record<string, RetentionPolicy>>;
 }
 
 export type AuditEvent =
   | {
-      readonly gaps: readonly AuditGap[];
+      readonly retention: AuditRetention;
       readonly runs: readonly AuditRun[];
       readonly type: "snapshot";
     }
   | { readonly run: AuditRun; readonly type: "run" }
   | {
-      readonly gaps: readonly AuditGap[];
       readonly ids: readonly string[];
       readonly type: "removed";
     };
 
 export interface AuditState {
-  readonly gaps: readonly AuditGap[];
+  readonly retention?: AuditRetention;
   readonly runs: ReadonlyMap<string, AuditRun>;
 }
 
@@ -55,17 +57,22 @@ export function applyAuditEvent(
 ): AuditState {
   if (event.type === "snapshot") {
     return {
-      gaps: event.gaps,
+      retention: event.retention,
       runs: new Map(event.runs.map((run) => [run.id, run])),
     };
   }
-  const current = state ?? { gaps: [], runs: new Map() };
+  const current: AuditState = state ?? { runs: new Map() };
   if (event.type === "removed") {
     const runs = new Map(current.runs);
     for (const id of event.ids) {
       runs.delete(id);
     }
-    return { gaps: event.gaps, runs };
+    return {
+      ...(current.retention === undefined
+        ? {}
+        : { retention: current.retention }),
+      runs,
+    };
   }
   const held = current.runs.get(event.run.id);
   if (held && held.revision >= event.run.revision) {
@@ -73,17 +80,28 @@ export function applyAuditEvent(
   }
   const runs = new Map(current.runs);
   runs.set(event.run.id, event.run);
-  return { gaps: current.gaps, runs };
+  return {
+    ...(current.retention === undefined
+      ? {}
+      : { retention: current.retention }),
+    runs,
+  };
 }
 
 export function runModule(run: AuditRun): string | undefined {
   return run.correlation.moduleId;
 }
 
-export function gapModule(gap: AuditGap): string | null {
-  return gap.scope.startsWith("module:")
-    ? gap.scope.slice("module:".length)
-    : null;
+export function retentionPolicyFor(
+  retention: AuditRetention | undefined,
+  moduleId: string | undefined
+): RetentionPolicy | undefined {
+  if (retention === undefined) {
+    return undefined;
+  }
+  return moduleId === undefined
+    ? retention.defaultPolicy
+    : (retention.modules[moduleId] ?? retention.defaultPolicy);
 }
 
 export interface AuditFilter {
@@ -103,15 +121,6 @@ export function scopedRuns(
           Date.parse(run.timestamps.queuedAt) >= filter.since)
     )
     .sort((a, b) => b.sequence - a.sequence);
-}
-
-export function scopedGaps(
-  state: AuditState,
-  filter: AuditFilter = {}
-): AuditGap[] {
-  return state.gaps.filter(
-    (gap) => filter.moduleId === undefined || gapModule(gap) === filter.moduleId
-  );
 }
 
 const LABELS: Readonly<Record<string, string>> = {

@@ -196,6 +196,7 @@ describe("SqliteQueueStore", () => {
     const beta = makeSqliteQueueStore({ database, scope: "beta" });
     const records: QueueWrite = {
       jobs: [{ ...job("jb-1"), policy: { idempotencyKey: "k" } }],
+      runEntries: [{ body: { note: "scoped" }, entryId: "e-1", runId: "rn-1" }],
       runs: [cancelledRun("rn-1")],
       suspensions: [
         {
@@ -216,6 +217,7 @@ describe("SqliteQueueStore", () => {
           store.listJobs({ idempotencyKey: "k" }),
           store.listRuns(),
           store.listSuspensions(),
+          store.listRunEntries("rn-1"),
         ]),
         (lists) => lists.map((list) => list.length)
       );
@@ -237,9 +239,9 @@ describe("SqliteQueueStore", () => {
       })
     );
     expect(after).toEqual({
-      alpha: [0, 0, 0],
-      beta: [1, 1, 1],
-      betaBefore: [0, 0, 0],
+      alpha: [0, 0, 0, 0],
+      beta: [1, 1, 1, 1],
+      betaBefore: [0, 0, 0, 0],
     });
   });
 

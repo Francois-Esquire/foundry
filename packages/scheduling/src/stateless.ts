@@ -109,6 +109,7 @@ export const registerSchedule = (
         cadence,
         createdAt: existing?.createdAt ?? now,
         id: input.id,
+        ...(input.links === undefined ? {} : { links: input.links }),
         misfire,
         overlap,
         state: input.state ?? existing?.state ?? "active",

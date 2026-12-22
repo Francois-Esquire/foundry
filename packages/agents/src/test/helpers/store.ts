@@ -314,6 +314,49 @@ export function describeSessionStore(
       await expect(ids(store, "s")).resolves.toEqual(["m1"]);
     });
 
+    it("raises session revision on session updates, message writes, and moved messages", async () => {
+      const store = await fresh();
+      await store.commit({
+        putMessages: [message("orphan", "missing", 1)],
+      });
+      await expect(store.getSession("missing")).resolves.toBeNull();
+
+      await store.commit({
+        putSessions: [session("a"), session("b"), session("c")],
+      });
+      expect((await store.getSession("a"))?.revision ?? 0).toBe(0);
+
+      await store.commit({
+        putSessions: [session("a", { title: "updated" })],
+      });
+      expect((await store.getSession("a"))?.revision).toBe(1);
+      expect((await store.getSession("b"))?.revision ?? 0).toBe(0);
+
+      await store.commit({
+        putMessages: [message("m1", "a", 1)],
+      });
+      expect((await store.getSession("a"))?.revision).toBe(2);
+      expect((await store.getSession("b"))?.revision ?? 0).toBe(0);
+
+      await store.commit({
+        putMessages: [message("m1", "b", 1)],
+      });
+      expect((await store.getSession("a"))?.revision).toBe(3);
+      expect((await store.getSession("b"))?.revision).toBe(1);
+      expect((await store.getSession("c"))?.revision ?? 0).toBe(0);
+
+      await store.commit({
+        putMessages: [message("m2", "a", 2)],
+        putSessions: [session("a", { revision: 10, title: "explicit" })],
+      });
+      expect((await store.getSession("a"))?.revision).toBe(10);
+
+      await store.commit({
+        putSessions: [session("a", { revision: 2, title: "monotonic" })],
+      });
+      expect((await store.getSession("a"))?.revision).toBe(11);
+    });
+
     it("reads a message by id from any session", async () => {
       const store = await fresh();
       const kept = message("b1", "b", 1, {
@@ -596,7 +639,7 @@ export function describeSessionStore(
         message("m1", "s", 1)
       );
       await expect(store.getSession("s")).resolves.toStrictEqual(
-        session("s", { title: "before" })
+        session("s", { revision: 1, title: "before" })
       );
     });
 
@@ -714,12 +757,12 @@ export function describeSessionStore(
         });
 
         expect(seen).toStrictEqual({
-          a: session("a", { title: "none" }),
+          a: session("a", { revision: 2, title: "none" }),
           a1: message("a1", "a", 1, { status: "error" }),
           b: [message("b1", "b", 1)],
         });
         await expect(store.getSession("a")).resolves.toStrictEqual(
-          session("a", { title: "none" })
+          session("a", { revision: 2, title: "none" })
         );
         await expect(ids(store, "a")).resolves.toEqual(["a1"]);
         await expect(store.getMessage("a1")).resolves.toMatchObject({

@@ -55,6 +55,8 @@ export function describeTrigger(trigger: Trigger): string {
   return `${days} at ${clock(trigger.slot)}`;
 }
 
+export const AUTOMATION_LINK_SOURCE = "automation";
+
 const LOCAL_TIME = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 function intervalAsDelayAfterSettle(
@@ -68,7 +70,7 @@ function intervalAsDelayAfterSettle(
   };
 }
 
-function cadenceOf(trigger: Trigger, initialDelayMs?: number): Cadence {
+export function cadenceOf(trigger: Trigger, initialDelayMs?: number): Cadence {
   if (trigger.kind === "interval") {
     return intervalAsDelayAfterSettle(trigger.ms, initialDelayMs);
   }

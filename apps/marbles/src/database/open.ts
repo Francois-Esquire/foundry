@@ -18,7 +18,6 @@ import {
 import type { Client } from "@libsql/client";
 import { createClient } from "@libsql/client";
 import { _createClient } from "@libsql/client/sqlite3";
-import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/libsql";
 import { DatabaseAutomationStore } from "~/database/automations";
 import { asBusy } from "~/database/busy";
@@ -38,7 +37,6 @@ import {
 import { DatabaseProviderStore } from "~/database/providers";
 import { withCommitEffects } from "~/database/resource-changes";
 import { ResourceView, type ViewScope } from "~/database/resources";
-import { marblesRecoveries } from "~/database/tables";
 import { type ScheduleSnapshot, storedSchedules } from "~/database/triggers";
 import type { StoreDatabase } from "~/database/types";
 import { WorkspaceRegistry } from "~/database/workspaces";
@@ -46,9 +44,7 @@ import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { stateDatabase } from "~/layout";
 import type { AutomationStore } from "~/lib/automation/store";
 import { keptConfigurations, type ProviderStore } from "~/lib/providers/store";
-import type { RecoveryReport } from "~/lib/recovery";
 import type { OwnerLiveness } from "~/lib/recovery/liveness";
-import { recoveryReportSchema } from "~/lib/recovery/report";
 import { acquireLock, DB_INIT_LOCK, PROCESS_LOCK } from "~/state/locks";
 import { insideState, type WorkspaceRecord } from "~/state/workspace";
 
@@ -310,29 +306,6 @@ export function readAutomations(state: string, scope: string): AutomationStore {
     put: refused,
     remove: refused,
   };
-}
-
-export async function readLastRecovery(
-  state: string,
-  scope: string
-): Promise<RecoveryReport | null> {
-  const rows = await asBusy(() =>
-    readDatabase(stateDatabase(state), (database) =>
-      database
-        .select()
-        .from(marblesRecoveries)
-        .where(eq(marblesRecoveries.scope, scope))
-    )
-  );
-  const [row] = rows ?? [];
-  if (row === undefined) {
-    return null;
-  }
-  const parsed = recoveryReportSchema.safeParse({
-    at: row.at,
-    steps: row.steps,
-  });
-  return parsed.success ? parsed.data : null;
 }
 
 export function readResourceView<T>(
