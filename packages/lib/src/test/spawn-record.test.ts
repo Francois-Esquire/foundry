@@ -241,9 +241,9 @@ it("stops a recorded group when its call aborts or its leader exits, and forgets
       "/bin/sh",
       [
         "-c",
-        `sleep 60 & echo $! > '${root}/pid'; ${ending === "abort" ? "wait" : "exit 0"}`,
+        `sleep 60 & echo $! > '${root}/pid'; ${ending === "abort" ? "wait" : "read _; exit 0"}`,
       ],
-      { detached: true, stdio: "ignore" }
+      { detached: true, stdio: ["pipe", "ignore", "ignore"] }
     );
     const stop = recordGroup(child, {
       env: { FOUNDRY_ROOT: root },
@@ -260,6 +260,7 @@ it("stops a recorded group when its call aborts or its leader exits, and forgets
     if (ending === "abort") {
       control.abort();
     } else {
+      child.stdin.end();
       await exited(child);
     }
     expect(await stop(), ending).toEqual({ emptied: true, saved: true });
