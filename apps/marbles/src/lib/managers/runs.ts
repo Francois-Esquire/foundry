@@ -2,10 +2,19 @@ import type { AnyDefinition } from "~/lib/definitions";
 import type { ManagerArgs } from "~/lib/definitions/bindings";
 import { DEFINITION_IDENTITY } from "~/lib/definitions/handles";
 import { executionArgs } from "~/lib/durable/execution";
-import type { ExecutionRun } from "~/lib/executions/record";
+import {
+  bySequence,
+  type ExecutionRun,
+  executionOf,
+} from "~/lib/executions/record";
 import type { ExecutionStatus } from "~/lib/executions/statuses";
 import type { DefinitionLaunch, Launched } from "~/lib/runs";
-import type { RunRecord } from "~/lib/runs/records";
+import {
+  type RunFacts,
+  type RunRecord,
+  runFactsOf,
+  type StoredRun,
+} from "~/lib/runs/records";
 import { current } from "~/lib/runs/scope";
 
 export interface RunView {
@@ -45,12 +54,11 @@ export interface RunsSource {
     options?: DefinitionLaunch
   ): Promise<Launched<unknown>>;
   execution(runId: string): ExecutionRun | undefined;
-  executions(): readonly ExecutionRun[];
   named(name: string): AnyDefinition | undefined;
   nameOf(name: string): string;
   resultOf(runId: string): Promise<unknown>;
   stored(runId: string): Promise<RunRecord | undefined>;
-  storedAll(): Promise<readonly RunRecord[]>;
+  storedAll(): Promise<readonly StoredRun[]>;
   structuralIdentityOf?(definition: AnyDefinition): string | undefined;
 }
 
@@ -88,12 +96,9 @@ function isoOf(at: number | null | undefined): string | undefined {
 function runView(
   source: Pick<RunsSource, "nameOf">,
   id: string,
-  stored: RunRecord | undefined,
+  stored: RunFacts | undefined,
   execution: ExecutionRun | undefined
-): RunView | null {
-  if (stored === undefined && execution === undefined) {
-    return null;
-  }
+): RunView {
   const status: ExecutionStatus =
     stored?.status ?? execution?.status ?? "queued";
   const input = stored === undefined ? execution?.input : stored.input;
@@ -140,26 +145,28 @@ export function engineRuns(source: RunsSource): Runs {
     enqueue: (definition, input, options) =>
       source.enqueue(definition, input, options),
     async get(runId) {
-      return runView(
-        source,
-        runId,
-        await source.stored(runId),
-        source.execution(runId)
-      );
+      const stored = await source.stored(runId);
+      const execution = source.execution(runId);
+      return stored === undefined && execution === undefined
+        ? null
+        : runView(source, runId, stored, execution);
     },
     async list(query = {}) {
-      const stored = new Map(
-        (await source.storedAll()).map((record) => [record.id, record])
-      );
-      const executions = new Map(
-        source.executions().map((run) => [run.id, run])
-      );
-      const ids = new Set([...executions.keys(), ...stored.keys()]);
-      return [...ids]
-        .flatMap((id) => {
-          const view = runView(source, id, stored.get(id), executions.get(id));
-          return view !== null && matches(view, query) ? [view] : [];
-        })
+      const facts = new Map<string, RunFacts>();
+      const executions: ExecutionRun[] = [];
+      for (const { job, run } of await source.storedAll()) {
+        const execution = executionOf(job, run);
+        executions.push(execution);
+        if (execution.kind === "workflow") {
+          facts.set(run.id, runFactsOf(job, run));
+        }
+      }
+      return executions
+        .sort(bySequence)
+        .map((execution) =>
+          runView(source, execution.id, facts.get(execution.id), execution)
+        )
+        .filter((view) => matches(view, query))
         .sort((a, b) => a.queuedAt.localeCompare(b.queuedAt));
     },
     named: (name) => source.named(name),

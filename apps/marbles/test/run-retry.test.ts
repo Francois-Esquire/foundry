@@ -143,6 +143,48 @@ it("retries a failed run under its own id, from its last finished step, as its w
     ),
     "invalid retry duration is rejected"
   ).rejects.toThrow("Unparseable duration");
+
+  const steady = step("steady")
+    .config({ retry: { maxAttempts: 2 } })
+    .do(() => {
+      if (failures > 0) {
+        failures -= 1;
+        throw new Error("the registry is down");
+      }
+      return "steadied";
+    });
+  const ignoring = testEngine({
+    collect: [
+      workflow("release")
+        .config({ retry: { maxAttempts: 3 } })
+        .next(publish),
+      workflow("careful").next(steady),
+    ],
+    ignoreWorkflowRetry: true,
+    print: () => undefined,
+  });
+  engines.push(ignoring);
+  await ignoring.start();
+  failures = 1;
+  await expect(
+    ignoring.run<string>("release", {}),
+    "an engine told to ignores what the workflow asks"
+  ).rejects.toThrow("the registry is down");
+  failures = 1;
+  await expect(
+    ignoring.execute<string>(direct, {}),
+    "also for a direct workflow"
+  ).rejects.toThrow("the registry is down");
+  failures = 1;
+  expect(
+    await ignoring.run<string>("release", {}, { retry: { maxAttempts: 2 } }),
+    "but not what a launch asks"
+  ).toBe("published draft");
+  failures = 1;
+  expect(
+    await ignoring.run<string>("careful", {}),
+    "nor what a step asks"
+  ).toBe("steadied");
 });
 
 function host(home: TestHome, marks: string, body: string): string {

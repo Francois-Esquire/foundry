@@ -124,6 +124,7 @@ export interface CreateEngineOptions {
   readonly defaults?: ExecutionDefaults;
   readonly environment?: Readonly<Record<string, string>>;
   readonly home?: string;
+  readonly ignoreWorkflowRetry?: boolean;
   readonly leaseTtlMs?: number;
   readonly liveness?: OwnerLiveness;
   readonly log?: (level: LogLevel, message: string, origin: LogOrigin) => void;
@@ -522,6 +523,7 @@ function hostRuntimeOptions(
 ): Pick<
   EngineOptions,
   | "createQueueClient"
+  | "ignoreWorkflowRetry"
   | "leaseTtlMs"
   | "liveness"
   | "outputSink"
@@ -531,6 +533,9 @@ function hostRuntimeOptions(
     ...(options.createQueueClient === undefined
       ? {}
       : { createQueueClient: options.createQueueClient }),
+    ...(options.ignoreWorkflowRetry === undefined
+      ? {}
+      : { ignoreWorkflowRetry: options.ignoreWorkflowRetry }),
     ...(options.leaseTtlMs === undefined
       ? {}
       : { leaseTtlMs: options.leaseTtlMs }),

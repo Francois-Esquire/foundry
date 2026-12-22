@@ -1,7 +1,8 @@
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
-import { step, workflow } from "~/authoring";
+import { afterEach, expect, it, vi } from "vitest";
+import { run, schedule, step, workflow } from "~/authoring";
 import { Marbles, sqliteStore } from "~/entries/sdk";
+import { occurrencesOf, startScheduler } from "./helpers/schedules";
 import { temporaryDirectory } from "./helpers/temporary";
 
 const open: Marbles[] = [];
@@ -39,15 +40,22 @@ function work() {
     await gate.promise;
     return "released";
   });
+  const checked = workflow("checked")
+    .config({ retry: { maxAttempts: 3 } })
+    .next(flaky);
+  const relay = workflow("relay").next(
+    step("hand-on").do(async () => {
+      const { result } = await run.enqueue(checked);
+      return await result.catch((error: Error) => error.message);
+    })
+  );
+  const reader = step("reader").do(async () =>
+    (await run.list({ status: "complete" })).map(({ id }) => id)
+  );
   return {
     calls,
-    definitions: [
-      count,
-      held,
-      workflow("checked")
-        .config({ retry: { maxAttempts: 3 } })
-        .next(flaky),
-    ],
+    checked,
+    definitions: [count, held, checked, relay, reader],
     fail: (times: number) => {
       failures = times;
     },
@@ -70,6 +78,12 @@ it("launches, keys, retries and lists runs over one SQLite file that two instanc
     root,
     store: sqliteStore(file),
   });
+  const elsewhere = await started({
+    definitions: work().definitions,
+    root,
+    store: sqliteStore(file),
+    workspaceId: "elsewhere",
+  });
 
   const counted = await one.launch<number>("count", {}, { key: "once" });
   expect(await counted.result, "first launch").toBe(1);
@@ -91,33 +105,57 @@ it("launches, keys, retries and lists runs over one SQLite file that two instanc
     status: "complete",
   });
 
+  one.engine.task({ name: "ping", run: () => "pong" });
+  const ping = await one.launch<string>("ping", {});
+  expect(await ping.result, "a host task completes").toBe("pong");
+  const holding = await one.launch<string>("held", {});
+  await expect.poll(() => first.calls.at(-1)).toBe("held");
+  const foreign = await elsewhere.launch<number>("count", {});
+  await foreign.result;
+
+  const read = await two.launch<string[]>("reader", {});
   expect(
-    (await two.runs.list()).map((run) => [run.id, run.status]),
-    "the other instance lists every run in the store"
-  ).toEqual([
-    [counted.id, "complete"],
-    [checked.id, "complete"],
-  ]);
+    await read.result,
+    "an authored run.list() on the other instance reads its runs"
+  ).toEqual([counted.id, checked.id, ping.id]);
+
+  const before = [
+    [counted.id, "workflow", "complete"],
+    [checked.id, "workflow", "complete"],
+    [ping.id, "task", "complete"],
+  ];
+  const own = [read.id, "workflow", "complete"];
+  const listed = async () =>
+    (await two.engine.readRuns()).map(({ id, kind, status }) => [
+      id,
+      kind,
+      status,
+    ]);
   expect(
-    (await two.runs.list({ name: "checked" })).map((run) => run.id),
+    await listed(),
+    "so does its engine, with its own beside them"
+  ).toEqual([...before, [holding.id, "workflow", "running"], own]);
+  first.release();
+  await holding.result;
+  const finished = [...before, [holding.id, "workflow", "complete"], own];
+  expect(await listed(), "and follows a run it did not launch").toEqual(
+    finished
+  );
+  const watching = await two.engine.executions.subscribe(() => undefined);
+  watching.unsubscribe();
+  expect(await listed(), "whatever was read before").toEqual(finished);
+  expect(
+    (await two.runs.list({ name: "checked" })).map(({ id }) => id),
     "filtered by name"
   ).toEqual([checked.id]);
   expect(
-    (await two.engine.runs()).map((run) => run.id),
-    "its engine lists only its own"
-  ).toEqual([]);
-
-  one.engine.task({ name: "ping", run: () => "pong" });
-  const ping = await one.launch<string>("ping", {});
-  expect(await ping.result, "task completes on first instance").toBe("pong");
+    (await two.engine.runs()).map(({ id }) => id),
+    "its engine's run records are only its own"
+  ).toEqual([read.id]);
   expect(
-    (await two.runs.list({ name: "ping" })).map((run) => [
-      run.id,
-      run.kind,
-      run.status,
-    ]),
-    "the other instance reloads task executions when listing all runs"
-  ).toEqual([[ping.id, "task", "complete"]]);
+    (await elsewhere.runs.list()).map(({ id }) => id),
+    "another workspace in the same file lists only its own"
+  ).toEqual([foreign.id]);
 
   await one.dispose();
   const after = await started({
@@ -126,9 +164,9 @@ it("launches, keys, retries and lists runs over one SQLite file that two instanc
     store: sqliteStore(file),
   });
   expect(
-    (await after.runs.list()).map((run) => run.id),
+    (await after.runs.list()).map(({ id }) => id),
     "a later instance reads what the file kept"
-  ).toEqual([counted.id, checked.id, ping.id]);
+  ).toEqual([counted.id, checked.id, ping.id, holding.id, read.id]);
 });
 
 it("leaves concurrency and retries to whoever drives it when execution is external", async () => {
@@ -145,13 +183,18 @@ it("leaves concurrency and retries to whoever drives it when execution is extern
   expect(own.calls.length, "the fifth waits for a slot").toBe(4);
   own.release();
   expect(
-    await Promise.all(queued.map((run) => run.result)),
+    await Promise.all(queued.map(({ result }) => result)),
     "all five finish"
   ).toHaveLength(5);
+  own.fail(1);
+  const kept = await mine.launch<string>("relay", {});
+  expect(await kept.result, "a run it enqueues keeps its own retry").toBe(
+    "steady"
+  );
 
   const driven = work();
   const theirs = await started({
-    definitions: driven.definitions,
+    definitions: [...driven.definitions, schedule(driven.checked).every("1s")],
     execution: "external",
     root,
     workspaceId: "driven",
@@ -163,7 +206,7 @@ it("leaves concurrency and retries to whoever drives it when execution is extern
     .poll(() => driven.calls.length, { message: "no limit of its own" })
     .toBe(12);
   driven.release();
-  await Promise.all(together.map((run) => run.result));
+  await Promise.all(together.map(({ result }) => result));
 
   driven.fail(1);
   const unretried = await theirs.launch<string>("checked", {});
@@ -172,13 +215,37 @@ it("leaves concurrency and retries to whoever drives it when execution is extern
     "the workflow's own retry is off"
   ).rejects.toThrow("flaked");
   driven.fail(1);
+  const direct = await theirs.engine.launch<string>("checked", {});
+  await expect(direct.result, "through its engine too").rejects.toThrow(
+    "flaked"
+  );
+  driven.fail(1);
+  const relayed = await theirs.launch<string>("relay", {});
+  expect(await relayed.result, "for a run another run enqueues").toContain(
+    "flaked"
+  );
+  driven.fail(1);
+  const scheduler = startScheduler(theirs.engine);
+  const occurrence = await vi.waitFor(
+    async () => {
+      const [first] = await occurrencesOf(theirs.engine, "checked");
+      expect(first?.state.kind).toBe("settled");
+      return first;
+    },
+    { interval: 50, timeout: 10_000 }
+  );
+  await scheduler.stop();
+  expect(occurrence?.state, "for a run a schedule starts").toMatchObject({
+    outcome: "failed",
+  });
+  driven.fail(1);
   const asked = await theirs.launch<string>(
     "checked",
     {},
     { retry: { maxAttempts: 2 } }
   );
   expect(await asked.result, "a launch can still ask").toBe("steady");
-});
+}, 20_000);
 
 it("refuses work before it starts", () => {
   const marbles = new Marbles({ root: temporaryDirectory("sdk-") });

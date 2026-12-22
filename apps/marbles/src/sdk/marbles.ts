@@ -33,12 +33,11 @@ export interface MarblesRuns {
 
 const DEFAULT_WORKSPACE = "default";
 const EXTERNAL_RECOVERY_MS = 2000;
-const ONE_ATTEMPT: RunRetryPolicy = { maxAttempts: 1 };
 
 export class Marbles {
   readonly runs: MarblesRuns = {
     get: (id) => this.engine.readRun(id),
-    list: (query) => this.engine.readAllRuns(query),
+    list: (query) => this.engine.readRuns(query),
   };
 
   readonly #options: MarblesOptions;
@@ -67,14 +66,11 @@ export class Marbles {
     input: unknown,
     options: MarblesLaunchOptions = {}
   ): Promise<Launched<O>> {
-    const retry =
-      options.retry ??
-      (this.#options.execution === "external" ? ONE_ATTEMPT : undefined);
     return await this.engine.launch<O>(name, input, {
       ...(options.key === undefined
         ? {}
         : { idempotencyKey: idempotencyKeyOf(name, options.key) }),
-      ...(retry === undefined ? {} : { retry }),
+      ...(options.retry === undefined ? {} : { retry: options.retry }),
     });
   }
 
@@ -108,7 +104,12 @@ export class Marbles {
         ...this.#options.pools,
       },
       print: this.#options.print ?? (() => undefined),
-      ...(external ? { recoveryIntervalMs: EXTERNAL_RECOVERY_MS } : {}),
+      ...(external
+        ? {
+            ignoreWorkflowRetry: true,
+            recoveryIntervalMs: EXTERNAL_RECOVERY_MS,
+          }
+        : {}),
       root,
       workspaceId: this.#options.workspaceId ?? DEFAULT_WORKSPACE,
     });

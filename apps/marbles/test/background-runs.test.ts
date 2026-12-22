@@ -553,6 +553,13 @@ it.each(["running", "suspended"] as const)(
           "owner before peer enqueue"
         ).toMatchObject({ status })
       );
+      expect(
+        await peerJobs.list(),
+        "peer lists the owner's run before it knows of it"
+      ).toMatchObject({
+        items: [{ id: started.runId, name: "peer-keyed", status }],
+        total: 1,
+      });
       const joined = await peerJobs.startWorkflow(
         "peer-keyed",
         {},

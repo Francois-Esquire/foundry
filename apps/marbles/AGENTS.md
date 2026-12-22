@@ -95,7 +95,9 @@ Source responsibilities and dependency boundaries:
   step body gets, which adds replay, cancellation, and cleanup on top; new
   manager behavior goes in the plain method. `lib/managers/runs.ts` is
   how a run is read (`RunView`: the stored Run first, then the execution
-  record) and launched from a step body, each launch kept in the run's
+  record; a listing reads every Run in the workspace's run store on each
+  call, whichever engine launched it, and never the `Executions` cache) and
+  launched from a step body, each launch kept in the run's
   ledger by its place and definition, so a body that runs again gets the
   same run back. The engine owns its registry
   and is told what can run through `define`, `schedule`, `monitor`, and `task`. Every launch goes through
@@ -561,8 +563,9 @@ Node-default `Engine` from `entries/engine.ts`, `DatabaseProviderStore`,
 `nodeObserver`, and CLI provider factories; the CLI imports `entries/engine.ts`
 alone so it does not load those provider factories),
 `@foundry.sh/marbles/sdk` (`entries/sdk.ts`, the Node entry for backends:
-the `Marbles` class in `sdk/marbles.ts`, built over `createEngine`, and
-`sqliteStore` in `sdk/store.ts`; new Node-facing API goes here),
+the `Marbles` class in `sdk/marbles.ts`, built over `createEngine`, whose
+external mode sets the engine's `ignoreWorkflowRetry`, and `sqliteStore` in
+`sdk/store.ts`; new Node-facing API goes here),
 `@foundry.sh/marbles/statuses` (`lib/executions/statuses.ts`, portable),
 `@foundry.sh/marbles/providers` (`authoring/providers.ts`: `defineProvider`
 and the provider types, portable), one entry per provider,

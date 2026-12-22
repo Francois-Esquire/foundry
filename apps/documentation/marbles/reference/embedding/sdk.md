@@ -68,8 +68,9 @@ settles as failed.
 - `launch(name, input, { retry })` sets
   [run retry](/marbles/concepts/durability#retry-a-whole-run) for that launch.
 - `runs.get(id)` reads one run with its `status` and `output`.
-- `runs.list(query?)` reads every run in the store, whichever instance
-  launched it. `query` filters by `name` and `status`.
+- `runs.list(query?)` lists every workflow and task run of this `workspaceId`
+  in the store, oldest first, whichever instance launched it. `query` filters
+  by `name` and `status`. Runs of other workspaces in the store are not listed.
 - `engine` is the underlying [`Engine`](/marbles/reference/embedding/engine)
   for everything else, such as `answer`, `cancel` and `feed`.
 
@@ -80,7 +81,9 @@ worker, decides when work runs and when it is retried:
 
 - **No limit on the default pool.** The outside system decides concurrency.
 - **Run retry is off** unless a launch passes `retry`, so one system owns
-  retries.
+  retries. A workflow's own `.config({ retry })` is ignored however the run
+  starts: by `launch`, `engine.launch`, a schedule, a monitor, or
+  `run.enqueue`. A step's own `retry` still applies.
 - **Dead owners are checked every two seconds**, so a killed worker's queued
   runs are adopted and its interrupted running attempts settle as failed—or
   resume on a retry if the launch passed a `retry` policy (such as
