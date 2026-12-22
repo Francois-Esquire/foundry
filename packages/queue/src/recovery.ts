@@ -211,7 +211,7 @@ export const makeRecovery = (
   const runsBesideRunningParent = (run: Run) =>
     Effect.map(store.getJob(run.jobId), (job) => {
       const parent = job?.links.parentRunId;
-      return parent !== undefined && capacity.hasSlotForRun(parent);
+      return parent !== undefined && capacity.slotsOf(parent).length > 0;
     });
 
   const retire = (successor?: QueueOwner) =>

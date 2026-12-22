@@ -12,7 +12,7 @@ import {
   PubSub,
   Stream,
 } from "effect";
-import { Capacity, type Slot } from "./capacity";
+import { Capacity, isActive, type Slot } from "./capacity";
 import { makeDispatcher } from "./dispatcher";
 import {
   type ConcurrencyPool,
@@ -319,7 +319,7 @@ const makeQueue = (options: QueueOptions) =>
           const slot =
             (run.state.kind === "running"
               ? capacity.slotForLease(run.id, run.state.lease)
-              : undefined) ?? capacity.unsettledSlotForRun(run.id);
+              : undefined) ?? capacity.unsettledSlot(run.id);
           if (slot !== undefined) {
             slot.cancelling ??= { reason };
             slot.cancelWaiters += 1;
@@ -417,7 +417,7 @@ const makeQueue = (options: QueueOptions) =>
       const parent = input.links?.parentRunId;
       const { name } = input.handler;
       const parentRunning =
-        parent !== undefined && capacity.hasActiveSlot(parent);
+        parent !== undefined && capacity.slotsOf(parent).some(isActive);
       if (capacity.admission.retiring && !parentRunning) {
         return Effect.fail(new QueueRetiringError({ handler: name }));
       }
@@ -472,7 +472,7 @@ const makeQueue = (options: QueueOptions) =>
         const drivenLocally =
           run.state.kind === "running"
             ? capacity.slotForLease(id, run.state.lease) !== undefined
-            : capacity.hasSlotForRun(id);
+            : capacity.slotsOf(id).length > 0;
         if (!open || drivenLocally) {
           return run;
         }

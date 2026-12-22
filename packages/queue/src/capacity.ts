@@ -23,6 +23,14 @@ export interface Slot {
   settled?: boolean;
 }
 
+export const isActive = (slot: Slot): boolean =>
+  slot.cancelling === undefined &&
+  slot.releasing !== true &&
+  slot.settled !== true;
+
+export const isCancelling = (slot: Slot): boolean =>
+  slot.cancelling !== undefined && slot.settled !== true;
+
 interface Admission {
   paused: boolean;
   retiring: boolean;
@@ -51,72 +59,16 @@ export class Capacity {
     );
   }
 
-  addSlot(slot: Slot): void {
-    this.slots.add(slot);
+  slotsOf(runId: RunId): Slot[] {
+    return [...this.slots].filter((slot) => slot.runId === runId);
   }
 
   slotForLease(runId: RunId, lease: Lease): Slot | undefined {
-    for (const slot of this.slots) {
-      if (slot.runId === runId && sameLease(slot.lease, lease)) {
-        return slot;
-      }
-    }
-    return undefined;
+    return this.slotsOf(runId).find((slot) => sameLease(slot.lease, lease));
   }
 
-  slotsForRun(runId: RunId): Slot[] {
-    const found: Slot[] = [];
-    for (const slot of this.slots) {
-      if (slot.runId === runId) {
-        found.push(slot);
-      }
-    }
-    return found;
-  }
-
-  unsettledSlotForRun(runId: RunId): Slot | undefined {
-    for (const slot of this.slots) {
-      if (slot.runId === runId && slot.settled !== true) {
-        return slot;
-      }
-    }
-    return undefined;
-  }
-
-  isCancellingRun(runId: RunId): boolean {
-    for (const slot of this.slots) {
-      if (
-        slot.runId === runId &&
-        slot.cancelling !== undefined &&
-        slot.settled !== true
-      ) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  hasSlotForRun(runId: RunId): boolean {
-    for (const slot of this.slots) {
-      if (slot.runId === runId) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  hasActiveSlot(runId: RunId): boolean {
-    for (const slot of this.slots) {
-      if (
-        slot.runId === runId &&
-        slot.cancelling === undefined &&
-        slot.releasing !== true &&
-        slot.settled !== true
-      ) {
-        return true;
-      }
-    }
-    return false;
+  unsettledSlot(runId: RunId): Slot | undefined {
+    return this.slotsOf(runId).find((slot) => slot.settled !== true);
   }
 
   releaseSlot(slot: Slot): void {

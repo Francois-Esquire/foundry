@@ -11,7 +11,7 @@ import {
   Scope,
   Semaphore,
 } from "effect";
-import type { Capacity, Slot } from "./capacity";
+import { type Capacity, isActive, isCancelling, type Slot } from "./capacity";
 import {
   type ErrorShape,
   type Instant,
@@ -233,7 +233,7 @@ export const makeDispatcher = ({
       Effect.gen(function* () {
         if (
           blockedPools.has(run.pool) ||
-          capacity.isCancellingRun(run.id) ||
+          capacity.slotsOf(run.id).some(isCancelling) ||
           !capacity.hasRoom(run.pool, activeByPool.get(run.pool))
         ) {
           return "waiting" as const;
@@ -436,22 +436,15 @@ export const makeDispatcher = ({
       );
 
     const displacedFibers = (runId: RunId): Fiber.Fiber<void>[] => {
-      const stale: Fiber.Fiber<void>[] = [];
-      for (const existing of capacity.slotsForRun(runId)) {
-        if (
-          existing.cancelling === undefined &&
-          existing.releasing !== true &&
-          existing.settled !== true
-        ) {
-          existing.releasing = true;
-          stale.push(existing.fiber);
-        }
+      const displaced = capacity.slotsOf(runId).filter(isActive);
+      for (const slot of displaced) {
+        slot.releasing = true;
       }
-      return stale;
+      return displaced.map((slot) => slot.fiber);
     };
 
     const registerSlot = (slot: Slot) => {
-      capacity.addSlot(slot);
+      capacity.slots.add(slot);
       slot.fiber.addObserver(() => {
         slot.settled = true;
         if (slot.cancelWaiters === 0) {
@@ -509,8 +502,8 @@ export const makeDispatcher = ({
         return yield* start(job, run, handler, now).pipe(
           Effect.map((lease) =>
             lease === undefined
-              ? ({ kind: "skip" as const } as const)
-              : ({ kind: "started" as const, lease } as const)
+              ? { kind: "skip" as const }
+              : { kind: "started" as const, lease }
           ),
           Effect.catchIf(
             (error) => error instanceof WriteConflictError,
@@ -532,11 +525,7 @@ export const makeDispatcher = ({
       const now = yield* Clock.currentTimeMillis;
       const stale: Fiber.Fiber<void>[] = [];
       for (const slot of [...capacity.slots]) {
-        if (
-          slot.cancelling !== undefined ||
-          slot.releasing === true ||
-          slot.settled === true
-        ) {
+        if (!isActive(slot)) {
           continue;
         }
         if (!heldBy(yield* store.getRun(slot.runId), slot.lease, now)) {
