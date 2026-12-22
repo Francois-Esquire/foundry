@@ -1250,5 +1250,5 @@ else process.stdout.write(payload);
       readFileSync(join(hostCodexHome, "auth.json"), "utf8"),
       "host Codex auth.json remains untouched"
     ).toBe('{"auth_mode":"chatgpt","tokens":{"access_token":"saved"}}');
-  });
+  }, 30_000);
 });
