@@ -155,7 +155,7 @@ async function openNestedFixture(
     ];
     return {
       deliveriesFor: (id) =>
-        Promise.resolve(recordsById.get(id)?.records().length ?? 0),
+        Promise.resolve(recordsById.get(id)?.events().length ?? 0),
       makeEngine: ({ id, observers, root }) => {
         const records = new MemoryWorkspaceRecords({ scope: id, store });
         recordsById.set(id, records);
@@ -485,6 +485,7 @@ describe.each(["memory", "sqlite"] as const)(
 
       innerDelivery = new Delivery({
         clock,
+        leaseTtlMs: 20 * DAY,
         parentScope: () => outerScope,
         print: () => undefined,
         records: innerRecords,
@@ -513,6 +514,7 @@ describe.each(["memory", "sqlite"] as const)(
       const startOuter = async () => {
         const d = new Delivery({
           clock,
+          leaseTtlMs: 20 * DAY,
           print: () => undefined,
           records: outerRecords,
           retention: 7 * DAY,
@@ -591,6 +593,7 @@ describe.each(["memory", "sqlite"] as const)(
 
       const innerDelivery = new Delivery({
         clock,
+        leaseTtlMs: 20 * DAY,
         parentScope: () => outerScope,
         print: () => undefined,
         records: innerRecords,
@@ -667,6 +670,7 @@ describe.each(["memory", "sqlite"] as const)(
 
       const innerDelivery = new Delivery({
         clock,
+        leaseTtlMs: 20 * DAY,
         parentScope: () => outerScope,
         print: () => undefined,
         records: innerRecords,
@@ -674,6 +678,7 @@ describe.each(["memory", "sqlite"] as const)(
       });
       const outerDelivery = new Delivery({
         clock,
+        leaseTtlMs: 20 * DAY,
         print: () => undefined,
         records: outerRecords,
         retention: 7 * DAY,
@@ -755,6 +760,7 @@ describe.each(["memory", "sqlite"] as const)(
 
       const innerDelivery = new Delivery({
         clock,
+        leaseTtlMs: 20 * DAY,
         parentScope: () => outerScope,
         print: () => undefined,
         records: innerRecords,
@@ -762,6 +768,7 @@ describe.each(["memory", "sqlite"] as const)(
       });
       const outerDelivery = new Delivery({
         clock,
+        leaseTtlMs: 20 * DAY,
         print: () => undefined,
         records: outerRecords,
         retention: 7 * DAY,
@@ -1021,7 +1028,7 @@ describe.each(["memory", "sqlite"] as const)(
         });
         innerRecords = memInner;
         outerRecords = new MemoryWorkspaceRecords({ scope: outerScope, store });
-        countInnerRecords = () => Promise.resolve(memInner.records().length);
+        countInnerRecords = () => Promise.resolve(memInner.events().length);
       } else {
         const innerState = machine.workspace();
         const outerState = machine.workspace();

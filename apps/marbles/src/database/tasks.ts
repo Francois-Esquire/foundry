@@ -1,4 +1,3 @@
-import { sameProcess } from "@foundry/lib/process-identity";
 import type { TaskId, TaskStore } from "@foundry/tasks";
 import { SqliteTaskStore } from "@foundry/tasks/store/sqlite";
 import { tasks as taskRows } from "@foundry/tasks/store/tables";
@@ -8,30 +7,25 @@ import {
   ChangeRecorder,
   DatabaseDeliveryStore,
   scheduleWakeScope,
+  wakeScope,
   watchScope,
 } from "~/database/changes";
 import { inList } from "~/database/lists";
 import {
-  CHANGED,
-  claimJudged,
-  heldBy,
-  NO_OWNER,
-  ownedHere,
-  sameOwnerColumns,
-} from "~/database/owner";
-import {
   recordResourceChanges,
   withCommitEffects,
 } from "~/database/resource-changes";
-import { marblesDeliveryClaims } from "~/database/tables";
 import type { StoreDatabase } from "~/database/types";
-
 import type { WorkspaceRecords } from "~/lib/events/records";
 import { RecordsGate } from "~/lib/events/records-gate";
-import { type RawEvent, sourceKey, TASKS } from "~/lib/events/source";
+import {
+  type RawEvent,
+  sourceKey,
+  TASKS,
+  toMarblesEvent,
+} from "~/lib/events/source";
 import type { DeliveryStore } from "~/lib/events/store";
-import type { OwnerLiveness } from "~/lib/recovery/liveness";
-import { PORTABLE_OWNER_LIVENESS } from "~/lib/recovery/liveness";
+import { DEFAULT_LEASE_TTL_MS } from "~/lib/events/store";
 
 const TASKS_KEY = sourceKey(TASKS) ?? "tasks";
 
@@ -42,7 +36,6 @@ export class TaskStorageError extends Error {
 export interface DatabaseWorkspaceRecordsOptions {
   readonly changes?: ChangeRecorder;
   readonly database: StoreDatabase;
-  readonly liveness?: OwnerLiveness;
   readonly scope: string;
 }
 
@@ -52,16 +45,13 @@ export class DatabaseWorkspaceRecords implements WorkspaceRecords {
   readonly changes: ChangeRecorder;
   readonly #database: StoreDatabase;
   readonly #scope: string;
-  readonly #liveness: OwnerLiveness;
-  readonly #owner = crypto.randomUUID();
-  #claimed = false;
+  readonly #rawDeliveries: DatabaseDeliveryStore;
   readonly #gate = new RecordsGate();
 
   constructor(options: DatabaseWorkspaceRecordsOptions) {
     const { database, scope } = options;
     this.#database = database;
     this.#scope = scope;
-    this.#liveness = options.liveness ?? PORTABLE_OWNER_LIVENESS;
     const changes = options.changes ?? new ChangeRecorder(scope);
     if (changes.scope !== scope) {
       throw new Error(
@@ -69,9 +59,13 @@ export class DatabaseWorkspaceRecords implements WorkspaceRecords {
       );
     }
     this.changes = changes;
-    this.deliveries = aroundCalls(
-      new DatabaseDeliveryStore(database, scope, this.#owner),
-      (call) => this.#call(call)
+    this.#rawDeliveries = new DatabaseDeliveryStore({
+      database,
+      onWake: (receiver) => wakeScope(database, receiver),
+      scope,
+    });
+    this.deliveries = aroundCalls(this.#rawDeliveries, (call) =>
+      this.#call(call)
     );
     const store = new SqliteTaskStore({
       database: withCommitEffects(database),
@@ -160,96 +154,38 @@ export class DatabaseWorkspaceRecords implements WorkspaceRecords {
 
   async close(): Promise<void> {
     await this.#gate.close();
-    await this.#release();
+    try {
+      await this.#rawDeliveries.releaseLease();
+    } catch (error) {
+      throw storageError(error) ?? error;
+    }
   }
 
-  claimDelivery(): Promise<string | undefined> {
-    return this.#call(async () => {
-      const holder = await this.#claim();
-      if (holder === undefined) {
-        this.#claimed = true;
-      }
-      return holder;
-    });
+  async claimDelivery(
+    now = Date.now(),
+    ttlMs = DEFAULT_LEASE_TTL_MS
+  ): Promise<string | undefined> {
+    const result = await this.deliveries.claimLease(now, ttlMs);
+    return result.kind === "claimed" ? undefined : result.holder;
   }
 
-  #claim(): Promise<string | undefined> {
-    const look = (database: StoreDatabase) =>
-      database
-        .select({
-          ownerId: marblesDeliveryClaims.ownerId,
-          ownerPid: marblesDeliveryClaims.ownerPid,
-          ownerStarted: marblesDeliveryClaims.ownerStarted,
-        })
-        .from(marblesDeliveryClaims)
-        .where(eq(marblesDeliveryClaims.scope, this.#scope))
-        .then(([row]) => row);
-    return claimJudged(
-      () => look(this.#database),
-      (seen) =>
-        seen === undefined || seen.ownerId === this.#owner
-          ? null
-          : heldBy(seen, this.#liveness),
-      (seen, holder) =>
-        this.#database.transaction(
-          async (transaction): Promise<string | undefined | typeof CHANGED> => {
-            if (!sameOwnerColumns(await look(transaction), seen)) {
-              return CHANGED;
-            }
-            if (holder !== null) {
-              return sameProcess(holder, this.#liveness.identity())
-                ? "another engine in this process"
-                : `pid ${String(holder.pid)}`;
-            }
-            const owner = ownedHere(this.#owner, this.#liveness);
-            await transaction
-              .insert(marblesDeliveryClaims)
-              .values({ ...owner, scope: this.#scope })
-              .onConflictDoUpdate({
-                set: owner,
-                target: marblesDeliveryClaims.scope,
-              });
-            return undefined;
-          }
-        ),
-      "an owner that kept changing"
-    );
+  async renewDelivery(
+    now = Date.now(),
+    ttlMs = DEFAULT_LEASE_TTL_MS
+  ): Promise<boolean> {
+    return (await this.deliveries.renewLease(now, ttlMs)) !== null;
   }
 
   releaseDelivery(): Promise<void> {
-    return this.#call(() => this.#release());
+    return this.deliveries.releaseLease();
   }
 
-  async #release(): Promise<void> {
-    // biome-ignore lint/suspicious/noUnnecessaryConditions: Biome narrows the field to its initial value; a claim sets it.
-    if (!this.#claimed) {
+  async record(source: string, events: readonly RawEvent[]): Promise<void> {
+    if (events.length === 0) {
       return;
     }
-    try {
-      await this.#database
-        .update(marblesDeliveryClaims)
-        .set(NO_OWNER)
-        .where(
-          and(
-            eq(marblesDeliveryClaims.scope, this.#scope),
-            eq(marblesDeliveryClaims.ownerId, this.#owner)
-          )
-        );
-    } catch (error) {
-      throw busyError(error) ?? error;
-    }
-    this.#claimed = false;
-  }
-
-  record(source: string, events: readonly RawEvent[]): Promise<void> {
-    if (events.length === 0) {
-      return Promise.resolve();
-    }
-    return this.#call(() =>
-      this.#database.transaction(async (transaction) => {
-        await this.changes.record(transaction, source, events);
-      })
-    );
+    const prepared = events.map((raw) => toMarblesEvent(raw, this.#scope));
+    await this.deliveries.record(source, prepared, [this.#scope], Date.now());
   }
 
   watch(listener: () => void): () => void {

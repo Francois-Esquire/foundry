@@ -10,7 +10,6 @@ import { initializeDatabase } from "~/database/open";
 import { DatabaseSessionStore } from "~/database/sessions";
 import { marblesMonitorStates } from "~/database/tables";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
-import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { SOCKET_FILE, stateDatabase } from "~/layout";
 import { Channel, socketTransport } from "~/process/channel";
 import { claimProcess } from "~/process/instance";
@@ -124,7 +123,6 @@ describe("readStatus", () => {
     try {
       const records = new DatabaseWorkspaceRecords({
         database: database.database,
-        liveness: NODE_OWNER_LIVENESS,
         scope: "ws1",
       });
       expect(await records.claimDelivery()).toBeUndefined();

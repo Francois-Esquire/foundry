@@ -11,7 +11,6 @@ import {
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { readProcess } from "~/process/instance";
 import { workspaceState } from "~/state/workspace";
 import { cliArgs } from "./helpers/cli";
@@ -304,7 +303,6 @@ describe("tasks CLI", { timeout: 30_000 }, () => {
     const database = await openHostDatabase(state);
     const records = new DatabaseWorkspaceRecords({
       database: database.database,
-      liveness: NODE_OWNER_LIVENESS,
       scope: id,
     });
     try {

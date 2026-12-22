@@ -1,15 +1,23 @@
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { ChangeRecorder } from "~/database/changes";
 import type { MarblesDatabase } from "~/database/open";
 import { initializeDatabase } from "~/database/open";
-import { marblesDeliveries } from "~/database/tables";
+import { marblesEventReceivers, marblesEvents } from "~/database/tables";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
-import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { stateDatabase } from "~/layout";
-import type { DeliveryRecord } from "~/lib/events/store";
+import type { MarblesEvent, MarblesEventData } from "~/lib/events/source";
+
+interface StoredEventSummary {
+  readonly event: MarblesEvent;
+  readonly failedAt: number | null;
+  readonly id: string;
+  readonly recordedAt: number;
+  readonly scope: string;
+  readonly source: string;
+}
 
 export interface TestMachine {
   close(): void;
@@ -17,7 +25,7 @@ export interface TestMachine {
   deliveries(
     state: string,
     source?: string
-  ): Promise<readonly DeliveryRecord[]>;
+  ): Promise<readonly StoredEventSummary[]>;
   records(state: string): DatabaseWorkspaceRecords;
   readonly root: string;
   workspace(): string;
@@ -29,21 +37,46 @@ export async function testMachine(): Promise<TestMachine> {
   const deliveries = async (
     state: string,
     source?: string
-  ): Promise<DeliveryRecord[]> => {
+  ): Promise<StoredEventSummary[]> => {
     const scope = basename(state);
     const rows = await database.database
-      .select({ record: marblesDeliveries.record })
-      .from(marblesDeliveries)
-      .where(
+      .select({
+        data: marblesEvents.data,
+        failedAt: marblesEvents.failedAt,
+        id: marblesEvents.id,
+        recordedAt: marblesEvents.recordedAt,
+        scope: marblesEvents.scope,
+        source: marblesEvents.source,
+        timestamp: marblesEvents.timestamp,
+        type: marblesEvents.type,
+      })
+      .from(marblesEvents)
+      .innerJoin(
+        marblesEventReceivers,
         and(
-          sql`exists (select 1 from json_each(${marblesDeliveries.record}, '$.receivers') where value = ${scope})`,
-          source === undefined
-            ? undefined
-            : eq(marblesDeliveries.source, source)
+          eq(marblesEventReceivers.eventScope, marblesEvents.scope),
+          eq(marblesEventReceivers.eventId, marblesEvents.id),
+          eq(marblesEventReceivers.scope, scope)
         )
       )
-      .orderBy(asc(marblesDeliveries.recordedAt), asc(sql`rowid`));
-    return rows.map((row) => row.record as DeliveryRecord);
+      .where(
+        source === undefined ? undefined : eq(marblesEvents.source, source)
+      )
+      .orderBy(asc(marblesEvents.recordedAt), asc(marblesEvents.sequence));
+    return rows.map((row) => ({
+      event: {
+        data: row.data as MarblesEventData,
+        id: row.id,
+        scope: row.scope,
+        timestamp: row.timestamp,
+        type: row.type,
+      },
+      failedAt: row.failedAt,
+      id: row.id,
+      recordedAt: row.recordedAt,
+      scope: row.scope,
+      source: row.source,
+    }));
   };
   return {
     close: () => database.close(),
@@ -53,7 +86,6 @@ export async function testMachine(): Promise<TestMachine> {
       new DatabaseWorkspaceRecords({
         changes: new ChangeRecorder(basename(state)),
         database: database.database,
-        liveness: NODE_OWNER_LIVENESS,
         scope: basename(state),
       }),
     root,

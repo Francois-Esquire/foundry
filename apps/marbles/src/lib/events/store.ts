@@ -1,4 +1,8 @@
-import type { MarblesEvent } from "~/lib/events/source";
+import type { MarblesEvent, MarblesEventData } from "~/lib/events/source";
+
+export const ABANDONED_DELIVERY_ERROR =
+  "the deliverer stopped while the handler was running";
+export const DEFAULT_LEASE_TTL_MS = 30_000;
 
 export interface ObserverKey {
   readonly name: string;
@@ -16,26 +20,6 @@ export type ObserverDeliveryStatus =
   | "retry"
   | "succeeded"
   | "failed";
-export interface ObserverDelivery {
-  readonly attempts: number;
-  readonly failedAt?: number;
-  readonly lastError?: string;
-  readonly retryAt?: number;
-  readonly status: ObserverDeliveryStatus;
-}
-export interface DeliveryRecord {
-  readonly accepted: readonly string[];
-  readonly deliveries: Readonly<
-    Record<string, Readonly<Record<string, ObserverDelivery>>>
-  >;
-  readonly event: MarblesEvent;
-  readonly failedAt: number | null;
-  readonly id: string;
-  readonly receivedAt?: Readonly<Record<string, number>>;
-  readonly receivers: readonly string[];
-  readonly recordedAt: number;
-  readonly source: string;
-}
 export interface FailedDelivery {
   readonly attempts: number;
   readonly eventId: string;
@@ -53,6 +37,23 @@ export interface ObserverSummary {
   readonly source: string;
   readonly types: readonly string[] | null;
 }
+export interface ObserverStatus {
+  readonly failedDeliveries: readonly FailedDelivery[];
+  readonly observers: readonly ObserverSummary[];
+}
+export interface Lease {
+  readonly claimedAt: number;
+  readonly expiresAt: number;
+  readonly leaseId: string;
+  readonly ownerId: string;
+}
+export type LeaseResult =
+  | { readonly kind: "claimed"; readonly lease: Lease }
+  | {
+      readonly expiresAt: number;
+      readonly holder: string;
+      readonly kind: "held";
+    };
 export type ClaimResult =
   | {
       readonly attempts: number;
@@ -81,10 +82,17 @@ export interface DeliveryStore {
     receiver: string,
     now: number
   ): Promise<boolean>;
+  claimLease(now: number, ttlMs: number): Promise<LeaseResult>;
   claimNext(key: ObserverKey, now: number): Promise<ClaimResult>;
   failed(): Promise<readonly FailedDelivery[]>;
   observers(): Promise<readonly PersistedObserver[]>;
   pruneFailed(before: number, now?: number): Promise<number>;
+  record(
+    source: string,
+    events: readonly MarblesEvent[],
+    receivers: readonly string[],
+    recordedAt: number
+  ): Promise<readonly string[]>;
   recordOutcome(
     key: ObserverKey,
     target: DeliveryTarget,
@@ -97,478 +105,210 @@ export interface DeliveryStore {
     attempts: number,
     now: number
   ): Promise<boolean>;
+  releaseLease(): Promise<void>;
+  renewLease(now: number, ttlMs: number): Promise<Lease | null>;
+  status(): Promise<ObserverStatus>;
   syncObservers(
     declared: readonly ObserverDeclaration[],
     now: number
   ): Promise<boolean>;
 }
 
-const ABANDONED_ERROR = "the deliverer stopped while the handler was running";
-const isTerminal = (e: ObserverDelivery): boolean =>
-  e.status === "succeeded" || e.status === "failed";
-const isDue = (e: ObserverDelivery, now: number): boolean =>
-  e.status === "pending" || (e.status === "retry" && (e.retryAt ?? 0) <= now);
-const byKey = (a: ObserverKey, b: ObserverKey): number =>
+interface StoredEvent {
+  readonly data: MarblesEventData;
+  failedAt: number | null;
+  readonly id: string;
+  readonly recordedAt: number;
+  readonly scope: string;
+  readonly sequence: number;
+  readonly source: string;
+  readonly timestamp: string;
+  readonly type: string;
+}
+
+interface StoredReceiver {
+  readonly eventId: string;
+  readonly eventScope: string;
+  readonly receivedAt: number | null;
+  readonly scope: string;
+  state: "unassigned" | "assigned" | "accepted";
+}
+
+interface StoredDelivery {
+  attempts: number;
+  readonly eventId: string;
+  readonly eventScope: string;
+  failedAt: number | null;
+  lastError: string | null;
+  readonly observer: string;
+  retryAt: number | null;
+  readonly scope: string;
+  readonly source: string;
+  status: ObserverDeliveryStatus;
+}
+
+export interface MemoryScopeOptions {
+  readonly onWake?: ((receiver: string) => void) | undefined;
+  readonly ownerId?: string | undefined;
+}
+
+const isTerminal = (status: ObserverDeliveryStatus): boolean =>
+  status === "succeeded" || status === "failed";
+
+const isDue = (delivery: StoredDelivery, now: number): boolean =>
+  delivery.status === "pending" ||
+  (delivery.status === "retry" && (delivery.retryAt ?? 0) <= now);
+
+const byObserverKey = (a: ObserverKey, b: ObserverKey): number =>
   a.source.localeCompare(b.source) || a.name.localeCompare(b.name);
-const obsId = (scope: string, k: ObserverKey): string =>
-  `${scope}\0${k.source}\0${k.name}`;
-const recId = (t: DeliveryTarget): string => `${t.scope}\0${t.id}`;
-const isActive = (r: DeliveryRecord, scope: string): boolean =>
-  r.failedAt === null &&
-  r.receivers.includes(scope) &&
-  !r.accepted.includes(scope);
 
-function ownGet<V>(
-  record: Readonly<Record<string, V>> | undefined,
-  key: string
-): V | undefined {
-  return record !== undefined && Object.hasOwn(record, key)
-    ? record[key]
-    : undefined;
-}
+const byFailedDelivery = (a: FailedDelivery, b: FailedDelivery): number =>
+  b.failedAt - a.failedAt ||
+  a.source.localeCompare(b.source) ||
+  a.observer.localeCompare(b.observer) ||
+  a.eventId.localeCompare(b.eventId);
 
-function setKey<V>(target: Record<string, V>, key: string, value: V): void {
-  Object.defineProperty(target, key, {
-    configurable: true,
-    enumerable: true,
-    value,
-    writable: true,
-  });
-}
+const eventKey = (scope: string, id: string): string =>
+  JSON.stringify([scope, id]);
 
-function withKey<V>(
-  record: Readonly<Record<string, V>>,
-  key: string,
-  value: V
-): Record<string, V> {
-  const next: Record<string, V> = {};
-  for (const [k, v] of Object.entries(record)) {
-    setKey(next, k, v);
-  }
-  setKey(next, key, value);
-  return next;
-}
-
-export function buildDeliveryRecord(
-  source: string,
-  event: MarblesEvent,
-  recordedAt: number,
-  receivers: readonly string[],
-  observers: readonly PersistedObserver[]
-): DeliveryRecord | null {
-  const unique = [...new Set(receivers)];
-  const accepted: string[] = [];
-  const deliveries: Record<string, Record<string, ObserverDelivery>> = {};
-  for (const receiver of unique) {
-    const matching = observers.filter(
-      (o) =>
-        o.scope === receiver &&
-        o.source === source &&
-        (o.types === null || o.types.includes(event.type))
-    );
-    if (matching.length === 0) {
-      accepted.push(receiver);
-    } else {
-      setKey(
-        deliveries,
-        receiver,
-        Object.fromEntries(
-          matching.map((o) => [o.name, { attempts: 0, status: "pending" }])
-        )
-      );
-    }
-  }
-  if (accepted.length === unique.length) {
-    return null;
-  }
-  return {
-    accepted,
-    deliveries,
-    event,
-    failedAt: null,
-    id: event.id,
-    receivers: unique,
-    recordedAt,
-    source,
-  };
-}
-
-const settleRecord = (
-  record: DeliveryRecord,
-  accepted: readonly string[],
-  deliveries: DeliveryRecord["deliveries"],
-  now: number
-): DeliveryRecord | null => {
-  if (!record.receivers.every((r) => accepted.includes(r))) {
-    return { ...record, accepted, deliveries };
-  }
-  const failed = Object.values(deliveries).some((s) =>
-    Object.values(s).some((e) => e.status === "failed")
-  );
-  return failed
-    ? { ...record, accepted, deliveries, failedAt: record.failedAt ?? now }
-    : null;
-};
-
-function latestFailureTime(
-  deliveries: DeliveryRecord["deliveries"]
-): number | undefined {
-  let latest: number | undefined;
-  for (const scoped of Object.values(deliveries)) {
-    for (const entry of Object.values(scoped)) {
-      if (entry.status === "failed" && entry.failedAt !== undefined) {
-        latest =
-          latest === undefined
-            ? entry.failedAt
-            : Math.max(latest, entry.failedAt);
-      }
-    }
-  }
-  return latest;
-}
-
-function assignReceiver(
-  record: DeliveryRecord,
-  scope: string,
-  observers: readonly ObserverDeclaration[],
-  now: number
-): DeliveryRecord | null {
-  const matching = observers.filter(
-    (o) =>
-      o.source === record.source &&
-      (o.types === null || o.types.includes(record.event.type))
-  );
-  if (matching.length > 0) {
-    return {
-      ...record,
-      deliveries: withKey(
-        record.deliveries,
-        scope,
-        Object.fromEntries(
-          matching.map((o) => [o.name, { attempts: 0, status: "pending" }])
-        )
-      ),
-    };
-  }
-  const accepted = record.accepted.includes(scope)
-    ? record.accepted
-    : [...record.accepted, scope];
-  return settleRecord(record, accepted, record.deliveries, now);
-}
-
-export function applyAddReceiver(
-  record: DeliveryRecord,
-  receiver: string,
-  observers: readonly ObserverDeclaration[] | undefined,
-  now: number
-) {
-  if (record.failedAt !== null || record.receivers.includes(receiver)) {
-    return { changed: false, next: record, wake: false };
-  }
-  const added: DeliveryRecord = {
-    ...record,
-    receivedAt: withKey(record.receivedAt ?? {}, receiver, now),
-    receivers: [...record.receivers, receiver],
-  };
-  if (observers === undefined) {
-    return { changed: true, next: added, wake: false };
-  }
-  const next = assignReceiver(added, receiver, observers, now);
-  return {
-    changed: true,
-    next,
-    wake: ownGet(next?.deliveries, receiver) !== undefined,
-  };
-}
-
-export function pruneExpiredReceivers(
-  record: DeliveryRecord,
-  before: number,
-  now?: number,
-  onlyReceiver?: string
-): { readonly changed: boolean; readonly next: DeliveryRecord | null } {
-  const { receivedAt, ...rest } = record;
-  if (record.failedAt !== null || receivedAt === undefined) {
-    return { changed: false, next: record };
-  }
-  const expired = new Set(
-    record.receivers.filter((r) => {
-      if (onlyReceiver !== undefined && r !== onlyReceiver) {
-        return false;
-      }
-      if (record.accepted.includes(r)) {
-        return false;
-      }
-      if ((ownGet(receivedAt, r) ?? Number.POSITIVE_INFINITY) > before) {
-        return false;
-      }
-      const entries = ownGet(record.deliveries, r);
-      if (
-        entries !== undefined &&
-        Object.values(entries).some(
-          (e) => e.status !== "pending" || e.attempts > 0
-        )
-      ) {
-        return false;
-      }
-      return true;
-    })
-  );
-  if (expired.size === 0) {
-    return { changed: false, next: record };
-  }
-  const omit = <T>(m: Readonly<Record<string, T>>) =>
-    Object.fromEntries(Object.entries(m).filter(([k]) => !expired.has(k)));
-  const deliveries = omit(record.deliveries);
-  const kept = omit(receivedAt);
-  const settledAt = latestFailureTime(deliveries) ?? now ?? Date.now();
-  const next = settleRecord(
-    {
-      ...rest,
-      deliveries,
-      ...(Object.keys(kept).length === 0 ? {} : { receivedAt: kept }),
-      receivers: record.receivers.filter((r) => !expired.has(r)),
-    },
-    record.accepted,
-    deliveries,
-    settledAt
-  );
-  return {
-    changed: true,
-    next:
-      next !== null && next.failedAt !== null && next.failedAt <= before
-        ? null
-        : next,
-  };
-}
-
-export function applyClaim(
-  record: DeliveryRecord,
-  scope: string,
-  name: string
-): { readonly attempts: number; readonly next: DeliveryRecord } | undefined {
-  const scoped = ownGet(record.deliveries, scope);
-  const entry = ownGet(scoped, name);
-  if (scoped === undefined || entry === undefined) {
-    return undefined;
-  }
-  const attempts = entry.attempts + 1;
-  return {
-    attempts,
-    next: {
-      ...record,
-      deliveries: withKey(
-        record.deliveries,
-        scope,
-        withKey(scoped, name, { attempts, status: "running" })
-      ),
-    },
-  };
-}
-
-function updateScope(
-  record: DeliveryRecord,
-  scope: string,
-  now: number,
-  mapEntry: (
-    name: string,
-    entry: ObserverDelivery
-  ) => ObserverDelivery | undefined
-): { readonly changed: boolean; readonly next: DeliveryRecord | null } {
-  const scoped = ownGet(record.deliveries, scope);
-  if (scoped === undefined) {
-    return { changed: false, next: record };
-  }
-  let changed = false;
-  const updated: Record<string, ObserverDelivery> = {};
-  for (const [name, entry] of Object.entries(scoped)) {
-    const mapped = mapEntry(name, entry);
-    changed ||= mapped !== entry;
-    if (mapped !== undefined) {
-      setKey(updated, name, mapped);
-    }
-  }
-  if (!changed) {
-    return { changed: false, next: record };
-  }
-  const deliveries = withKey(record.deliveries, scope, updated);
-  const accepted =
-    Object.values(updated).every(isTerminal) && !record.accepted.includes(scope)
-      ? [...record.accepted, scope]
-      : record.accepted;
-  return {
-    changed: true,
-    next: settleRecord(record, accepted, deliveries, now),
-  };
-}
-
-export function applyReleaseClaim(
-  record: DeliveryRecord,
-  scope: string,
-  name: string,
-  attempts: number,
-  now: number
-): { readonly changed: boolean; readonly next: DeliveryRecord } {
-  const scoped = ownGet(record.deliveries, scope);
-  const entry = ownGet(scoped, name);
-  if (
-    scoped === undefined ||
-    entry === undefined ||
-    entry.status !== "running" ||
-    entry.attempts !== attempts
-  ) {
-    return { changed: false, next: record };
-  }
-  const restoredAttempts = Math.max(0, entry.attempts - 1);
-  const nextEntry: ObserverDelivery =
-    restoredAttempts === 0
-      ? { attempts: 0, status: "pending" }
-      : { attempts: restoredAttempts, retryAt: now, status: "retry" };
-  return {
-    changed: true,
-    next: {
-      ...record,
-      deliveries: withKey(
-        record.deliveries,
-        scope,
-        withKey(scoped, name, nextEntry)
-      ),
-    },
-  };
-}
-
-export function applyOutcome(
-  record: DeliveryRecord,
-  scope: string,
-  name: string,
-  outcome: OutcomeInput,
-  now: number
-): { readonly changed: boolean; readonly next: DeliveryRecord | null } {
-  return updateScope(record, scope, now, (key, entry) => {
-    if (key !== name || entry.status !== "running") {
-      return entry;
-    }
-    const { attempts } = entry;
-    if (outcome.kind === "succeeded") {
-      return { attempts, status: "succeeded" };
-    }
-    return outcome.kind === "retry"
-      ? {
-          attempts,
-          lastError: outcome.error,
-          retryAt: outcome.retryAt,
-          status: "retry",
-        }
-      : {
-          attempts,
-          failedAt: outcome.failedAt,
-          lastError: outcome.error,
-          status: "failed",
-        };
-  });
-}
-
-export function removedObservers(
-  existing: readonly ObserverKey[],
-  declared: readonly ObserverKey[]
-): Map<string, Set<string>> {
-  const keep = new Set(declared.map((o) => `${o.source}\0${o.name}`));
-  const removed = new Map<string, Set<string>>();
-  for (const o of existing) {
-    if (!keep.has(`${o.source}\0${o.name}`)) {
-      const names = removed.get(o.source) ?? new Set();
-      names.add(o.name);
-      removed.set(o.source, names);
-    }
-  }
-  return removed;
-}
-
-export function reconcileDelivery(
-  record: DeliveryRecord,
-  scope: string,
-  removed: ReadonlySet<string> | undefined,
-  now: number,
-  declared?: readonly ObserverDeclaration[]
-): { readonly changed: boolean; readonly next: DeliveryRecord | null } {
-  if (
-    ownGet(record.deliveries, scope) === undefined &&
-    declared !== undefined
-  ) {
-    return {
-      changed: true,
-      next: assignReceiver(record, scope, declared, now),
-    };
-  }
-  return updateScope(record, scope, now, (name, entry) => {
-    if (entry.status === "running") {
-      return {
-        attempts: entry.attempts,
-        failedAt: now,
-        lastError: ABANDONED_ERROR,
-        status: "failed",
-      };
-    }
-    return removed?.has(name) && entry.status !== "failed" ? undefined : entry;
-  });
-}
-
-export function summarizeDeliveryStatus(
-  observers: readonly PersistedObserver[],
-  records: readonly DeliveryRecord[],
+const receiverKey = (
+  eventScope: string,
+  eventId: string,
   scope: string
-): {
-  readonly failedDeliveries: readonly FailedDelivery[];
-  readonly observers: readonly ObserverSummary[];
-} {
-  const counts = new Map<string, { failed: number; pending: number }>();
-  const failedDeliveries: FailedDelivery[] = [];
-  for (const r of records) {
-    for (const [observer, entry] of Object.entries(
-      ownGet(r.deliveries, scope) ?? {}
-    )) {
-      const key = `${r.source}\0${observer}`;
-      const tally = counts.get(key) ?? { failed: 0, pending: 0 };
-      counts.set(key, tally);
-      if (entry.status === "failed") {
-        tally.failed += 1;
-        failedDeliveries.push({
-          attempts: entry.attempts,
-          eventId: r.event.id,
-          eventType: r.event.type,
-          failedAt: entry.failedAt ?? r.failedAt ?? r.recordedAt,
-          lastError: entry.lastError ?? "failed",
-          observer,
-          scope,
-          source: r.source,
-        });
-      } else if (entry.status !== "succeeded") {
-        tally.pending += 1;
-      }
-    }
+): string => JSON.stringify([eventScope, eventId, scope]);
+
+const deliveryKey = (
+  eventScope: string,
+  eventId: string,
+  scope: string,
+  observer: string
+): string => JSON.stringify([eventScope, eventId, scope, observer]);
+
+const observerKey = (scope: string, source: string, name: string): string =>
+  JSON.stringify([scope, source, name]);
+
+const matchesObserver = (
+  observer: ObserverDeclaration,
+  source: string,
+  eventType: string
+): boolean =>
+  observer.source === source &&
+  (observer.types === null || observer.types.includes(eventType));
+
+function assertLeaseTtl(ttlMs: number): void {
+  if (!Number.isFinite(ttlMs) || ttlMs <= 0) {
+    throw new RangeError("leaseTtlMs must be a positive finite number");
   }
-  failedDeliveries.sort(
-    (a, b) =>
-      b.failedAt - a.failedAt ||
-      a.source.localeCompare(b.source) ||
-      a.observer.localeCompare(b.observer) ||
-      a.eventId.localeCompare(b.eventId)
-  );
+}
+
+function toEvent(stored: StoredEvent): MarblesEvent {
   return {
-    failedDeliveries,
-    observers: [...observers].sort(byKey).map((o) => ({
-      ...(counts.get(`${o.source}\0${o.name}`) ?? { failed: 0, pending: 0 }),
-      name: o.name,
-      source: o.source,
-      types: o.types,
-    })),
+    data: structuredClone(stored.data),
+    id: stored.id,
+    scope: stored.scope,
+    timestamp: stored.timestamp,
+    type: stored.type,
   };
 }
 
 export class MemoryDeliveryStore {
+  readonly #events = new Map<string, StoredEvent>();
+  readonly #receivers = new Map<string, StoredReceiver>();
+  readonly #deliveries = new Map<string, StoredDelivery>();
   readonly #observers = new Map<string, PersistedObserver>();
-  readonly #records = new Map<string, DeliveryRecord>();
   readonly #syncedScopes = new Set<string>();
+  readonly #leases = new Map<string, Lease>();
+  #sequence = 0;
+
+  #observersByReceiver(
+    source: string,
+    uniqueReceivers: readonly string[]
+  ): Map<string, PersistedObserver[]> {
+    const byReceiver = new Map<string, PersistedObserver[]>();
+    for (const observer of this.#observers.values()) {
+      if (
+        observer.source !== source ||
+        !uniqueReceivers.includes(observer.scope)
+      ) {
+        continue;
+      }
+      const list = byReceiver.get(observer.scope) ?? [];
+      list.push(observer);
+      byReceiver.set(observer.scope, list);
+    }
+    return byReceiver;
+  }
+
+  #matchEventReceivers(
+    byReceiver: ReadonlyMap<string, readonly PersistedObserver[]>,
+    uniqueReceivers: readonly string[],
+    source: string,
+    eventType: string
+  ): Map<string, PersistedObserver[]> {
+    const matched = new Map<string, PersistedObserver[]>();
+    for (const receiver of uniqueReceivers) {
+      const list = (byReceiver.get(receiver) ?? []).filter((observer) =>
+        matchesObserver(observer, source, eventType)
+      );
+      if (list.length > 0) {
+        matched.set(receiver, list);
+      }
+    }
+    return matched;
+  }
+
+  #storeRecordedEvent(
+    source: string,
+    cloned: MarblesEvent,
+    uniqueReceivers: readonly string[],
+    matched: ReadonlyMap<string, readonly PersistedObserver[]>,
+    recordedAt: number,
+    woken: Set<string>
+  ): void {
+    this.#sequence += 1;
+    this.#events.set(eventKey(cloned.scope, cloned.id), {
+      data: cloned.data,
+      failedAt: null,
+      id: cloned.id,
+      recordedAt,
+      scope: cloned.scope,
+      sequence: this.#sequence,
+      source,
+      timestamp: cloned.timestamp,
+      type: cloned.type,
+    });
+    for (const receiver of uniqueReceivers) {
+      const list = matched.get(receiver);
+      this.#receivers.set(receiverKey(cloned.scope, cloned.id, receiver), {
+        eventId: cloned.id,
+        eventScope: cloned.scope,
+        receivedAt: null,
+        scope: receiver,
+        state: list === undefined ? "accepted" : "assigned",
+      });
+      if (list === undefined) {
+        continue;
+      }
+      woken.add(receiver);
+      for (const observer of list) {
+        this.#deliveries.set(
+          deliveryKey(cloned.scope, cloned.id, receiver, observer.name),
+          {
+            attempts: 0,
+            eventId: cloned.id,
+            eventScope: cloned.scope,
+            failedAt: null,
+            lastError: null,
+            observer: observer.name,
+            retryAt: null,
+            scope: receiver,
+            source,
+            status: "pending",
+          }
+        );
+      }
+    }
+  }
 
   record(
     source: string,
@@ -576,196 +316,770 @@ export class MemoryDeliveryStore {
     receivers: readonly string[],
     recordedAt: number
   ): readonly string[] {
+    if (events.length === 0 || receivers.length === 0) {
+      return [];
+    }
+    const unique = [...new Set(receivers)];
+    const byReceiver = this.#observersByReceiver(source, unique);
+    if (byReceiver.size === 0) {
+      return [];
+    }
     const woken = new Set<string>();
-    const persisted = [...this.#observers.values()];
-    for (const event of events) {
-      const built = buildDeliveryRecord(
+    for (const raw of events) {
+      const cloned = structuredClone(raw);
+      const matched = this.#matchEventReceivers(
+        byReceiver,
+        unique,
         source,
-        structuredClone(event),
-        recordedAt,
-        receivers,
-        persisted
+        cloned.type
       );
-      if (built === null) {
+      if (matched.size === 0) {
         continue;
       }
-      this.#records.set(
-        recId({ id: built.id, scope: built.event.scope }),
-        built
+      this.#storeRecordedEvent(
+        source,
+        cloned,
+        unique,
+        matched,
+        recordedAt,
+        woken
       );
-      for (const r of Object.keys(built.deliveries)) {
-        woken.add(r);
-      }
     }
     return [...woken];
   }
 
-  records(): readonly DeliveryRecord[] {
-    return [...this.#records.values()].map((r) => structuredClone(r));
+  events(scope?: string): readonly MarblesEvent[] {
+    const matched: StoredEvent[] = [];
+    for (const stored of this.#events.values()) {
+      if (
+        scope === undefined ||
+        this.#receivers.has(receiverKey(stored.scope, stored.id, scope))
+      ) {
+        matched.push(stored);
+      }
+    }
+    matched.sort(
+      (a, b) => a.recordedAt - b.recordedAt || a.sequence - b.sequence
+    );
+    return matched.map(toEvent);
   }
 
-  forScope(scope: string, onWake?: (receiver: string) => void): DeliveryStore {
-    const write = (id: string, next: DeliveryRecord | null) =>
-      next === null ? this.#records.delete(id) : this.#records.set(id, next);
+  forScope(
+    scope: string,
+    options?: ((receiver: string) => void) | MemoryScopeOptions
+  ): DeliveryStore {
+    const onWake = typeof options === "function" ? options : options?.onWake;
+    const ownerId =
+      (typeof options === "object" ? options.ownerId : undefined) ??
+      crypto.randomUUID();
+    let leaseId: string | undefined;
+
+    const hasLease = (now: number): boolean => {
+      const current = this.#leases.get(scope);
+      if (
+        leaseId !== undefined &&
+        current !== undefined &&
+        current.ownerId === ownerId &&
+        current.leaseId === leaseId &&
+        current.expiresAt > now
+      ) {
+        return true;
+      }
+      leaseId = undefined;
+      return false;
+    };
+
     return {
       addReceiver: async (target, receiver, now) => {
-        const id = recId(target);
-        const r = this.#records.get(id);
-        if (r !== undefined) {
-          const persisted = [...this.#observers.values()].filter(
-            (o) => o.scope === receiver
-          );
-          const observers =
-            persisted.length > 0 || this.#syncedScopes.has(receiver)
-              ? persisted
-              : undefined;
-          const applied = applyAddReceiver(r, receiver, observers, now);
-          if (applied.changed) {
-            write(id, applied.next);
-            if (applied.wake) {
-              onWake?.(receiver);
-            }
-          }
+        if (!hasLease(now)) {
+          return false;
+        }
+        const wake = this.#addReceiver(target, receiver, now);
+        if (wake) {
+          onWake?.(receiver);
         }
         return true;
       },
-      claimNext: async (key, now) => this.#claimNext(scope, key, now),
-      failed: async () =>
-        summarizeDeliveryStatus([], [...this.#records.values()], scope)
-          .failedDeliveries,
-      observers: async () =>
-        [...this.#observers.values()]
-          .filter((o) => o.scope === scope)
-          .sort(byKey)
-          .map((o) => ({
-            ...o,
-            types: o.types === null ? null : [...o.types],
-          })),
-      pruneFailed: async (before, now) => {
-        let removed = 0;
-        for (const [id, r] of this.#records) {
-          if (
-            r.event.scope === scope &&
-            r.failedAt !== null &&
-            r.failedAt <= before
-          ) {
-            this.#records.delete(id);
-            removed += 1;
-            continue;
-          }
-          if (r.event.scope !== scope && !r.receivers.includes(scope)) {
-            continue;
-          }
-          const pruned = pruneExpiredReceivers(
-            r,
-            before,
-            now,
-            r.event.scope === scope ? undefined : scope
-          );
-          if (pruned.changed) {
-            write(id, pruned.next);
-            removed += 1;
-          }
+      claimLease: async (now, ttlMs) => {
+        assertLeaseTtl(ttlMs);
+        const current = this.#leases.get(scope);
+        if (
+          current !== undefined &&
+          current.ownerId !== ownerId &&
+          current.expiresAt > now
+        ) {
+          leaseId = undefined;
+          return {
+            expiresAt: current.expiresAt,
+            holder: current.ownerId,
+            kind: "held",
+          };
         }
-        return removed;
+        const nextLeaseId = crypto.randomUUID();
+        const lease: Lease = {
+          claimedAt: now,
+          expiresAt: now + ttlMs,
+          leaseId: nextLeaseId,
+          ownerId,
+        };
+        this.#leases.set(scope, lease);
+        leaseId = nextLeaseId;
+        return { kind: "claimed", lease };
+      },
+      claimNext: async (key, now) => {
+        if (!hasLease(now)) {
+          return { kind: "unclaimed" };
+        }
+        return this.#claimNext(scope, key, now);
+      },
+      failed: async () => this.#status(scope).failedDeliveries,
+      observers: async () => this.#listObservers(scope),
+      pruneFailed: async (before, now) => this.#pruneFailed(scope, before, now),
+      record: async (source, events, receivers, recordedAt) => {
+        const woken = this.record(source, events, receivers, recordedAt);
+        for (const receiver of woken) {
+          onWake?.(receiver);
+        }
+        return woken;
       },
       recordOutcome: async (key, target, outcome, now) => {
-        const id = recId(target);
-        const r = this.#records.get(id);
-        if (r !== undefined) {
-          const res = applyOutcome(r, scope, key.name, outcome, now);
-          if (res.changed) {
-            write(id, res.next);
-          }
+        if (!hasLease(now)) {
+          return false;
         }
+        this.#recordOutcome(scope, key, target, outcome, now);
         return true;
       },
       releaseClaim: async (key, target, attempts, now) => {
-        const id = recId(target);
-        const r = this.#records.get(id);
-        if (r !== undefined) {
-          const res = applyReleaseClaim(r, scope, key.name, attempts, now);
-          if (res.changed) {
-            this.#records.set(id, res.next);
-          }
+        if (!hasLease(now)) {
+          return false;
         }
+        this.#releaseClaim(scope, key, target, attempts, now);
         return true;
       },
+      releaseLease: async () => {
+        if (leaseId === undefined) {
+          return;
+        }
+        const current = this.#leases.get(scope);
+        if (
+          current !== undefined &&
+          current.ownerId === ownerId &&
+          current.leaseId === leaseId
+        ) {
+          this.#leases.delete(scope);
+        }
+        leaseId = undefined;
+      },
+      renewLease: async (now, ttlMs) => {
+        assertLeaseTtl(ttlMs);
+        if (!hasLease(now)) {
+          return null;
+        }
+        const current = this.#leases.get(scope);
+        if (current === undefined) {
+          leaseId = undefined;
+          return null;
+        }
+        const renewed: Lease = {
+          ...current,
+          expiresAt: now + ttlMs,
+        };
+        this.#leases.set(scope, renewed);
+        return renewed;
+      },
+      status: async () => this.#status(scope),
       syncObservers: async (declared, now) => {
-        this.#syncObservers(scope, declared, now, write);
+        if (!hasLease(now)) {
+          return false;
+        }
+        this.#syncObservers(scope, declared, now);
         return true;
       },
     };
   }
 
+  #listObservers(scope: string): PersistedObserver[] {
+    const result: PersistedObserver[] = [];
+    for (const observer of this.#observers.values()) {
+      if (observer.scope === scope) {
+        result.push({
+          name: observer.name,
+          scope: observer.scope,
+          source: observer.source,
+          types: observer.types === null ? null : [...observer.types],
+        });
+      }
+    }
+    return result.sort(byObserverKey);
+  }
+
+  #status(scope: string): ObserverStatus {
+    const counts = new Map<string, { failed: number; pending: number }>();
+    const failedDeliveries: FailedDelivery[] = [];
+    for (const delivery of this.#deliveries.values()) {
+      if (delivery.scope !== scope) {
+        continue;
+      }
+      const key = JSON.stringify([delivery.source, delivery.observer]);
+      const tally = counts.get(key) ?? { failed: 0, pending: 0 };
+      counts.set(key, tally);
+      if (delivery.status === "failed") {
+        tally.failed += 1;
+        const stored = this.#events.get(
+          eventKey(delivery.eventScope, delivery.eventId)
+        );
+        failedDeliveries.push({
+          attempts: delivery.attempts,
+          eventId: delivery.eventId,
+          eventType: stored?.type ?? "",
+          failedAt:
+            delivery.failedAt ?? stored?.failedAt ?? stored?.recordedAt ?? 0,
+          lastError: delivery.lastError ?? "failed",
+          observer: delivery.observer,
+          scope,
+          source: delivery.source,
+        });
+      } else if (delivery.status !== "succeeded") {
+        tally.pending += 1;
+      }
+    }
+    failedDeliveries.sort(byFailedDelivery);
+    const observers = this.#listObservers(scope).map((observer) => ({
+      ...(counts.get(JSON.stringify([observer.source, observer.name])) ?? {
+        failed: 0,
+        pending: 0,
+      }),
+      name: observer.name,
+      source: observer.source,
+      types: observer.types,
+    }));
+    return { failedDeliveries, observers };
+  }
+
+  #addReceiver(target: DeliveryTarget, receiver: string, now: number): boolean {
+    const stored = this.#events.get(eventKey(target.scope, target.id));
+    if (stored === undefined || stored.failedAt !== null) {
+      return false;
+    }
+    const rKey = receiverKey(target.scope, target.id, receiver);
+    if (this.#receivers.has(rKey)) {
+      return false;
+    }
+    const persisted = this.#listObservers(receiver);
+    const synced = persisted.length > 0 || this.#syncedScopes.has(receiver);
+    if (!synced) {
+      this.#receivers.set(rKey, {
+        eventId: target.id,
+        eventScope: target.scope,
+        receivedAt: now,
+        scope: receiver,
+        state: "unassigned",
+      });
+      return false;
+    }
+    const matching = persisted.filter((observer) =>
+      matchesObserver(observer, stored.source, stored.type)
+    );
+    if (matching.length > 0) {
+      this.#receivers.set(rKey, {
+        eventId: target.id,
+        eventScope: target.scope,
+        receivedAt: now,
+        scope: receiver,
+        state: "assigned",
+      });
+      for (const observer of matching) {
+        this.#deliveries.set(
+          deliveryKey(target.scope, target.id, receiver, observer.name),
+          {
+            attempts: 0,
+            eventId: target.id,
+            eventScope: target.scope,
+            failedAt: null,
+            lastError: null,
+            observer: observer.name,
+            retryAt: null,
+            scope: receiver,
+            source: stored.source,
+            status: "pending",
+          }
+        );
+      }
+      return true;
+    }
+    this.#receivers.set(rKey, {
+      eventId: target.id,
+      eventScope: target.scope,
+      receivedAt: now,
+      scope: receiver,
+      state: "accepted",
+    });
+    this.#settleEvent(target.scope, target.id, now);
+    return false;
+  }
+
   #claimNext(scope: string, key: ObserverKey, now: number): ClaimResult {
+    const candidates: {
+      readonly delivery: StoredDelivery;
+      readonly event: StoredEvent;
+    }[] = [];
+    for (const delivery of this.#deliveries.values()) {
+      if (
+        delivery.scope !== scope ||
+        delivery.source !== key.source ||
+        delivery.observer !== key.name
+      ) {
+        continue;
+      }
+      const event = this.#events.get(
+        eventKey(delivery.eventScope, delivery.eventId)
+      );
+      if (event === undefined || event.failedAt !== null) {
+        continue;
+      }
+      candidates.push({ delivery, event });
+    }
+    candidates.sort(
+      (a, b) =>
+        a.event.recordedAt - b.event.recordedAt ||
+        a.event.sequence - b.event.sequence
+    );
     let nextRetryAt: number | null = null;
-    for (const [id, r] of this.#records) {
-      if (r.source !== key.source || !isActive(r, scope)) {
-        continue;
+    for (const { delivery, event } of candidates) {
+      if (isDue(delivery, now)) {
+        delivery.attempts += 1;
+        delivery.status = "running";
+        delivery.retryAt = null;
+        return {
+          attempts: delivery.attempts,
+          event: toEvent(event),
+          id: event.id,
+          kind: "claimed",
+          scope: event.scope,
+        };
       }
-      const entry = ownGet(ownGet(r.deliveries, scope), key.name);
-      if (entry === undefined) {
-        continue;
-      }
-      if (isDue(entry, now)) {
-        const claimed = applyClaim(r, scope, key.name);
-        if (claimed !== undefined) {
-          this.#records.set(id, claimed.next);
-          return {
-            attempts: claimed.attempts,
-            event: structuredClone(r.event),
-            id: r.id,
-            kind: "claimed",
-            scope: r.event.scope,
-          };
-        }
-      } else if (entry.status === "retry" && entry.retryAt !== undefined) {
+      if (delivery.status === "retry" && delivery.retryAt !== null) {
         nextRetryAt =
           nextRetryAt === null
-            ? entry.retryAt
-            : Math.min(nextRetryAt, entry.retryAt);
+            ? delivery.retryAt
+            : Math.min(nextRetryAt, delivery.retryAt);
       }
     }
     return { kind: "idle", nextRetryAt };
   }
 
+  #releaseClaim(
+    scope: string,
+    key: ObserverKey,
+    target: DeliveryTarget,
+    attempts: number,
+    now: number
+  ): void {
+    const delivery = this.#deliveries.get(
+      deliveryKey(target.scope, target.id, scope, key.name)
+    );
+    if (
+      delivery === undefined ||
+      delivery.source !== key.source ||
+      delivery.status !== "running" ||
+      delivery.attempts !== attempts
+    ) {
+      return;
+    }
+    const restored = Math.max(0, delivery.attempts - 1);
+    delivery.attempts = restored;
+    if (restored === 0) {
+      delivery.status = "pending";
+      delivery.retryAt = null;
+    } else {
+      delivery.status = "retry";
+      delivery.retryAt = now;
+    }
+  }
+
+  #recordOutcome(
+    scope: string,
+    key: ObserverKey,
+    target: DeliveryTarget,
+    outcome: OutcomeInput,
+    now: number
+  ): void {
+    const delivery = this.#deliveries.get(
+      deliveryKey(target.scope, target.id, scope, key.name)
+    );
+    if (
+      delivery === undefined ||
+      delivery.source !== key.source ||
+      delivery.status !== "running"
+    ) {
+      return;
+    }
+    if (outcome.kind === "succeeded") {
+      delivery.status = "succeeded";
+      delivery.retryAt = null;
+    } else if (outcome.kind === "retry") {
+      delivery.status = "retry";
+      delivery.retryAt = outcome.retryAt;
+      delivery.lastError = outcome.error;
+    } else {
+      delivery.status = "failed";
+      delivery.failedAt = outcome.failedAt;
+      delivery.lastError = outcome.error;
+      delivery.retryAt = null;
+    }
+    if (outcome.kind !== "retry") {
+      this.#acceptReceiverIfDone(target.scope, target.id, scope);
+      this.#settleEvent(target.scope, target.id, now);
+    }
+  }
+
+  #replaceObservers(
+    scope: string,
+    declared: readonly ObserverDeclaration[]
+  ): Set<string> {
+    this.#syncedScopes.add(scope);
+    for (const [key, observer] of this.#observers) {
+      if (observer.scope === scope) {
+        this.#observers.delete(key);
+      }
+    }
+    const declaredKeys = new Set<string>();
+    for (const observer of declared) {
+      const key = observerKey(scope, observer.source, observer.name);
+      declaredKeys.add(key);
+      this.#observers.set(key, {
+        name: observer.name,
+        scope,
+        source: observer.source,
+        types: observer.types === null ? null : [...observer.types],
+      });
+    }
+    return declaredKeys;
+  }
+
+  #reconcileAssignedDeliveries(
+    scope: string,
+    declaredKeys: ReadonlySet<string>,
+    now: number,
+    touchedEvents: Map<string, DeliveryTarget>
+  ): void {
+    for (const [dKey, delivery] of this.#deliveries) {
+      if (delivery.scope !== scope) {
+        continue;
+      }
+      const event = this.#events.get(
+        eventKey(delivery.eventScope, delivery.eventId)
+      );
+      const receiver = this.#receivers.get(
+        receiverKey(delivery.eventScope, delivery.eventId, scope)
+      );
+      if (
+        event === undefined ||
+        event.failedAt !== null ||
+        receiver?.state !== "assigned"
+      ) {
+        continue;
+      }
+      if (delivery.status === "running") {
+        delivery.status = "failed";
+        delivery.failedAt = now;
+        delivery.lastError = ABANDONED_DELIVERY_ERROR;
+        delivery.retryAt = null;
+        touchedEvents.set(eventKey(event.scope, event.id), {
+          id: event.id,
+          scope: event.scope,
+        });
+      } else if (
+        delivery.status !== "failed" &&
+        !declaredKeys.has(
+          observerKey(scope, delivery.source, delivery.observer)
+        )
+      ) {
+        this.#deliveries.delete(dKey);
+        touchedEvents.set(eventKey(event.scope, event.id), {
+          id: event.id,
+          scope: event.scope,
+        });
+      }
+    }
+  }
+
+  #assignPendingReceivers(
+    scope: string,
+    declared: readonly ObserverDeclaration[],
+    touchedEvents: Map<string, DeliveryTarget>
+  ): void {
+    for (const receiver of this.#receivers.values()) {
+      if (receiver.scope !== scope || receiver.state !== "unassigned") {
+        continue;
+      }
+      const event = this.#events.get(
+        eventKey(receiver.eventScope, receiver.eventId)
+      );
+      if (event === undefined || event.failedAt !== null) {
+        continue;
+      }
+      const matching = declared.filter((observer) =>
+        matchesObserver(observer, event.source, event.type)
+      );
+      if (matching.length === 0) {
+        receiver.state = "accepted";
+        touchedEvents.set(eventKey(event.scope, event.id), {
+          id: event.id,
+          scope: event.scope,
+        });
+        continue;
+      }
+      receiver.state = "assigned";
+      for (const observer of matching) {
+        this.#deliveries.set(
+          deliveryKey(event.scope, event.id, scope, observer.name),
+          {
+            attempts: 0,
+            eventId: event.id,
+            eventScope: event.scope,
+            failedAt: null,
+            lastError: null,
+            observer: observer.name,
+            retryAt: null,
+            scope,
+            source: event.source,
+            status: "pending",
+          }
+        );
+      }
+    }
+  }
+
   #syncObservers(
     scope: string,
     declared: readonly ObserverDeclaration[],
-    now: number,
-    write: (id: string, next: DeliveryRecord | null) => unknown
+    now: number
   ): void {
-    this.#syncedScopes.add(scope);
-    const existing: PersistedObserver[] = [];
-    for (const [id, o] of this.#observers) {
-      if (o.scope === scope) {
-        existing.push(o);
-        this.#observers.delete(id);
-      }
+    const declaredKeys = this.#replaceObservers(scope, declared);
+    const touchedEvents = new Map<string, DeliveryTarget>();
+    this.#reconcileAssignedDeliveries(scope, declaredKeys, now, touchedEvents);
+    this.#assignPendingReceivers(scope, declared, touchedEvents);
+    for (const target of touchedEvents.values()) {
+      this.#acceptReceiverIfDone(target.scope, target.id, scope);
+      this.#settleEvent(target.scope, target.id, now);
     }
-    const removedBySource = removedObservers(existing, declared);
-    for (const o of declared) {
-      this.#observers.set(obsId(scope, o), {
-        name: o.name,
-        scope,
-        source: o.source,
-        types: o.types === null ? null : [...o.types],
-      });
-    }
-    for (const [id, r] of this.#records) {
-      if (!isActive(r, scope)) {
+  }
+
+  #collectExpiredReceivers(
+    scope: string,
+    before: number
+  ): Map<string, StoredReceiver[]> {
+    const expiredByEvent = new Map<string, StoredReceiver[]>();
+    for (const receiver of this.#receivers.values()) {
+      if (!this.#isExpiredReceiver(receiver, scope, before)) {
         continue;
       }
-      const { changed, next } = reconcileDelivery(
-        r,
-        scope,
-        removedBySource.get(r.source),
-        now,
-        declared
-      );
-      if (changed) {
-        write(id, next);
+      const key = eventKey(receiver.eventScope, receiver.eventId);
+      const list = expiredByEvent.get(key) ?? [];
+      list.push(receiver);
+      expiredByEvent.set(key, list);
+    }
+    return expiredByEvent;
+  }
+
+  #isExpiredReceiver(
+    receiver: StoredReceiver,
+    scope: string,
+    before: number
+  ): boolean {
+    if (
+      receiver.state === "accepted" ||
+      receiver.receivedAt === null ||
+      receiver.receivedAt > before
+    ) {
+      return false;
+    }
+    if (receiver.eventScope !== scope && receiver.scope !== scope) {
+      return false;
+    }
+    const event = this.#events.get(
+      eventKey(receiver.eventScope, receiver.eventId)
+    );
+    if (event === undefined || event.failedAt !== null) {
+      return false;
+    }
+    return !this.#hasStartedDelivery(
+      receiver.eventScope,
+      receiver.eventId,
+      receiver.scope
+    );
+  }
+
+  #dropReceiver(receiver: StoredReceiver): void {
+    this.#receivers.delete(
+      receiverKey(receiver.eventScope, receiver.eventId, receiver.scope)
+    );
+    for (const [dKey, delivery] of this.#deliveries) {
+      if (
+        delivery.eventScope === receiver.eventScope &&
+        delivery.eventId === receiver.eventId &&
+        delivery.scope === receiver.scope
+      ) {
+        this.#deliveries.delete(dKey);
+      }
+    }
+  }
+
+  #settleAfterPrune(
+    event: StoredEvent,
+    before: number,
+    fallbackNow: number
+  ): void {
+    if (!this.#allReceiversAccepted(event.scope, event.id)) {
+      return;
+    }
+    const failure = this.#latestFailureTime(event.scope, event.id);
+    if (!failure.hasFailed) {
+      this.#deleteEvent(event.scope, event.id);
+      return;
+    }
+    const settledAt = failure.latest ?? fallbackNow;
+    if (settledAt <= before) {
+      this.#deleteEvent(event.scope, event.id);
+    } else {
+      event.failedAt = settledAt;
+    }
+  }
+
+  #pruneFailed(scope: string, before: number, now?: number): number {
+    let removed = 0;
+    const fallbackNow = now ?? Date.now();
+    for (const event of [...this.#events.values()]) {
+      if (
+        event.scope === scope &&
+        event.failedAt !== null &&
+        event.failedAt <= before
+      ) {
+        this.#deleteEvent(event.scope, event.id);
+        removed += 1;
+      }
+    }
+    const expiredByEvent = this.#collectExpiredReceivers(scope, before);
+    for (const [key, receivers] of expiredByEvent) {
+      const event = this.#events.get(key);
+      if (event === undefined) {
+        continue;
+      }
+      for (const receiver of receivers) {
+        this.#dropReceiver(receiver);
+      }
+      removed += 1;
+      this.#settleAfterPrune(event, before, fallbackNow);
+    }
+    return removed;
+  }
+
+  #hasStartedDelivery(
+    eventScope: string,
+    eventId: string,
+    scope: string
+  ): boolean {
+    for (const delivery of this.#deliveries.values()) {
+      if (
+        delivery.eventScope === eventScope &&
+        delivery.eventId === eventId &&
+        delivery.scope === scope &&
+        (delivery.status !== "pending" || delivery.attempts > 0)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  #acceptReceiverIfDone(
+    eventScope: string,
+    eventId: string,
+    scope: string
+  ): void {
+    const receiver = this.#receivers.get(
+      receiverKey(eventScope, eventId, scope)
+    );
+    if (receiver === undefined || receiver.state !== "assigned") {
+      return;
+    }
+    for (const delivery of this.#deliveries.values()) {
+      if (
+        delivery.eventScope === eventScope &&
+        delivery.eventId === eventId &&
+        delivery.scope === scope &&
+        !isTerminal(delivery.status)
+      ) {
+        return;
+      }
+    }
+    receiver.state = "accepted";
+  }
+
+  #allReceiversAccepted(eventScope: string, eventId: string): boolean {
+    for (const receiver of this.#receivers.values()) {
+      if (
+        receiver.eventScope === eventScope &&
+        receiver.eventId === eventId &&
+        receiver.state !== "accepted"
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  #latestFailureTime(
+    eventScope: string,
+    eventId: string
+  ): { readonly hasFailed: boolean; readonly latest: number | undefined } {
+    let hasFailed = false;
+    let latest: number | undefined;
+    for (const delivery of this.#deliveries.values()) {
+      if (
+        delivery.eventScope === eventScope &&
+        delivery.eventId === eventId &&
+        delivery.status === "failed"
+      ) {
+        hasFailed = true;
+        if (delivery.failedAt !== null) {
+          latest =
+            latest === undefined
+              ? delivery.failedAt
+              : Math.max(latest, delivery.failedAt);
+        }
+      }
+    }
+    return { hasFailed, latest };
+  }
+
+  #settleEvent(eventScope: string, eventId: string, now: number): void {
+    const event = this.#events.get(eventKey(eventScope, eventId));
+    if (
+      event === undefined ||
+      !this.#allReceiversAccepted(eventScope, eventId)
+    ) {
+      return;
+    }
+    const { hasFailed } = this.#latestFailureTime(eventScope, eventId);
+    if (hasFailed) {
+      event.failedAt = event.failedAt ?? now;
+    } else {
+      this.#deleteEvent(eventScope, eventId);
+    }
+  }
+
+  #deleteEvent(eventScope: string, eventId: string): void {
+    this.#events.delete(eventKey(eventScope, eventId));
+    for (const [rKey, receiver] of this.#receivers) {
+      if (receiver.eventScope === eventScope && receiver.eventId === eventId) {
+        this.#receivers.delete(rKey);
+      }
+    }
+    for (const [dKey, delivery] of this.#deliveries) {
+      if (delivery.eventScope === eventScope && delivery.eventId === eventId) {
+        this.#deliveries.delete(dKey);
       }
     }
   }
