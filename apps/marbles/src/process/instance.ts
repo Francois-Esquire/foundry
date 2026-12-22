@@ -1,4 +1,4 @@
-import { rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 import { holdsLock, lockOwner } from "@foundry/lib/node/file-lock";
@@ -131,6 +131,15 @@ export function readProcess(dir: string): ProcessStatus | undefined {
     startedAt: field("startedAt"),
     version: field("version"),
   };
+}
+
+export function claimPending(dir: string): boolean {
+  const path = join(dir, "locks", LOCK);
+  if (lockOwner(path) === undefined) {
+    return existsSync(path);
+  }
+  const status = readProcess(dir);
+  return status?.alive === true && status.host === null;
 }
 
 export function readProcessGenerations(

@@ -9,6 +9,7 @@ import {
   fstatSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -711,6 +712,57 @@ describe("connecting to the Marbles process", () => {
     expect(client.hello.pid).not.toBe(pid);
     client.close();
     await stopProcess({ layout: at });
+  }, 60_000);
+
+  it("joins the daemon that won the claim before it published itself, and stops only the daemon it asked", async () => {
+    const at = machine();
+    const winner: ChildProcess = spawn("sleep", ["30"], { stdio: "ignore" });
+    recordSpawned(winner.pid, false);
+    cleanup.push(() => {
+      winner.kill();
+    });
+    const pid = winner.pid ?? 0;
+    mkdirSync(join(at.state, "locks"), { recursive: true });
+    writeFileSync(join(at.state, "locks", "process"), String(pid));
+
+    const joining = connect({ layout: at, timeoutMs: 20_000 });
+    joining.catch(() => undefined);
+    await vi.waitFor(
+      () => {
+        expect(
+          readFileSync(join(at.state, "daemon.log"), "utf8"),
+          "the spawned daemon lost the claim"
+        ).toContain(`already runs here: pid ${String(pid)}`);
+      },
+      { interval: 50, timeout: 15_000 }
+    );
+    await new Promise((resolve) => setTimeout(resolve, 500));
+
+    let answering = pid;
+    await fakeDaemon(at, (method, socket) => {
+      if (method === "shutdown") {
+        setImmediate(() => socket.destroy());
+        return;
+      }
+      return { ...oldHello(at), pid: answering, version };
+    });
+    writeFileSync(
+      join(at.state, "process.json"),
+      JSON.stringify({
+        host: "daemon",
+        pid,
+        startedAt: new Date().toISOString(),
+        version: 1,
+      })
+    );
+    const joined = await joining;
+    expect(joined.hello.pid, "joined the winner").toBe(pid);
+    joined.close();
+
+    answering = exitedPid();
+    const stopped = await stopProcess({ layout: at, timeoutMs: 5000 });
+    expect(stopped?.pid, "stopped the daemon it asked").toBe(answering);
+    expect(daemonAlive(at), "the claim's holder keeps running").toBe(true);
   }, 60_000);
 
   it("keeps no descriptor to the daemon log once it has spawned the daemon", async () => {

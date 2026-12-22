@@ -35,7 +35,7 @@ import {
   type SetupDraftParams,
   workspaceSummarySchema,
 } from "~/process/contract-schemas";
-import { readProcess, STATE_MODE } from "~/process/instance";
+import { claimPending, readProcess, STATE_MODE } from "~/process/instance";
 import {
   CLIENT_NOTIFICATIONS,
   changedParamsSchema,
@@ -208,6 +208,15 @@ function within<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
 export function daemonAlive(layout: Layout): boolean {
   const status = readProcess(layout.state);
   return status?.alive === true && status.host === "daemon";
+}
+
+function daemonClaimed(layout: Layout): boolean {
+  return claimPending(layout.state) || daemonAlive(layout);
+}
+
+function claimedBy(layout: Layout, pid: number): boolean {
+  const status = readProcess(layout.state);
+  return status?.alive === true && status.pid === pid;
 }
 
 interface SpawnedDaemon {
@@ -598,7 +607,7 @@ function sameStore(opened: Opened, layout: Layout): Opened {
 }
 
 async function stopOpened(
-  { channel }: Opened,
+  { channel, hello }: Opened,
   layout: Layout,
   timeoutMs: number,
   onAgreed?: () => void
@@ -617,7 +626,7 @@ async function stopOpened(
     channel.close();
   }
   await waitUntil(
-    () => !daemonAlive(layout),
+    () => !claimedBy(layout, hello.pid),
     left(),
     "the Marbles process's exit"
   );
@@ -631,6 +640,7 @@ async function dialUntil(
   const deadline = Date.now() + timeoutMs;
   let spawned: SpawnedDaemon | undefined;
   let checkedStartupFailure = false;
+  let startupFailure: string | undefined;
   for (;;) {
     const channel = await tryOpen(
       layout,
@@ -646,18 +656,20 @@ async function dialUntil(
       !daemonAlive(layout)
     ) {
       checkedStartupFailure = true;
-      const reason = readStartupFailure(spawned);
-      if (reason !== undefined) {
-        throw new DaemonCommandError("not_ready", reason);
+      startupFailure = readStartupFailure(spawned);
+      if (startupFailure !== undefined && !daemonClaimed(layout)) {
+        throw new DaemonCommandError("not_ready", startupFailure);
       }
     }
     if (spawned === undefined && !daemonAlive(layout)) {
       spawned = startDetachedDaemon(options);
     }
     if (Date.now() > deadline) {
-      throw new ProcessTimeoutError(
-        `the Marbles process did not answer on ${layout.socket} (see ${join(layout.state, LOG_FILE)})`
-      );
+      throw startupFailure === undefined
+        ? new ProcessTimeoutError(
+            `the Marbles process did not answer on ${layout.socket} (see ${join(layout.state, LOG_FILE)})`
+          )
+        : new DaemonCommandError("not_ready", startupFailure);
     }
     await sleep(RETRY_MS);
   }
