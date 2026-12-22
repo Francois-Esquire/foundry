@@ -3,15 +3,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { thisProcess } from "@foundry/lib/node/process-identity";
 import { createQueueClient } from "@foundry/queue/client";
+import type { QueueStoreService } from "@foundry/queue/store";
 import { MemoryTaskStore } from "@foundry/tasks/store/memory";
 import { feed, run, step, workflow } from "@foundry.sh/marbles";
+import { Effect } from "effect";
 import { expect, it, vi } from "vitest";
 import { MemoryWorkspaceRecords } from "~/lib/events/records";
 import { TASKS } from "~/lib/events/source";
-import {
-  type ExecutionStore,
-  MemoryExecutionStore,
-} from "~/lib/executions/store";
+import type { Executions } from "~/lib/executions";
+import { MemoryRunStore, openRunStore, type RunStore } from "~/lib/runs/store";
 import { testEngine, testInstances } from "./helpers/engine";
 import { storedRun } from "./helpers/stored-runs";
 
@@ -512,39 +512,64 @@ it("clears internal running state on stop so post-stop calls reject cleanly inst
 });
 
 it("keeps concurrent stop() and dispose() waiting until in-flight execution flush finishes", async () => {
-  const store = new MemoryExecutionStore();
+  const innerRuns = new MemoryRunStore();
   const flushEntered = deferred();
   const releaseFlush = deferred();
-  let holdProgress = true;
+  const stepStarted = deferred();
+  const releaseStep = deferred();
+  let holdEntry = true;
   let storeClosed = false;
-  const gatedStore: ExecutionStore = {
+  const runs: RunStore = {
     close: async () => {
       storeClosed = true;
-      await store.close();
+      await innerRuns.close();
     },
-    gaps: () => store.gaps(),
-    get: (id) => store.get(id),
-    list: () => store.list(),
-    observe: (id, observation, updatedAt) =>
-      store.observe(id, observation, updatedAt),
-    progress: async (id, progress, updatedAt) => {
-      if (holdProgress) {
-        holdProgress = false;
-        flushEntered.resolve();
-        await releaseFlush.promise;
-      }
-      await store.progress(id, progress, updatedAt);
+    durable: innerRuns.durable,
+    open: async (recorded) => {
+      const queueStore = await openRunStore(innerRuns, recorded);
+      return {
+        ...queueStore,
+        commit: (write) => {
+          if (holdEntry && write.runEntries && write.runEntries.length > 0) {
+            holdEntry = false;
+            return Effect.flatMap(
+              Effect.promise(async () => {
+                flushEntered.resolve();
+                await releaseFlush.promise;
+              }),
+              () => queueStore.commit(write)
+            );
+          }
+          return queueStore.commit(write);
+        },
+      } satisfies QueueStoreService;
     },
-    remove: (ids, removals, updatedAt) =>
-      store.remove(ids, removals, updatedAt),
+    recorded: (runId) => innerRuns.recorded(runId),
   };
-  const engine = testEngine({ executionStore: gatedStore });
-  engine.define({ fn: () => "ok", kind: "step", name: "quick" });
+  const engine = testEngine({ runs });
+  engine.define({
+    fn: async () => {
+      stepStarted.resolve();
+      await releaseStep.promise;
+      return "ok";
+    },
+    kind: "step",
+    name: "quick",
+  });
   await engine.start();
   try {
     const launched = await engine.launch<string>("quick", {});
-    expect(await launched.result).toBe("ok");
+    await stepStarted.promise;
+    const observing = (engine.executions as Executions).observe(launched.id, {
+      id: "obs-hold",
+      kind: "effect",
+      startedAt: new Date().toISOString(),
+      status: "complete",
+      type: "write",
+    });
     await flushEntered.promise;
+    releaseStep.resolve();
+    expect(await launched.result).toBe("ok");
 
     let firstStopped = false;
     let secondStopped = false;
@@ -568,10 +593,11 @@ it("keeps concurrent stop() and dispose() waiting until in-flight execution flus
     );
 
     releaseFlush.resolve();
-    await Promise.all([first, second, disposing]);
+    await Promise.all([observing, first, second, disposing]);
     expect(secondStopped).toBe(true);
     expect(storeClosed).toBe(true);
   } finally {
+    releaseStep.resolve();
     releaseFlush.resolve();
     await engine.dispose().catch(() => undefined);
   }

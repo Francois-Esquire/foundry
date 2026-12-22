@@ -149,8 +149,11 @@ const traceOf = (
   run: Run,
   workflow: WorkflowCheckpoint | undefined
 ): RunRecord["metadata"] => {
-  if (workflow === undefined || run.state.kind !== "cancelled") {
+  if (workflow === undefined) {
     return run.checkpoint === undefined ? {} : { workflow: run.checkpoint };
+  }
+  if (run.state.kind !== "cancelled") {
+    return { workflow };
   }
   const steps = Object.fromEntries(
     Object.entries(workflow.steps).map(([key, step]) => [

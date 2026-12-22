@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { step } from "~/authoring/builder";
 import { run } from "~/authoring/run";
 import type { Engine } from "~/lib/engine";
-import { MemoryExecutionStore } from "~/lib/executions/store";
 import { testEngine } from "./helpers/engine";
 import { gate } from "./helpers/executions";
 import { temporaryDirectory } from "./helpers/temporary";
@@ -20,9 +19,7 @@ async function reporting(
   report: (progress: (value: JsonValue) => void) => void
 ) {
   const warnings: string[] = [];
-  const store = new MemoryExecutionStore();
   const engine = testEngine({
-    executionStore: store,
     print: (line) => warnings.push(line),
   });
   engines.push(engine);
@@ -39,12 +36,12 @@ async function reporting(
   await engine.start();
   const launched = await engine.launch("counting", {});
   await reported.opened;
-  return { engine, finish, launched, store, warnings };
+  return { engine, finish, launched, warnings };
 }
 
-it("stores the progress as it was when given, whatever the caller changes after", async () => {
+it("keeps the progress as it was when given, whatever the caller changes after", async () => {
   const state = { count: 1 };
-  const { engine, finish, launched, store } = await reporting((progress) => {
+  const { engine, finish, launched } = await reporting((progress) => {
     progress(state);
     state.count = 2;
     progress(state);
@@ -53,7 +50,6 @@ it("stores the progress as it was when given, whatever the caller changes after"
   finish.open();
   await launched.result;
   await engine.stop();
-  expect((await store.get(launched.id))?.progress).toEqual({ count: 2 });
   expect(engine.executions.get(launched.id)?.progress).toEqual({ count: 2 });
 });
 

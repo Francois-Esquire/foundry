@@ -34,7 +34,6 @@ export function workspaceLines(workspace: WorkspaceStatus): string[] {
     ...(workspace.runs.recent.length === 0 ? ["none recorded"] : []),
     ...observerLines(workspace.observers),
     ...failedDeliveryLines(workspace.failedDeliveries),
-    ...recoveryLines(workspace.recovery),
   ];
 }
 
@@ -82,19 +81,6 @@ function failedDeliveryLines(
       `${failure.scope} · ${failure.observer} (${failure.source})  ${failure.eventType} (${failure.eventId}) · ${new Date(failure.failedAt).toISOString()}`,
       `  ${failure.lastError}`,
     ]),
-  ];
-}
-
-function recoveryLines(recovery: WorkspaceStatus["recovery"]): string[] {
-  if (recovery === null) {
-    return ["last recovery: none recorded"];
-  }
-  const failed = recovery.steps.filter((step) => step.outcome === "failed");
-  return [
-    `last recovery: ${recovery.at}${failed.length === 0 ? "" : ` · ${String(failed.length)} step(s) failed`}`,
-    ...recovery.steps.map(
-      (step) => `  ${step.step}  [${step.outcome}] ${step.detail}`
-    ),
   ];
 }
 

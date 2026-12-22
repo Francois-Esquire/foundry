@@ -174,8 +174,7 @@ it("retains values across history pruning, database reopen, and overlapping engi
   expect(values).toEqual([{ count: 1 }, { count: 1 }]);
   expect(calls, "one persisted computation").toBe(1);
   await first.executions.prune(
-    first.executions.list().map((entry) => entry.id),
-    () => "test"
+    first.executions.list().map((entry) => entry.id)
   );
   await Promise.all([first.dispose(), second.dispose()]);
   const third = await open();

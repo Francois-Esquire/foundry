@@ -6,13 +6,10 @@ import type { ContainerStore } from "@foundry/sandbox/store";
 import { SqliteContainerStore } from "@foundry/sandbox/store/sqlite";
 import type { WorkspaceStore } from "@foundry/workspaces/store";
 import { SqliteWorkspaceStore } from "@foundry/workspaces/store/sqlite";
-import { DatabaseActivityStore } from "~/database/activities";
 import { DatabaseAutomationStore } from "~/database/automations";
 import { surfacingBusy } from "~/database/busy";
 import { ChangeRecorder } from "~/database/changes";
-import { DatabaseExecutionStore } from "~/database/executions";
 import { DatabaseProviderStore } from "~/database/providers";
-import { DatabaseRecoveryLog } from "~/database/recoveries";
 import {
   recordResourceChanges,
   withCommitEffects,
@@ -30,7 +27,6 @@ import {
   sourceKey,
   WORKSPACES,
 } from "~/lib/events/source";
-import type { OwnerLiveness } from "~/lib/recovery/liveness";
 
 export interface WorkspaceStores {
   readonly artifacts: SqliteArtifactStore;
@@ -140,22 +136,18 @@ const WORKSPACES_KEY = sourceKey(WORKSPACES) ?? "workspaces";
 export interface SqliteWorkspaceStoresOptions {
   readonly blobs?: BlobFiles;
   readonly changes?: ChangeRecorder;
-  readonly liveness?: OwnerLiveness;
   readonly location?: string;
 }
 
 export interface SqliteWorkspaceStores {
-  readonly activities: DatabaseActivityStore;
   readonly artifactStore: SqliteArtifactStore;
   readonly artifacts: Artifacts;
   readonly authorization: SqliteAuthorizationStore;
   readonly automations: DatabaseAutomationStore;
   readonly changes: ChangeRecorder;
   readonly containers: ContainerStore;
-  readonly executions: DatabaseExecutionStore;
   readonly providers: DatabaseProviderStore;
   readonly records: DatabaseWorkspaceRecords;
-  readonly recoveryLog: DatabaseRecoveryLog;
   readonly runs: DatabaseRunStore;
   readonly sessions: DatabaseSessionStore;
   readonly triggers: DatabaseTriggerStore;
@@ -168,12 +160,11 @@ export function assembleSqliteWorkspaceStores(
   scope: string,
   options: SqliteWorkspaceStoresOptions = {}
 ): SqliteWorkspaceStores {
-  const { blobs, liveness, location } = options;
+  const { blobs, location } = options;
   const records = new DatabaseWorkspaceRecords({
     database,
     scope,
     ...(options.changes === undefined ? {} : { changes: options.changes }),
-    ...(liveness === undefined ? {} : { liveness }),
   });
   const { changes } = records;
   const stores = workspaceStores(database, scope, {
@@ -181,7 +172,6 @@ export function assembleSqliteWorkspaceStores(
     ...(location === undefined ? {} : { location }),
   });
   return {
-    activities: new DatabaseActivityStore({ database, scope }),
     artifactStore: stores.artifacts,
     artifacts: new Artifacts({
       ...(blobs ? { files: blobs } : {}),
@@ -193,10 +183,8 @@ export function assembleSqliteWorkspaceStores(
     automations: new DatabaseAutomationStore({ database, scope }),
     changes,
     containers: stores.containers,
-    executions: new DatabaseExecutionStore({ database, scope }),
     providers: new DatabaseProviderStore({ database }),
     records,
-    recoveryLog: new DatabaseRecoveryLog({ database, scope }),
     runs: new DatabaseRunStore({ changes, database, scope }),
     sessions: new DatabaseSessionStore({ changes, database, scope }),
     triggers: new DatabaseTriggerStore({ database, scope }),

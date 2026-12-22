@@ -188,6 +188,20 @@ export interface Run {
   readonly state: RunState;
 }
 
+export interface RunEntry {
+  readonly body: JsonValue;
+  readonly entryId: string;
+  readonly position: number;
+  readonly runId: RunId;
+}
+
+export interface RunEntryInput {
+  readonly body: JsonValue;
+  readonly entryId: string;
+  readonly position?: number;
+  readonly runId: RunId;
+}
+
 export type SuspensionState =
   | { readonly kind: "pending"; readonly createdAt: Instant }
   | {

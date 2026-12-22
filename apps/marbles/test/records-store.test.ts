@@ -15,7 +15,6 @@ import { describeTaskStore } from "@foundry/tasks/testing";
 import { afterAll, describe, expect, it } from "vitest";
 import { openWorkspaceRecords } from "~/database/managed";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
-import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import type { WorkspaceRecords } from "~/lib/events/records";
 import { MemoryWorkspaceRecords } from "~/lib/events/records";
 import type { DomainEvent } from "~/lib/events/source";
@@ -69,7 +68,6 @@ const KINDS: readonly {
         (scope) =>
           new DatabaseWorkspaceRecords({
             database: machine.database.database,
-            liveness: NODE_OWNER_LIVENESS,
             scope,
           })
       );

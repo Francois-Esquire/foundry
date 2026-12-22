@@ -21,7 +21,6 @@ import { createEngine } from "~/create";
 import { openWorkspaceRecords } from "~/database/managed";
 import { openDatabase } from "~/database/open";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
-import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import type { Engine } from "~/lib/engine";
 import { DELIVERY_POLL_MS, Delivery, retryDelay } from "~/lib/events";
 import type { WorkspaceRecords } from "~/lib/events/records";
@@ -34,8 +33,6 @@ import type {
   RawEvent,
 } from "~/lib/events/source";
 import { TASKS } from "~/lib/events/source";
-import type { DeliveryRecord } from "~/lib/events/store";
-import { applyOutcome, MemoryDeliveryStore } from "~/lib/events/store";
 import { recordSpawned } from "~/process/spawned";
 import { readStatus } from "~/process/status";
 import { ManualClock } from "./helpers/clock";
@@ -94,9 +91,11 @@ function engineWith(
         }
     >
   >,
-  print: (line: string) => void = () => undefined
+  print: (line: string) => void = () => undefined,
+  extra: { readonly leaseTtlMs?: number } = {}
 ): Engine {
   const engine = testEngine({
+    ...extra,
     print,
     ...(state
       ? { records: machine.records(state), state, workspaceId: basename(state) }
@@ -294,6 +293,7 @@ describe.each(BACKENDS)("event delivery lifecycle ($name)", (backend) => {
 
     const delivery = new Delivery({
       clock,
+      leaseTtlMs: 10 * DAY,
       print: (line) => lines.push(line),
       records,
       retention: 7 * DAY,
@@ -445,83 +445,6 @@ describe.each(BACKENDS)("event delivery lifecycle ($name)", (backend) => {
   });
 });
 
-describe("multi-receiver delivery record", () => {
-  it("keeps one JSON record across receivers, deletes only when every receiver accepts, and retains on failure", async () => {
-    const store = new MemoryDeliveryStore();
-    const storeA = store.forScope("ws-a");
-    const storeB = store.forScope("ws-b");
-    const now = Date.now();
-    await storeA.syncObservers(
-      [{ name: "obs-a", source: "tasks", types: null }],
-      now
-    );
-    await storeB.syncObservers(
-      [{ name: "obs-b", source: "tasks", types: null }],
-      now
-    );
-
-    const event: MarblesEvent = {
-      data: { ok: true },
-      id: "evt-multi-1",
-      scope: "ws-a",
-      timestamp: new Date(now).toISOString(),
-      type: "tasks.changed",
-    };
-    const woken = store.record("tasks", [event], ["ws-a", "ws-b"], now);
-    expect([...woken].sort()).toEqual(["ws-a", "ws-b"]);
-    expect(
-      store.records(),
-      "single delivery record for both receivers"
-    ).toEqual([
-      {
-        accepted: [],
-        deliveries: {
-          "ws-a": { "obs-a": { attempts: 0, status: "pending" } },
-          "ws-b": { "obs-b": { attempts: 0, status: "pending" } },
-        },
-        event,
-        failedAt: null,
-        id: "evt-multi-1",
-        receivers: ["ws-a", "ws-b"],
-        recordedAt: now,
-        source: "tasks",
-      } satisfies DeliveryRecord,
-    ]);
-
-    const claimA = await storeA.claimNext(
-      { name: "obs-a", source: "tasks" },
-      now
-    );
-    expect(claimA.kind).toBe("claimed");
-    if (claimA.kind === "claimed") {
-      await storeA.recordOutcome(
-        { name: "obs-a", source: "tasks" },
-        { id: claimA.id, scope: claimA.scope },
-        { kind: "succeeded" },
-        now
-      );
-    }
-    expect(store.records()[0]?.accepted, "only ws-a accepted so far").toEqual([
-      "ws-a",
-    ]);
-
-    const claimB = await storeB.claimNext(
-      { name: "obs-b", source: "tasks" },
-      now
-    );
-    expect(claimB.kind).toBe("claimed");
-    if (claimB.kind === "claimed") {
-      await storeB.recordOutcome(
-        { name: "obs-b", source: "tasks" },
-        { id: claimB.id, scope: claimB.scope },
-        { kind: "succeeded" },
-        now
-      );
-    }
-    expect(store.records(), "deleted once every receiver accepts").toEqual([]);
-  });
-});
-
 describe("observe options and refusals", () => {
   it("refuses invalid names, duplicates, timeouts, retries, and concurrency, and forwards valid options from authoring", async () => {
     const engine = engineWith(undefined, {});
@@ -604,7 +527,7 @@ describe("delivery guards", () => {
     const { database } = machine.database;
     await database.run(
       sql.raw(
-        "CREATE TRIGGER refuse_delivery BEFORE INSERT ON marbles_deliveries WHEN NEW.record LIKE '%Lost change%' BEGIN SELECT RAISE(ABORT, 'refused'); END"
+        "CREATE TRIGGER refuse_delivery BEFORE INSERT ON marbles_events WHEN NEW.data LIKE '%Lost change%' BEGIN SELECT RAISE(ABORT, 'refused'); END"
       )
     );
     await database.run(
@@ -639,13 +562,12 @@ describe("delivery guards", () => {
       script,
       `import { openDatabase } from ${JSON.stringify(resolvePath("src/database/open.ts"))};
 import { DatabaseWorkspaceRecords } from ${JSON.stringify(resolvePath("src/database/tasks.ts"))};
-import { NODE_OWNER_LIVENESS } from ${JSON.stringify(resolvePath("src/host/liveness.ts"))};
 import { Delivery } from ${JSON.stringify(resolvePath("src/lib/events/index.ts"))};
 import { TASKS } from ${JSON.stringify(resolvePath("src/lib/events/source.ts"))};
 const opened = await openDatabase(${JSON.stringify(machine.database.file)});
 if (opened === undefined) throw new Error("no database");
-const records = new DatabaseWorkspaceRecords({ liveness: NODE_OWNER_LIVENESS, database: opened.database, scope: ${JSON.stringify(basename(state))} });
-const delivery = new Delivery({ print: () => undefined, records });
+const records = new DatabaseWorkspaceRecords({ database: opened.database, scope: ${JSON.stringify(basename(state))} });
+const delivery = new Delivery({ leaseTtlMs: 1200, print: () => undefined, records });
 delivery.observe(TASKS, () => { process.stdout.write("handling\\n"); return new Promise(() => undefined); }, { name: "notify" });
 records.watch(() => delivery.wake());
 await delivery.start();
@@ -684,11 +606,16 @@ setInterval(() => undefined, 1000);
     await new Promise((settle) => deliverer.once("exit", settle));
 
     const seen: DomainEvent<TaskEvent>[] = [];
-    const next = engineWith(state, {
-      notify: (payload) => {
-        seen.push(payload);
+    const next = engineWith(
+      state,
+      {
+        notify: (payload) => {
+          seen.push(payload);
+        },
       },
-    });
+      undefined,
+      { leaseTtlMs: 1200 }
+    );
     await next.start();
     await new Tasks({ store: next.taskStore }).create({ title: "After crash" });
     await vi.waitFor(() => expect(titles(seen)).toEqual(["After crash"]), {
@@ -883,11 +810,10 @@ process.stdout.write("started\\n");
       script,
       `import { openDatabase } from ${JSON.stringify(resolvePath("src/database/open.ts"))};
 import { DatabaseWorkspaceRecords } from ${JSON.stringify(resolvePath("src/database/tasks.ts"))};
-import { NODE_OWNER_LIVENESS } from ${JSON.stringify(resolvePath("src/host/liveness.ts"))};
 const opened = await openDatabase(${JSON.stringify(machine.database.file)});
 if (opened === undefined) throw new Error("no database");
-const records = new DatabaseWorkspaceRecords({ liveness: NODE_OWNER_LIVENESS, database: opened.database, scope: ${JSON.stringify(basename(state))} });
-if ((await records.claimDelivery()) !== undefined) throw new Error("not claimed");
+const records = new DatabaseWorkspaceRecords({ database: opened.database, scope: ${JSON.stringify(basename(state))} });
+if ((await records.claimDelivery(Date.now(), 1200)) !== undefined) throw new Error("not claimed");
 process.stdout.write("held\\n");
 setInterval(() => undefined, 1000);
 `
@@ -903,11 +829,16 @@ setInterval(() => undefined, 1000);
       holder.once("exit", (code) => failed(new Error(`exited ${code}`)));
     });
     const seen: DomainEvent<TaskEvent>[] = [];
-    const survivor = engineWith(state, {
-      notify: (payload) => {
-        seen.push(payload);
+    const survivor = engineWith(
+      state,
+      {
+        notify: (payload) => {
+          seen.push(payload);
+        },
       },
-    });
+      undefined,
+      { leaseTtlMs: 1200 }
+    );
     try {
       await survivor.start();
       holder.kill("SIGKILL");
@@ -952,7 +883,6 @@ setInterval(() => undefined, 1000);
     }
     const otherRecords = new DatabaseWorkspaceRecords({
       database: elsewhere.database,
-      liveness: NODE_OWNER_LIVENESS,
       scope: basename(state),
     });
     try {
@@ -976,12 +906,10 @@ it("wakes the owning workspace immediately on cross-workspace task writes", asyn
   const writerState = machine.workspace();
   const owner = new DatabaseWorkspaceRecords({
     database: machine.database.database,
-    liveness: NODE_OWNER_LIVENESS,
     scope: basename(ownerState),
   });
   const writer = new DatabaseWorkspaceRecords({
     database: machine.database.database,
-    liveness: NODE_OWNER_LIVENESS,
     scope: basename(writerState),
   });
   let wakes = 0;
@@ -1027,6 +955,7 @@ it("routes MemoryWorkspaceRecords events using any existing referenced task ID",
     store: backing,
   });
   try {
+    expect(await owner.claimDelivery(0)).toBeUndefined();
     await owner.deliveries.syncObservers(
       [{ name: "notify", source: "tasks", types: null }],
       0
@@ -1166,7 +1095,7 @@ it("clears stale observers on restart with zero observers without holding the cl
       title: "After removing all observers",
     });
     const rows = await machine.database.database.all<{ count: number }>(
-      sql`select count(*) as count from marbles_deliveries where scope = ${basename(state)}`
+      sql`select count(*) as count from marbles_events where scope = ${basename(state)}`
     );
     expect(
       rows[0]?.count,
@@ -1301,7 +1230,7 @@ it("releases an unrun claim when stop({ grace }) begins while claimNext is in fl
   const releaseClaim = Promise.withResolvers<void>();
   let holdNext = false;
   const records: WorkspaceRecords = {
-    claimDelivery: () => memory.claimDelivery(),
+    claimDelivery: (now, ttlMs) => memory.claimDelivery(now, ttlMs),
     close: () => memory.close(),
     deliveries: {
       ...memory.deliveries,
@@ -1315,6 +1244,7 @@ it("releases an unrun claim when stop({ grace }) begins while claimNext is in fl
       },
     },
     releaseDelivery: () => memory.releaseDelivery(),
+    renewDelivery: (now, ttlMs) => memory.renewDelivery(now, ttlMs),
     taskStore: memory.taskStore,
     watch: (listener) => memory.watch(listener),
   };
@@ -1381,8 +1311,8 @@ it("reclaims and resumes delivery after losing the claim mid-run", async () => {
   let lost = false;
   let competitorHolding = false;
   const records: WorkspaceRecords = {
-    claimDelivery: async () =>
-      competitorHolding ? "other-host" : memory.claimDelivery(),
+    claimDelivery: async (now, ttlMs) =>
+      competitorHolding ? "other-host" : memory.claimDelivery(now, ttlMs),
     close: () => memory.close(),
     deliveries: {
       ...memory.deliveries,
@@ -1394,6 +1324,7 @@ it("reclaims and resumes delivery after losing the claim mid-run", async () => {
       },
     },
     releaseDelivery: () => memory.releaseDelivery(),
+    renewDelivery: (now, ttlMs) => memory.renewDelivery(now, ttlMs),
     taskStore: memory.taskStore,
     watch: (listener) => memory.watch(listener),
   };
@@ -1584,7 +1515,7 @@ it("retries persisting a transient recordOutcome failure so retries still execut
   const memory = new MemoryWorkspaceRecords({ scope: "retry-outcome" });
   let failOutcomeOnce = true;
   const records: WorkspaceRecords = {
-    claimDelivery: () => memory.claimDelivery(),
+    claimDelivery: (now, ttlMs) => memory.claimDelivery(now, ttlMs),
     close: () => memory.close(),
     deliveries: {
       ...memory.deliveries,
@@ -1597,6 +1528,7 @@ it("retries persisting a transient recordOutcome failure so retries still execut
       },
     },
     releaseDelivery: () => memory.releaseDelivery(),
+    renewDelivery: (now, ttlMs) => memory.renewDelivery(now, ttlMs),
     taskStore: memory.taskStore,
     watch: (listener) => memory.watch(listener),
   };
@@ -1671,7 +1603,7 @@ it("retries zero-observer cleanup after an earlier host releases delivery", asyn
       title: "After zero-observer cleanup",
     });
     const rows = await machine.database.database.all<{ count: number }>(
-      sql`select count(*) as count from marbles_deliveries where scope = ${basename(state)}`
+      sql`select count(*) as count from marbles_events where scope = ${basename(state)}`
     );
     expect(rows[0]?.count, "no leaked delivery rows").toBe(0);
   } finally {
@@ -1682,7 +1614,7 @@ it("retries zero-observer cleanup after an earlier host releases delivery", asyn
   }
 });
 
-it("scopes pruneFailed to each workspace and ignores non-running entries in applyOutcome", async () => {
+it("scopes pruneFailed to each workspace", async () => {
   const clock = new ManualClock();
   const stateA = machine.workspace();
   const stateB = machine.workspace();
@@ -1749,41 +1681,6 @@ it("scopes pruneFailed to each workspace and ignores non-running entries in appl
     await mdA.stop();
     await memA.close();
     await memB.close();
-
-    const record: DeliveryRecord = {
-      accepted: ["ws"],
-      deliveries: {
-        ws: {
-          obs: {
-            attempts: 1,
-            failedAt: 10,
-            lastError: "abandoned",
-            status: "failed",
-          },
-        },
-      },
-      event: {
-        data: {},
-        id: "ev-1",
-        scope: "ws",
-        timestamp: new Date(0).toISOString(),
-        type: "tasks.changed",
-      },
-      failedAt: 10,
-      id: "ev-1",
-      receivers: ["ws"],
-      recordedAt: 0,
-      source: "tasks",
-    };
-    const applied = applyOutcome(
-      record,
-      "ws",
-      "obs",
-      { kind: "succeeded" },
-      20
-    );
-    expect(applied.changed).toBe(false);
-    expect(applied.next).toBe(record);
   } finally {
     await dB.stop();
     await dA.stop();

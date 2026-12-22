@@ -9,15 +9,12 @@ import {
   openWorkspaceDatabase,
   withWorkspaceDatabase,
 } from "~/database/managed";
-import { initializeDatabase, readLastRecovery } from "~/database/open";
+import { initializeDatabase } from "~/database/open";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
 import { DatabaseUsageStore } from "~/database/usage";
-import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { MemoryAutomationStore } from "~/lib/automation/store";
 import { MemoryWorkspaceRecords } from "~/lib/events/records";
-import { MemoryExecutionStore } from "~/lib/executions/store";
 import { MemoryRunStore } from "~/lib/runs/store";
-import type { ActivityRecord } from "~/lib/sandbox/activities";
 import { MemoryTriggerStore } from "~/lib/schedule/store";
 import { MemoryUsageStore } from "~/lib/usage/store";
 import { testEngine, testInstances } from "./helpers/engine";
@@ -36,22 +33,6 @@ function scratch(): string {
   return root;
 }
 
-const source = { definition: "review", path: ["review"], runId: "run-1" };
-const activity: ActivityRecord = {
-  event: {
-    agentId: "coder",
-    harness: "codex",
-    id: "child-1",
-    kind: "subagent",
-    lifetime: "session",
-    revision: 1,
-    sessionId: "session-1",
-    status: "running",
-    title: "Review files",
-  },
-  source,
-};
-
 async function dispose({
   options,
   release,
@@ -61,7 +42,6 @@ async function dispose({
   await options.triggers?.close();
   await options.usageStore?.close();
   await options.automationStore?.close();
-  await options.executionStore?.close();
   await release();
 }
 
@@ -89,7 +69,6 @@ describe("the stores an engine keeps beside its records", () => {
       requestedBy: { id: "coder", kind: "agent" },
       scope: { action: "tool.call", target: { kind: "exact", value: "read" } },
     });
-    await first.options.activityStore?.put("child-1", activity);
     await dispose(first);
     await expect(
       first.options.authorizationStore?.listGrants()
@@ -97,7 +76,6 @@ describe("the stores an engine keeps beside its records", () => {
 
     const second = options();
     try {
-      expect(await second.options.activityStore?.load()).toEqual([activity]);
       expect(
         await second.options.authorizationStore?.getGrant(issued.id)
       ).toMatchObject({ id: issued.id, state: "active" });
@@ -112,7 +90,6 @@ describe("the stores an engine keeps beside its records", () => {
     const engine = () =>
       testEngine({
         automationStore: new MemoryAutomationStore(),
-        executionStore: new MemoryExecutionStore(),
         records: new MemoryWorkspaceRecords({ scope: "handed" }),
         root,
         runs: new MemoryRunStore(),
@@ -122,61 +99,19 @@ describe("the stores an engine keeps beside its records", () => {
         workspaceId: "handed",
       }).start();
     const first = await engine();
-    await first.activities.record(activity.event, activity.source);
+    const issued = await first.authorization.grant({
+      holder: { kind: "exact", principal: { id: "coder", kind: "agent" } },
+      requestedBy: { id: "coder", kind: "agent" },
+      scope: { action: "tool.call", target: { kind: "exact", value: "read" } },
+    });
     await first.dispose();
-    const late = { ...activity.event, revision: 2 };
-    await expect(first.activities.record(late, source)).rejects.toThrow(
-      "closed"
-    );
+    await expect(first.authorization.listGrants()).rejects.toThrow("closed");
 
     const second = await engine();
     try {
-      expect(second.activities.list()).toEqual([
-        {
-          event: {
-            ...activity.event,
-            actions: [],
-            endedAt: expect.any(Number),
-            revision: 2,
-            status: "failed",
-            stop: { available: false, reason: "Activity has already ended." },
-            summary: "its process exited while it was running",
-          },
-          source,
-        },
+      expect(await second.authorization.listGrants()).toEqual([
+        expect.objectContaining({ id: issued.id, state: "active" }),
       ]);
-    } finally {
-      await second.dispose();
-    }
-  });
-
-  it("keep each start's recovery report in the database when the engine is handed every other store, past its dispose and a restart", async () => {
-    const state = join(scratch(), "recovered");
-    const root = scratch();
-    const engine = () =>
-      testEngine({
-        automationStore: new MemoryAutomationStore(),
-        executionStore: new MemoryExecutionStore(),
-        records: new MemoryWorkspaceRecords({ scope: "recovered" }),
-        root,
-        runs: new MemoryRunStore(),
-        state,
-        triggers: new MemoryTriggerStore(),
-        usageStore: new MemoryUsageStore(),
-        workspaceId: "recovered",
-      }).start();
-    const first = await engine();
-    const kept = first.lastRecovery;
-    await first.dispose();
-    expect(kept).toBeDefined();
-    expect(await readLastRecovery(state, "recovered")).toEqual(kept);
-
-    const second = await engine();
-    try {
-      expect(second.lastRecovery?.at).not.toBe(kept?.at);
-      expect(await readLastRecovery(state, "recovered")).toEqual(
-        second.lastRecovery
-      );
     } finally {
       await second.dispose();
     }
@@ -195,11 +130,12 @@ describe("the stores an engine keeps beside its records", () => {
     await options.runs?.close();
     await options.triggers?.close();
     await options.automationStore?.close();
-    await options.executionStore?.close();
-    await options.activityStore?.put("child-1", activity);
+    expect(await options.authorizationStore?.listGrants()).toEqual([]);
     await kept.release();
     await kept.release();
-    await expect(options.activityStore?.load()).rejects.toThrow("closed");
+    await expect(options.authorizationStore?.listGrants()).rejects.toThrow(
+      "closed"
+    );
   });
 
   it("stay open when a store made beside them is closed more than once", async () => {
@@ -210,18 +146,18 @@ describe("the stores an engine keeps beside its records", () => {
       workspaceId: "twice",
     });
     const { options } = kept;
-    await options.activityStore?.load();
+    await options.authorizationStore?.listGrants();
     await options.records?.close();
     await options.records?.close();
     await options.runs?.close();
     await options.triggers?.close();
     await options.usageStore?.close();
     await options.automationStore?.close();
-    await options.executionStore?.close();
-    await options.executionStore?.close();
-    expect(await options.activityStore?.load()).toEqual([]);
+    expect(await options.authorizationStore?.listGrants()).toEqual([]);
     await kept.release();
-    await expect(options.activityStore?.load()).rejects.toThrow("closed");
+    await expect(options.authorizationStore?.listGrants()).rejects.toThrow(
+      "closed"
+    );
   });
 
   it("finish one close of a store, cleanup first, whoever else closes it meanwhile", async () => {
@@ -231,7 +167,6 @@ describe("the stores an engine keeps beside its records", () => {
       "triggers",
       "usageStore",
       "automationStore",
-      "executionStore",
     ] as const;
     for (const overlapping of stores) {
       const kept = withWorkspaceDatabase({
@@ -352,28 +287,6 @@ describe("the stores an engine keeps beside its records", () => {
       (await Promise.allSettled([first, second])).map((each) => each.status)
     ).toEqual(["fulfilled", "fulfilled"]);
   });
-
-  it("keep an activity's highest revision", async () => {
-    const { options, release } = withWorkspaceDatabase({
-      ...testInstances({ root: scratch() }),
-      root: scratch(),
-      state: join(scratch(), "revisions"),
-      workspaceId: "revisions",
-    });
-    try {
-      const at = (revision: number, title: string): ActivityRecord => ({
-        ...activity,
-        event: { ...activity.event, revision, title },
-      });
-      await options.activityStore?.put("child-1", at(2, "second"));
-      await options.activityStore?.put("child-1", at(1, "first"));
-      expect(await options.activityStore?.load()).toEqual([at(2, "second")]);
-      await options.activityStore?.put("child-1", at(3, "third"));
-      expect(await options.activityStore?.load()).toEqual([at(3, "third")]);
-    } finally {
-      await dispose({ options, release });
-    }
-  });
 });
 
 describe("who delivers a workspace's task changes", () => {
@@ -383,7 +296,7 @@ describe("who delivers a workspace's task changes", () => {
       let failing = false;
       const database = new Proxy(opened.database, {
         get(target, property) {
-          if (property === "update" && failing) {
+          if (property === "delete" && failing) {
             failing = false;
             return () => {
               throw new Error("SQLITE_BUSY: database is locked");
@@ -395,20 +308,16 @@ describe("who delivers a workspace's task changes", () => {
       });
       const first = new DatabaseWorkspaceRecords({
         database,
-        liveness: NODE_OWNER_LIVENESS,
         scope: "ws",
       });
       const second = new DatabaseWorkspaceRecords({
         database: opened.database,
-        liveness: NODE_OWNER_LIVENESS,
         scope: "ws",
       });
       expect(await first.claimDelivery()).toBeUndefined();
       failing = true;
       await expect(first.releaseDelivery()).rejects.toThrow("SQLITE_BUSY");
-      expect(await second.claimDelivery()).toBe(
-        "another engine in this process"
-      );
+      expect(await second.claimDelivery()).toEqual(expect.any(String));
       await first.releaseDelivery();
       expect(await second.claimDelivery()).toBeUndefined();
     } finally {
@@ -422,7 +331,6 @@ describe("who delivers a workspace's task changes", () => {
       const records = () =>
         new DatabaseWorkspaceRecords({
           database: opened.database,
-          liveness: NODE_OWNER_LIVENESS,
           scope: "ws",
         });
       const first = records();
@@ -441,27 +349,21 @@ describe("who delivers a workspace's task changes", () => {
       const records = () =>
         new DatabaseWorkspaceRecords({
           database: opened.database,
-          liveness: NODE_OWNER_LIVENESS,
           scope: "ws",
         });
       const [first, second] = [records(), records()];
       expect(await first.claimDelivery()).toBeUndefined();
       expect(await first.claimDelivery()).toBeUndefined();
-      expect(await second.claimDelivery()).toBe(
-        "another engine in this process"
-      );
+      expect(await second.claimDelivery()).toEqual(expect.any(String));
       expect(
         await new DatabaseWorkspaceRecords({
           database: opened.database,
-          liveness: NODE_OWNER_LIVENESS,
           scope: "other",
         }).claimDelivery()
       ).toBeUndefined();
       await first.releaseDelivery();
       expect(await second.claimDelivery()).toBeUndefined();
-      expect(await first.claimDelivery()).toBe(
-        "another engine in this process"
-      );
+      expect(await first.claimDelivery()).toEqual(expect.any(String));
       await second.close();
       expect(await first.claimDelivery()).toBeUndefined();
     } finally {

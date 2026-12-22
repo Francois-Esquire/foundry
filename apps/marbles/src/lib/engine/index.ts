@@ -58,7 +58,6 @@ import {
 } from "~/lib/events/source";
 import type { ExecutionRun, ExecutionRuns, PoolConfig } from "~/lib/executions";
 import { Executions } from "~/lib/executions";
-import type { ExecutionStore } from "~/lib/executions/store";
 import type { FeedPublisher } from "~/lib/feed";
 import { feedPublisher } from "~/lib/feed";
 import type { FeedAnswer, FeedAnswerOptions } from "~/lib/feed/entry";
@@ -81,7 +80,6 @@ import type { ProviderConfiguration } from "~/lib/providers";
 import {
   CrashRecovery,
   type CrashRecoveryOptions,
-  type RecoveryLog,
   type RecoveryReport,
 } from "~/lib/recovery";
 import type { OwnerLiveness } from "~/lib/recovery/liveness";
@@ -145,7 +143,6 @@ export interface EngineOptions {
   readonly defaults?: ExecutionDefaults;
   readonly ensureWorktreeDir?: (path: string) => void;
   readonly environment?: Readonly<Record<string, string>>;
-  readonly executionStore?: ExecutionStore;
   readonly git?: {
     readonly run?: (cwd: string, args: readonly string[]) => Promise<string>;
   };
@@ -168,7 +165,6 @@ export interface EngineOptions {
   readonly readFeedMedia?: (path: string) => Promise<Uint8Array>;
   readonly records?: WorkspaceRecords;
   readonly recoveryIntervalMs?: number;
-  readonly recoveryLog?: RecoveryLog;
   readonly resolveFeedMedia?: (path: string, root: string) => string;
   readonly root: string;
   readonly runs?: RunStore;
@@ -231,14 +227,12 @@ export class Engine {
   readonly #scopes: RunScopes;
   readonly #executions: Executions;
   readonly #crashRecovery: CrashRecovery;
-  readonly #recoveryLog: RecoveryLog | undefined;
   #lastRecovery: RecoveryReport | undefined;
   readonly #launcher: Launcher;
   readonly #records: WorkspaceRecords;
   readonly #runs: RunStore;
   readonly #usageStore: UsageStore;
   readonly #automationStore: AutomationStore;
-  readonly #executionStore: ExecutionStore;
   readonly #delivery: Delivery;
   readonly #runsSource: RunsSource = {
     declaredName: (definition) => this.#definitions.declaredName(definition),
@@ -316,8 +310,7 @@ export class Engine {
       options.providers?.watch((problem) => print(`[providers] ${problem}`)) ??
       (() => undefined);
     this.root = root;
-    const { automations, executions, runs, triggers, usage } =
-      storesOf(options);
+    const { automations, runs, triggers, usage } = storesOf(options);
     this.#scopes = new RunScopes(storedScopes(runs), (runId, error) =>
       print(`[run] ${runId} cleanup failed: ${String(error)}`)
     );
@@ -331,7 +324,6 @@ export class Engine {
     this.sessions = sessions;
     this.state = state;
     this.#automationStore = automations;
-    this.#executionStore = executions;
     this.triggers = triggers;
     this.#usageStore = usage;
     this.usage = new UsageLedger(usage);
@@ -387,7 +379,6 @@ export class Engine {
         : { ownerIdentity: options.liveness.identity }),
       ...(options.pools === undefined ? {} : { pools: options.pools }),
       removed: (run) => this.#removeRun(run),
-      store: executions,
       warn: print,
     });
     this.executions = this.#executions;
@@ -411,6 +402,7 @@ export class Engine {
     this.#delivery = new Delivery({
       context: this.context,
       handlerTimeout: options.handlerTimeout,
+      leaseTtlMs: options.leaseTtlMs,
       parentScope: options.parentScope,
       print,
       records: this.#records,
@@ -444,7 +436,6 @@ export class Engine {
       sessions: this.sessions,
       ...(options.activityStore ? { store: options.activityStore } : {}),
     });
-    this.#recoveryLog = options.recoveryLog;
     this.#crashRecovery = this.#recoveryOf(options, print);
     this.automations = new AutomationService({
       allowHttp: configuredMonitorUrl(this.#definitions.registry),
@@ -731,7 +722,7 @@ export class Engine {
         .cancelAbandoned()
         .catch((error: unknown) => print(`[feed] ${String(error)}`));
       await running.queue.pause();
-      this.#executions.attach(running.queue);
+      this.#executions.attach(running.queue, running.store);
       await this.#executions.load();
       await this.activities.load({ includeActive: true });
       const pendingRunIds = this.#executions.list().map((run) => run.id);
@@ -751,11 +742,6 @@ export class Engine {
       }
       await running.queue.resume();
       this.#lastRecovery = recovery.report;
-      await this.#recoveryLog
-        ?.record(recovery.report)
-        .catch((error: unknown) =>
-          print(`[recovery] its report was not kept: ${String(error)}`)
-        );
       this.#delivery.wake();
       this.#sweepLater();
     } catch (error) {
@@ -1230,12 +1216,11 @@ export class Engine {
     }
     await close(() => this.#scopes.flushPendingCleanup());
     this.#unwatchRecords();
+    await close(() => this.#executions.flush());
     await close(() => this.#records.close());
     await close(() => this.#runs.close());
     await close(() => this.triggers.close());
     await close(() => this.#automationStore.close());
-    await close(() => this.#executions.flush());
-    await close(() => this.#executionStore.close());
     await close(() => this.interactions.close());
     await close(() => this.workspaces.close());
     await close(() => this.sandboxes.close());

@@ -4,7 +4,6 @@ import {
   type AuditFilter,
   type AuditState,
   runModule,
-  scopedGaps,
   scopedRuns,
 } from "~/shared/audit";
 import { ArtifactSaves } from "./artifact-saves";
@@ -99,7 +98,7 @@ export function ModulesAudit({ tab }: { tab: AuditTab }) {
           Reconnecting to the run store… The last activity received stays shown.
         </p>
       )}
-      <RetentionNotice gaps={scopedGaps(state, filter)} names={names} />
+      <RetentionNotice moduleId={moduleId} retention={state.retention} />
       {tab === "dashboard" && <Dashboard names={names} runs={runs} />}
       {tab === "calls" && <Calls names={names} runs={runs} />}
       {tab === "workflows" && <WorkflowRuns names={names} runs={runs} />}

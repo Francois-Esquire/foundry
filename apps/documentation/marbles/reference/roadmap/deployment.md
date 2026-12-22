@@ -55,7 +55,7 @@ What already supports these targets:
   record what they last saw in the trigger store, so a poll in another
   process works.
 - Storage is an interface per thing the engine keeps: `RunStore`,
-  `ExecutionStore`, `TriggerStore`, `AutomationStore` and `UsageStore`, each
+  `TriggerStore`, `AutomationStore` and `UsageStore`, each
   with an in-memory implementation and one in the Marbles database (SQLite).
   `@foundry/workflows`
   ships `ExecutionCoordinator` over `ExecutionRepository` and `RunJournal`

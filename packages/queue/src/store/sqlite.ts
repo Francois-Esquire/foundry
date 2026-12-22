@@ -30,6 +30,7 @@ import {
   type Job,
   type JobId,
   type Run,
+  type RunEntryInput,
   type RunFilter,
   type RunId,
   StoreError,
@@ -41,6 +42,7 @@ import { QueueStore, type QueueStoreService, type QueueWrite } from "./index";
 import {
   queueJobs,
   queuePools,
+  queueRunEntries,
   queueRuns,
   queueSuspensions,
   queueWatermarks,
@@ -91,6 +93,82 @@ const upsert = async <Table extends SQLiteTable>(
       .values(batch)
       .onConflictDoUpdate({ set, target: [...target] });
   }
+};
+
+const maxPositionsIn = async (
+  transaction: QueueTransaction,
+  scope: string,
+  runIds: readonly RunId[],
+  maxParameters: number
+) => {
+  const found = new Map<RunId, number>();
+  for (const batch of rowBatches(runIds, 1, maxParameters, 1)) {
+    const rows = await transaction
+      .select({
+        position: sql<number>`coalesce(max(${queueRunEntries.position}), 0)`,
+        runId: queueRunEntries.runId,
+      })
+      .from(queueRunEntries)
+      .where(
+        and(
+          eq(queueRunEntries.scope, scope),
+          inArray(queueRunEntries.runId, batch)
+        )
+      )
+      .groupBy(queueRunEntries.runId);
+    for (const row of rows) {
+      found.set(row.runId, Number(row.position));
+    }
+  }
+  return found;
+};
+
+const writeRunEntries = async (
+  transaction: QueueTransaction,
+  scope: string,
+  entries: readonly RunEntryInput[] | undefined,
+  maxParameters: number
+) => {
+  if (entries === undefined || entries.length === 0) {
+    return;
+  }
+  const unpositionedRuns = [
+    ...new Set(
+      entries
+        .filter((entry) => entry.position === undefined)
+        .map((entry) => entry.runId)
+    ),
+  ];
+  const maxByRun =
+    unpositionedRuns.length > 0
+      ? await maxPositionsIn(
+          transaction,
+          scope,
+          unpositionedRuns,
+          maxParameters
+        )
+      : new Map<RunId, number>();
+  const resolved = new Map<string, typeof queueRunEntries.$inferInsert>();
+  for (const entry of entries) {
+    const last = maxByRun.get(entry.runId) ?? 0;
+    const position = entry.position ?? last + 1;
+    maxByRun.set(entry.runId, Math.max(last, position));
+    resolved.set(`${entry.runId}\0${entry.entryId}`, {
+      body: entry.body,
+      entryId: entry.entryId,
+      position,
+      runId: entry.runId,
+      scope,
+    });
+  }
+  await upsert(
+    transaction,
+    queueRunEntries,
+    [queueRunEntries.scope, queueRunEntries.runId, queueRunEntries.entryId],
+    [...resolved.values()],
+    ["body", "position"],
+    maxParameters
+  );
 };
 
 const writeRecords = async (
@@ -160,11 +238,16 @@ const writeRecords = async (
     ["limit", "state"],
     maxParameters
   );
+  await writeRunEntries(transaction, scope, write.runEntries, maxParameters);
 };
 
 const remove = async (
   transaction: QueueTransaction,
-  table: typeof queueJobs | typeof queueRuns | typeof queueSuspensions,
+  table:
+    | typeof queueJobs
+    | typeof queueRunEntries
+    | typeof queueRuns
+    | typeof queueSuspensions,
   column: SQLiteColumn,
   scope: string,
   ids: readonly string[] | undefined,
@@ -189,6 +272,14 @@ const deleteRecords = async (
     queueSuspensions.id,
     scope,
     write.deleteSuspensions,
+    maxParameters
+  );
+  await remove(
+    transaction,
+    queueRunEntries,
+    queueRunEntries.runId,
+    scope,
+    write.deleteRuns,
     maxParameters
   );
   await remove(
@@ -562,6 +653,24 @@ export const makeSqliteQueueStore = (
         .where(eq(queuePools.scope, scope));
       return rows.map(toConcurrencyPool);
     }),
+    listRunEntries: (runId) =>
+      run(async () =>
+        database
+          .select({
+            body: queueRunEntries.body,
+            entryId: queueRunEntries.entryId,
+            position: queueRunEntries.position,
+            runId: queueRunEntries.runId,
+          })
+          .from(queueRunEntries)
+          .where(
+            and(
+              eq(queueRunEntries.scope, scope),
+              eq(queueRunEntries.runId, runId)
+            )
+          )
+          .orderBy(asc(queueRunEntries.position), asc(queueRunEntries.entryId))
+      ),
     listRuns: (filter = {}) =>
       run(async () => {
         const conditions = buildRunFilterConditions(scope, filter);

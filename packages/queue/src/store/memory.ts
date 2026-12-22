@@ -3,7 +3,10 @@ import {
   type ConcurrencyPool,
   type Job,
   type Run,
+  type RunEntry,
+  type RunEntryInput,
   type RunFilter,
+  type RunId,
   type Suspension,
   WriteConflictError,
 } from "../domain";
@@ -13,6 +16,7 @@ import { QueueStore, type QueueStoreService, type QueueWrite } from "./index";
 interface Records {
   readonly jobs: ReadonlyMap<string, Job>;
   readonly pools: ReadonlyMap<string, ConcurrencyPool>;
+  readonly runEntries: ReadonlyMap<RunId, ReadonlyMap<string, RunEntry>>;
   readonly runs: ReadonlyMap<string, Run>;
   readonly suspensions: ReadonlyMap<string, Suspension>;
   readonly watermark: number;
@@ -47,12 +51,77 @@ const without = <T>(
   return next;
 };
 
+const maxEntryPosition = (
+  entries: ReadonlyMap<string, RunEntry> | undefined
+): number => {
+  let max = 0;
+  if (entries === undefined) {
+    return max;
+  }
+  for (const entry of entries.values()) {
+    if (entry.position > max) {
+      max = entry.position;
+    }
+  }
+  return max;
+};
+
+const upsertRunEntries = (
+  current: ReadonlyMap<RunId, ReadonlyMap<string, RunEntry>>,
+  entries: readonly RunEntryInput[] | undefined
+): ReadonlyMap<RunId, ReadonlyMap<string, RunEntry>> => {
+  if (entries === undefined || entries.length === 0) {
+    return current;
+  }
+  const next = new Map(current);
+  const touched = new Map<RunId, Map<string, RunEntry>>();
+  const maxByRun = new Map<RunId, number>();
+  for (const entry of entries) {
+    let bucket = touched.get(entry.runId);
+    if (bucket === undefined) {
+      const existing = next.get(entry.runId);
+      bucket = new Map(existing);
+      touched.set(entry.runId, bucket);
+      next.set(entry.runId, bucket);
+      maxByRun.set(entry.runId, maxEntryPosition(existing));
+    }
+    const last = maxByRun.get(entry.runId) ?? 0;
+    const position = entry.position ?? last + 1;
+    maxByRun.set(entry.runId, Math.max(last, position));
+    bucket.set(entry.entryId, {
+      body: entry.body,
+      entryId: entry.entryId,
+      position,
+      runId: entry.runId,
+    });
+  }
+  return next;
+};
+
+const withoutRunEntries = (
+  current: ReadonlyMap<RunId, ReadonlyMap<string, RunEntry>>,
+  runIds: readonly RunId[] | undefined
+): ReadonlyMap<RunId, ReadonlyMap<string, RunEntry>> => {
+  if (runIds === undefined || runIds.length === 0) {
+    return current;
+  }
+  const next = new Map(current);
+  for (const runId of runIds) {
+    next.delete(runId);
+  }
+  return next;
+};
+
 const applied = (current: Records, write: QueueWrite): Records => ({
   jobs: without(
     upsert(current.jobs, write.jobs, (job) => job.id),
     write.deleteJobs
   ),
   pools: upsert(current.pools, write.pools, (pool) => pool.name),
+  runEntries: withoutRunEntries(
+    upsertRunEntries(current.runEntries, write.runEntries),
+    write.deleteRuns
+  ),
   runs: without(
     upsert(current.runs, write.runs, (run) => run.id),
     write.deleteRuns
@@ -73,6 +142,7 @@ export const makeMemoryQueueStore: Effect.Effect<QueueStoreService> =
     Ref.make<Records>({
       jobs: new Map(),
       pools: new Map(),
+      runEntries: new Map(),
       runs: new Map(),
       suspensions: new Map(),
       watermark: 0,
@@ -128,6 +198,13 @@ export const makeMemoryQueueStore: Effect.Effect<QueueStoreService> =
             )
           ),
         listPools: read((current) => [...current.pools.values()]),
+        listRunEntries: (runId) =>
+          read((current) =>
+            [...(current.runEntries.get(runId)?.values() ?? [])].sort(
+              (a, b) =>
+                a.position - b.position || compareIds(a.entryId, b.entryId)
+            )
+          ),
         listRuns: (filter = {}) =>
           read((current) => {
             const matched = [...current.runs.values()].filter((run) =>

@@ -28,7 +28,6 @@ import { DatabaseSessionStore } from "~/database/sessions";
 import { workspaceStores } from "~/database/stores";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
 import { WorkspaceRegistry } from "~/database/workspaces";
-import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { stateDatabase } from "~/layout";
 import { readStatus } from "~/process/status";
 import { workspaceState } from "~/state/workspace";
@@ -48,7 +47,6 @@ function changeTasks<T>(
     writeAsHost(state, async (database) => {
       const records = new DatabaseWorkspaceRecords({
         database,
-        liveness: NODE_OWNER_LIVENESS,
         scope,
       });
       try {

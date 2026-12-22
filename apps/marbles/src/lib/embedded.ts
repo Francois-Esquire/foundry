@@ -41,7 +41,6 @@ export type {
   ObservationStatus,
   PoolConfig,
   PoolStats,
-  RetentionGap,
   ToolCallObservation,
 } from "~/lib/executions";
 export type { ExecutionStatus } from "~/lib/executions/statuses";
@@ -49,8 +48,6 @@ export {
   EXECUTION_STATUSES,
   SETTLED_EXECUTION_STATUSES,
 } from "~/lib/executions/statuses";
-export type { ExecutionStore } from "~/lib/executions/store";
-export { MemoryExecutionStore } from "~/lib/executions/store";
 export type { OwnerLiveness } from "~/lib/recovery/liveness";
 export { PORTABLE_OWNER_LIVENESS } from "~/lib/recovery/liveness";
 export type { Launched, LaunchOptions } from "~/lib/runs";
@@ -90,18 +87,20 @@ export type {
 } from "./events/source";
 export type {
   ClaimResult,
-  DeliveryRecord,
   DeliveryStore,
   DeliveryTarget,
   FailedDelivery,
+  Lease,
+  LeaseResult,
+  MemoryScopeOptions,
   ObserverDeclaration,
-  ObserverDelivery,
   ObserverDeliveryStatus,
   ObserverKey,
+  ObserverStatus,
   ObserverSummary,
   OutcomeInput,
   PersistedObserver,
 } from "./events/store";
-export { MemoryDeliveryStore } from "./events/store";
+export { DEFAULT_LEASE_TTL_MS, MemoryDeliveryStore } from "./events/store";
 export type { RunQuery, RunView } from "./managers/runs";
 export type { ActivityRecord, ActivityStore } from "./sandbox/activities";

@@ -33,14 +33,12 @@ workspace this machine has run, and says which of them the process hosts.
                           every workspace's tasks, by workspace id, with each
                           change they committed and which observers completed it;
                           and, by workspace id, its workflow Runs, Execution Runs
-                          and their observations, retention gaps, each schedule's
-                          cursor and occurrences, each monitor's state, the
-                          triggers agents created, each agent turn's usage, its
+                          and their observations (as queue run entries), each schedule
+                          (including agent-created automations), cursor, and occurrence,
+                          each monitor's state, each agent turn's usage, its
                           artifact and sandbox records, its agent grants, the
-                          approvals waiting in the feed, its harness activities
-                          (`marbles_harness_activities`, indexed by workspace
-                          scope with `run_id` and `status`),
-                          and which engine delivers its task changes; and the
+                          approvals waiting in the feed, and which engine
+                          delivers its task changes; and the
                           machine's and each workspace's provider configuration,
                           with the key instance identities are digested with.
                           Readable by its owner only (mode 0600), as provider
@@ -146,27 +144,30 @@ with no Marbles process running makes and migrates the database under
 
 Every change event a workspace's stores commit (its tasks, workflow Runs,
 artifacts, sandbox containers, agent sessions and workspace catalogue) that
-matches at least one persisted observer in `marbles_observers` is written as one
-JSON-shaped delivery record in `marbles_deliveries` in the same transaction as
-the change. The record holds the event, a `receivers` array of scopes, an
-`accepted` array of scopes that have finished with it, and per-observer delivery
-state. There is never a second copy of an event, and an observer added after an
-event was recorded gets nothing for that event. Once all of a scope's observers are done with an event, that scope is added to
+matches at least one persisted observer in `marbles_observers` is written as
+normalized rows across `marbles_events` (one row per event with an explicit
+`sequence` ordering column), `marbles_event_receivers` (one row per receiving
+scope and state), and `marbles_event_deliveries` (one row per observer) in the
+same transaction as the change. There is never a second copy of an event, and
+an observer added after an event was recorded gets nothing for that event. Once
+all of a scope's observers are done with an event, that receiver row moves to
 `accepted`; when every receiver has accepted and no observer failed for good,
-the row is deleted immediately. Calling `event.propagate()` adds the nearest
-enclosing registered workspace (found by comparing whole path segments on real
-paths from `marbles_workspaces`) to `receivers` on that same row as soon as it
-is called, deduplicating by receiver so retries never redeliver. If that
-workspace is not running, it remains on the row until its next start, and
-periodic cleanup drops receivers that remain undelivered after seven days.
+the event, receiver, and delivery rows are deleted immediately. Calling
+`event.propagate()` adds a receiver row for the nearest enclosing registered
+workspace (found by comparing whole path segments on real paths from
+`marbles_workspaces`) on that same event as soon as it is called, deduplicating
+by receiver so retries never redeliver. If that workspace has never synced its
+observers (`marbles_observer_scopes`), its receiver row stays `unassigned`
+until its next start, and periodic cleanup drops receivers that remain
+undelivered after seven days.
 
 One engine delivers a workspace's events to its observers at a time: the
-one whose claim the workspace's row of `marbles_delivery_claims` holds,
-from its start until it stops. A claim is a transaction that reads the row
-and takes it; a claim whose process has exited holds nothing. A second
-host of the same workspace reads and writes the workspace, prints
-`[observe] not delivering here`, and takes delivery over within a second of the
-first letting go.
+one holding the workspace's active lease row in `marbles_delivery_leases`,
+renewed on a heartbeat while it runs and released when it stops. If the holder
+disappears without releasing, its lease expires after `leaseTtlMs` (default 30
+seconds) so another process or machine can take over. A second host of the same
+workspace reads and writes the workspace, prints `[observe] not delivering
+here`, and takes delivery over once the first releases or its lease expires.
 
 Each observer runs independently over its own async generator, up to
 `concurrency` calls at a time (default `1`). Each attempt is recorded before the
@@ -209,13 +210,12 @@ tags are JSON and keep such characters.
 ### Sessions
 
 A workspace's agent sessions live in the Marbles database, scoped by the
-workspace id: the `@foundry/agents` session tables, and Marbles' own
-`marbles_session_revisions`, one row per session record with a revision
-that every change to the session raises, written in the same transaction.
-A message moved to another session raises both. A session's row starts
-when its record is put, even if messages were written under its id first. Usage
-recovery, `marbles sessions` and `status` list a workspace's sessions
-through it. Detaching a workspace keeps them. A `sessions/` directory left
+workspace id, in the `@foundry/agents` session tables. Each session record
+carries a `revision` column in `agent_sessions` that every session or message
+write raises in the same transaction. A message moved to another session raises
+both. A session row starts when its record is put, even if messages were written
+under its id first. Usage recovery, `marbles sessions` and `status` list a
+workspace's sessions from `agent_sessions`. Detaching a workspace keeps them. A `sessions/` directory left
 in a workspace's directory by an earlier Marbles is ignored, not imported,
 and left as it is, like `tasks.json`. Its sessions behave as if their files
 had been removed: they are not listed; a session a suspended run or a host
@@ -283,7 +283,7 @@ execution can still finish even when its output cannot be saved.
 
 ### Run records
 
-What Marbles keeps beside each Run (`marbles_workflow_runs`) contains:
+What Marbles keeps in each Run's checkpoint (`queue_runs`) contains:
 
 - **ledger**: what each step opened, by step path and call position. The
   session a step's first `agent.session` returned, the sandbox its first
@@ -390,17 +390,16 @@ database start it once. `run.enqueue(target, input, { key })` with a step, a
 workflow or a name, and `marbles trigger <name> --async --key <key>` launch
 with the key as the `source`.
 
-`get`, `list` and `gaps` on `engine.executions` answer from the engine at
+`get` and `list` on `engine.executions` answer from the engine at
 once: what it changed, and what it last read of other processes' runs, at
 start or at the latest `subscribe`. Subscribing reads the database again,
 so a fresh subscription's snapshot carries what other processes wrote or
 pruned since; their changes are not announced between subscriptions.
 
 Pruning removes a settled run's own files (a workflow's Run and output
-journal) before its record. A failure, or an exit in between, leaves the
-settled record for a later prune to retry. Each removal and its scope's
-retention gap are written in one transaction, so two processes pruning at
-once never count one removal twice.
+journal) before its queue job. A failure, or an exit in between, leaves the
+settled record for a later prune to retry. Deleting the queue job removes
+the run and its observations together.
 
 When a workflow's Run suspends or resumes, its Execution Run's status is
 written in the Run's own commit. A settle is written by the engine after

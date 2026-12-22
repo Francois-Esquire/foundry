@@ -128,19 +128,76 @@ export class MemorySessionStore implements SessionStore {
 
   #apply({ expectedRevision, messages, sessions }: Copied): void {
     if (expectedRevision !== undefined) {
-      for (const [sessionId, expected] of expectedRevision) {
-        const current = this.#sessions.get(sessionId);
-        const actual = current === undefined ? null : (current.revision ?? 0);
-        if (actual !== expected) {
-          throw new SessionRevisionError(sessionId, expected, actual);
-        }
+      this.#checkRevisions(expectedRevision);
+    }
+    const putSessionIds = this.#putSessions(sessions);
+    const touched = this.#putMessages(messages);
+    this.#raiseTouched(touched, putSessionIds);
+  }
+
+  #checkRevisions(
+    expectedRevision: readonly (readonly [string, number | null])[]
+  ): void {
+    for (const [sessionId, expected] of expectedRevision) {
+      const current = this.#sessions.get(sessionId);
+      const actual = current === undefined ? null : (current.revision ?? 0);
+      if (actual !== expected) {
+        throw new SessionRevisionError(sessionId, expected, actual);
       }
     }
+  }
+
+  #putSessions(sessions: readonly SessionRecord[]): ReadonlySet<string> {
+    const unique = new Map<string, SessionRecord>();
     for (const session of sessions) {
-      this.#sessions.set(session.id, session);
+      unique.set(session.id, session);
     }
+    for (const [id, session] of unique) {
+      const existing = this.#sessions.get(id);
+      this.#sessions.set(
+        id,
+        existing === undefined
+          ? session
+          : {
+              ...session,
+              revision: Math.max(
+                session.revision ?? 0,
+                (existing.revision ?? 0) + 1
+              ),
+            }
+      );
+    }
+    return new Set(unique.keys());
+  }
+
+  #putMessages(messages: readonly SessionMessage[]): ReadonlySet<string> {
+    const touched = new Set<string>();
     for (const message of messages) {
+      const previousOwner = this.#owners.get(message.id);
+      if (previousOwner !== undefined && previousOwner !== message.sessionId) {
+        touched.add(previousOwner);
+      }
+      touched.add(message.sessionId);
       this.#put(message);
+    }
+    return touched;
+  }
+
+  #raiseTouched(
+    touched: ReadonlySet<string>,
+    putSessionIds: ReadonlySet<string>
+  ): void {
+    for (const sessionId of touched) {
+      if (putSessionIds.has(sessionId)) {
+        continue;
+      }
+      const existing = this.#sessions.get(sessionId);
+      if (existing !== undefined) {
+        this.#sessions.set(sessionId, {
+          ...existing,
+          revision: (existing.revision ?? 0) + 1,
+        });
+      }
     }
   }
 

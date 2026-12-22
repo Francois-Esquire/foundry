@@ -64,10 +64,19 @@ export interface DispatchTarget {
   readonly pool?: string;
 }
 
+export interface ScheduleLinks {
+  readonly agentId?: string;
+  readonly runId?: string;
+  readonly sessionId?: string;
+  readonly source?: string;
+  readonly tags?: Readonly<Record<string, string>>;
+}
+
 export interface Schedule {
   readonly cadence: Cadence;
   readonly createdAt: Instant;
   readonly id: ScheduleId;
+  readonly links?: ScheduleLinks;
   readonly misfire: MisfirePolicy;
   readonly overlap: OverlapPolicy;
   readonly state: "active" | "paused";
@@ -77,6 +86,7 @@ export interface Schedule {
 export interface RegisterScheduleInput {
   readonly cadence: Cadence;
   readonly id: ScheduleId;
+  readonly links?: ScheduleLinks;
   readonly misfire?: MisfirePolicy;
   readonly overlap?: OverlapPolicy;
   readonly state?: Schedule["state"];

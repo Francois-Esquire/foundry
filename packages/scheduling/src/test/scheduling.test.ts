@@ -1243,12 +1243,21 @@ describe("an app using the promise client", () => {
       throw new Error("listener broke");
     });
     try {
+      const links = {
+        agentId: "ag-report",
+        runId: "rn-report",
+        sessionId: "se-report",
+        source: "automation",
+        tags: { definition: "weekly" },
+      };
       const registered = await client.register({
         cadence: every(3_600_000),
         id: "report",
+        links,
         state: "paused",
         target,
       });
+      expect(registered.links, "registered links").toEqual(links);
       expect(await client.list(), "listed").toEqual([registered]);
       expect(await client.get("report"), "read").toEqual(registered);
       const triggered = await client.triggerNow("report");
@@ -1259,8 +1268,12 @@ describe("an app using the promise client", () => {
       expect((await client.cursor("report"))?.activeJobId, "active job").toBe(
         `job:${triggered.id}`
       );
-      expect((await client.resume("report")).state, "resumed").toBe("active");
-      expect((await client.pause("report")).state, "paused").toBe("paused");
+      const resumed = await client.resume("report");
+      expect(resumed.state, "resumed").toBe("active");
+      expect(resumed.links, "resumed keeps links").toEqual(links);
+      const paused = await client.pause("report");
+      expect(paused.state, "paused").toBe("paused");
+      expect(paused.links, "paused keeps links").toEqual(links);
       expect(await client.tick(), "tick").toEqual([]);
       expect((await client.tickWithNext()).decided, "tick with next").toEqual(
         []

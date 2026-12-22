@@ -682,9 +682,11 @@ export class Launcher {
     this.#live.set(id, live);
     try {
       const value = await done;
+      await this.executions.flush();
       this.#endings.set(id, { kind: "complete", value });
       return { kind: "complete", output: null };
     } catch (error) {
+      await this.executions.flush();
       this.#endings.set(id, { error, kind: "failed" });
       const recordMessage = this.#owed.get(id)?.recordErrorMessage ?? true;
       return {

@@ -1,3 +1,4 @@
+import type { JsonValue } from "@foundry/lib/json";
 import {
   index,
   integer,
@@ -106,9 +107,29 @@ export const queueWatermarks = sqliteTable(
   (table) => [primaryKey({ columns: [table.scope] })]
 );
 
+export const queueRunEntries = sqliteTable(
+  "queue_run_entries",
+  {
+    body: text("body", { mode: "json" }).$type<JsonValue>().notNull(),
+    entryId: text("entry_id").notNull(),
+    position: integer("position").notNull(),
+    runId: text("run_id").$type<RunId>().notNull(),
+    scope: text("scope").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.scope, table.runId, table.entryId] }),
+    index("queue_run_entries_scope_run_position").on(
+      table.scope,
+      table.runId,
+      table.position
+    ),
+  ]
+);
+
 export const queueTables = [
   queueJobs,
   queueRuns,
+  queueRunEntries,
   queueSuspensions,
   queuePools,
   queueWatermarks,

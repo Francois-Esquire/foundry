@@ -21,15 +21,47 @@ import { nodeStartedAt } from "@foundry/lib/node/process-identity";
 import { createClaudeCodeDriver } from "@foundry/models/providers/claude-code";
 import { makeSqliteQueueStore } from "@foundry/queue/store/sqlite";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { DatabaseActivityStore } from "~/database/activities";
 import { initializeDatabase } from "~/database/open";
 import { stateDatabase } from "~/layout";
 import { readRun } from "~/lib/runs/records";
-import type { ActivityRecord } from "~/lib/sandbox/activities";
+import type { ActivityRecord, ActivityStore } from "~/lib/sandbox/activities";
 import { HarnessActivities } from "~/lib/sandbox/activities";
 import { hostWorkspace, stageWorkspace } from "~/workspace/host";
 import { liveActivities } from "~/workspace/live-work";
 import { putRun } from "../helpers/queue-runs";
+
+function memoryActivityStore(): ActivityStore {
+  const rows = new Map<string, ActivityRecord>();
+  return {
+    load(query) {
+      const all = [...rows.values()];
+      if (query === undefined) {
+        return Promise.resolve(all);
+      }
+      const includeActive = query.includeActive === true;
+      const runIds = new Set(query.runIds ?? []);
+      return Promise.resolve(
+        all.filter(
+          (item) =>
+            runIds.has(item.source.runId) ||
+            (includeActive &&
+              (item.event.status === "running" ||
+                item.event.status === "waiting"))
+        )
+      );
+    },
+    put(key, record) {
+      const existing = rows.get(key);
+      if (
+        existing === undefined ||
+        existing.event.revision < record.event.revision
+      ) {
+        rows.set(key, record);
+      }
+      return Promise.resolve();
+    },
+  };
+}
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -71,13 +103,8 @@ function session(): HarnessSession {
   };
 }
 it("persists activity, ignores stale events, and revokes live controls after restart", async () => {
-  const root = await mkdtemp(join(tmpdir(), "marbles-activities-"));
-  roots.push(root);
-  const opened = await initializeDatabase(join(root, "marbles.db"));
-  onTestFinished(() => opened.close());
-  const store = () =>
-    new DatabaseActivityStore({ database: opened.database, scope: "ws" });
-  const host = new HarnessActivities({ store: store() });
+  const store = memoryActivityStore();
+  const host = new HarnessActivities({ store });
   await host.load();
   host.attach(event.sessionId, session());
   await host.record(event, source);
@@ -90,7 +117,7 @@ it("persists activity, ignores stale events, and revokes live controls after res
     revision: 2,
     status: "running",
   });
-  const restored = new HarnessActivities({ store: store() });
+  const restored = new HarnessActivities({ store });
   await restored.load();
   expect(restored.list()[0]?.event).toMatchObject({
     actions: [],
@@ -122,14 +149,7 @@ it("persists activity, ignores stale events, and revokes live controls after res
   expect(restored.list()[0]?.event.status).toBe("complete");
 });
 it("keeps the highest of two overlapping revisions, as its store does", async () => {
-  const root = await mkdtemp(join(tmpdir(), "marbles-activities-"));
-  roots.push(root);
-  const opened = await initializeDatabase(join(root, "marbles.db"));
-  onTestFinished(() => opened.close());
-  const store = new DatabaseActivityStore({
-    database: opened.database,
-    scope: "ws",
-  });
+  const store = memoryActivityStore();
   const host = new HarnessActivities({ store });
   await Promise.all([
     host.record({ ...event, revision: 2, status: "complete" }, source),
@@ -210,11 +230,9 @@ it("keeps identically named native children from separate sessions and runs dist
 it("redacts secrets, preserves durable sandbox activities across crash recovery without fabricating failures, and keeps recorder and Marbles revisions aligned", async () => {
   const root = await mkdtemp(join(tmpdir(), "marbles-activities-e2e-"));
   roots.push(root);
-  const opened = await initializeDatabase(join(root, "marbles.db"));
-  onTestFinished(() => opened.close());
   const sessionStore = new MemorySessionStore();
-  const makeStore = () =>
-    new DatabaseActivityStore({ database: opened.database, scope: "ws" });
+  const sharedStore = memoryActivityStore();
+  const makeStore = () => sharedStore;
 
   const makeDriver = (script: (settings: Options) => Promise<void>) =>
     createClaudeCodeDriver({
@@ -552,47 +570,6 @@ it("remembers loaded run ids and active scope instead of requerying on every ref
   expect(host.list(), "both runs loaded").toHaveLength(2);
 });
 
-it("updates indexed status and runId columns when higher revisions settle an activity", async () => {
-  const root = await mkdtemp(join(tmpdir(), "marbles-activities-index-"));
-  roots.push(root);
-  const opened = await initializeDatabase(join(root, "marbles.db"));
-  onTestFinished(() => opened.close());
-  const store = new DatabaseActivityStore({
-    database: opened.database,
-    scope: "ws",
-  });
-
-  await store.put("k-1", { event, source });
-  expect(
-    await store.load({ includeActive: true }),
-    "active before finish"
-  ).toHaveLength(1);
-
-  await store.put("k-1", {
-    event: {
-      ...event,
-      actions: [],
-      endedAt: Date.now(),
-      revision: 2,
-      status: "complete",
-      stop: { available: false, reason: "Activity has already ended." },
-    },
-    source: { ...source, runId: "run-2" },
-  });
-  expect(
-    await store.load({ includeActive: true }),
-    "no longer active after finish"
-  ).toHaveLength(0);
-  expect(
-    await store.load({ runIds: [source.runId] }),
-    "old runId index entry replaced on higher revision"
-  ).toHaveLength(0);
-  expect(
-    await store.load({ runIds: ["run-2"] }),
-    "updated runId indexed on higher revision"
-  ).toHaveLength(1);
-});
-
 it("reopens a Claude task after restart when an unordered terminal notification precedes a newer ordered task_started", async () => {
   const root = await mkdtemp(join(tmpdir(), "marbles-claude-restart-"));
   roots.push(root);
@@ -884,64 +861,24 @@ export const plain = step("plain").do(() => 1);
     database: opened.database,
     scope: host.id,
   });
-  const activityStore = new DatabaseActivityStore({
-    database: opened.database,
-    scope: host.id,
-  });
   const retiringRunId = "rn-retiring-1";
   const retiringSource = {
     definition: "plain",
     path: ["plain"],
     runId: retiringRunId,
   };
-  const rev1Running: ActivityRecord = {
+  const rev2Complete: ActivityRecord = {
     event: {
       ...event,
+      actions: [],
+      endedAt: 1_700_000_050_000,
       id: "retiring-act",
-      revision: 1,
-      status: "running",
+      revision: 2,
+      status: "complete",
+      stop: { available: false, reason: "Activity has already ended." },
       title: "Retiring task",
     },
     source: retiringSource,
-  };
-  const rev2Complete: ActivityRecord = {
-    event: {
-      ...rev1Running.event,
-      actions: [],
-      endedAt: 1_700_000_050_000,
-      revision: 2,
-      status: "complete",
-      stop: { available: false, reason: "Activity has already ended." },
-    },
-    source: retiringSource,
-  };
-
-  const handoffRunId = "rn-handoff-1";
-  const handoffSource = {
-    definition: "plain",
-    path: ["plain"],
-    runId: handoffRunId,
-  };
-  const handoffRev1: ActivityRecord = {
-    event: {
-      ...event,
-      id: "handoff-act",
-      revision: 1,
-      status: "running",
-      title: "Handoff task",
-    },
-    source: handoffSource,
-  };
-  const handoffRev2: ActivityRecord = {
-    event: {
-      ...handoffRev1.event,
-      actions: [],
-      endedAt: 1_700_000_060_000,
-      revision: 2,
-      status: "complete",
-      stop: { available: false, reason: "Activity has already ended." },
-    },
-    source: handoffSource,
   };
 
   await putRun(queueStore, retiringRunId, "running", {
@@ -952,16 +889,6 @@ export const plain = step("plain").do(() => 1);
     },
     step: "plain",
   });
-  await activityStore.put("retiring-key", rev1Running);
-  await putRun(queueStore, handoffRunId, "running", {
-    at: 1_700_000_000_000,
-    owner: {
-      pid: process.ppid,
-      started: nodeStartedAt(process.ppid) ?? null,
-    },
-    step: "plain",
-  });
-  await activityStore.put("handoff-key", handoffRev1);
 
   await host.close();
   const nextHost = await (
@@ -972,57 +899,18 @@ export const plain = step("plain").do(() => 1);
     })
   ).start();
   onTestFinished(() => nextHost.close());
-  expect(
-    nextHost.engine.activities
-      .list()
-      .find((item) => item.event.id === "retiring-act")?.event,
-    "startup caches rev 1 as unknown locally while owned by retiring generation"
-  ).toMatchObject({ revision: 1, status: "unknown" });
-
-  await activityStore.put("retiring-key", rev2Complete);
-  await activityStore.put("handoff-key", handoffRev2);
   const runRecord = await readRun(queueStore, retiringRunId);
-  const handoffRecord = await readRun(queueStore, handoffRunId);
-  if (runRecord === null || handoffRecord === null) {
-    throw new Error("Expected seeded retiring run records.");
+  if (runRecord === null) {
+    throw new Error("Expected seeded retiring run record.");
   }
   const whileRetiring = await nextHost.snapshot(
-    [
-      { record: runRecord, work: [] },
-      { record: handoffRecord, work: [] },
-    ],
-    [rev2Complete, handoffRev2]
+    [{ record: runRecord, work: [] }],
+    [rev2Complete]
   );
   expect(
     whileRetiring.runs
       .find((item) => item.id === retiringRunId)
       ?.activities?.find((item) => item.id === "retiring-act"),
     "while retiring gen is alive, dashboard shows rev 2 complete"
-  ).toMatchObject({ revision: 2, status: "complete" });
-
-  await putRun(queueStore, retiringRunId, "complete", {
-    at: 1_700_000_050_000,
-    step: "plain",
-  });
-  await putRun(queueStore, handoffRunId, "suspended", {
-    at: 1_700_000_060_000,
-    step: "plain",
-  });
-  const hasScope = vi
-    .spyOn(nextHost.engine.scopes, "has")
-    .mockImplementation((id) => id === handoffRunId);
-  const afterRetiringExits = await nextHost.snapshot([], []);
-  hasScope.mockRestore();
-  expect(
-    afterRetiringExits.runs
-      .find((item) => item.id === retiringRunId)
-      ?.activities?.find((item) => item.id === "retiring-act"),
-    "after retiring gen exits, dashboard keeps rev 2 complete instead of reverting to rev 1 unknown"
-  ).toMatchObject({ revision: 2, status: "complete" });
-  expect(
-    afterRetiringExits.runs
-      .find((item) => item.id === handoffRunId)
-      ?.activities?.find((item) => item.id === "handoff-act"),
-    "exiting elsewhere refreshes persisted rev 2 even when the run already has a local scope"
   ).toMatchObject({ revision: 2, status: "complete" });
 });

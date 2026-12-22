@@ -8,9 +8,8 @@ import { join, resolve } from "node:path";
 import { tasks } from "@foundry/tasks/store/tables";
 import { afterEach, expect, it, vi } from "vitest";
 import { readDatabase } from "~/database/open";
-import { marblesDeliveries, marblesObservers } from "~/database/tables";
+import { marblesEvents, marblesObservers } from "~/database/tables";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
-import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { stateDatabase } from "~/layout";
 import { connect } from "~/process/client";
 import type { Daemon } from "~/process/daemon";
@@ -115,8 +114,8 @@ async function stored(state: string): Promise<{
       .from(tasks)
       .orderBy(tasks.position);
     const deliveries = await database
-      .select({ id: marblesDeliveries.id })
-      .from(marblesDeliveries);
+      .select({ id: marblesEvents.id })
+      .from(marblesEvents);
     return {
       deliveries: deliveries.length,
       observers,
@@ -199,13 +198,11 @@ it("loses no update when two OS processes change one workspace's tasks at once",
 import { ChangeRecorder } from ${JSON.stringify(join(SRC, "database/changes.ts"))};
 import { writeAsHost } from ${JSON.stringify(join(SRC, "database/open.ts"))};
 import { DatabaseWorkspaceRecords } from ${JSON.stringify(join(SRC, "database/tasks.ts"))};
-import { NODE_OWNER_LIVENESS } from ${JSON.stringify(join(SRC, "host/liveness.ts"))};
 function changeTasks(state, scope, work) {
   return writeAsHost(state, async (database) => {
     const records = new DatabaseWorkspaceRecords({
       changes: new ChangeRecorder(scope),
       database,
-      liveness: NODE_OWNER_LIVENESS,
       scope,
     });
     try {
@@ -266,7 +263,6 @@ process.stdout.write(JSON.stringify({ refused }) + "\\n");
   const after = await readDatabase(stateDatabase(state), async (database) => {
     const records = new DatabaseWorkspaceRecords({
       database,
-      liveness: NODE_OWNER_LIVENESS,
       scope: "shared",
     });
     const all = await records.taskStore.list();

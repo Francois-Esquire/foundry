@@ -1,10 +1,8 @@
 import { basename } from "node:path";
 import type { RunId } from "@foundry/queue";
 import { Tasks } from "@foundry/tasks";
-import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { DatabaseRunStore } from "~/database/runs";
-import { marblesWorkflowRuns } from "~/database/tables";
 import { readRun, runStoreEffect } from "~/lib/runs/records";
 import { putRun } from "./helpers/queue-runs";
 import type { TestMachine } from "./helpers/records";
@@ -40,17 +38,7 @@ describe("lists past what one statement binds", () => {
     }));
     const run = { id: "rn-listed" } as const;
     await putRun(store, run.id, undefined, { step: "s" });
-    const row = () =>
-      database
-        .select({ runId: marblesWorkflowRuns.runId })
-        .from(marblesWorkflowRuns)
-        .where(
-          and(
-            eq(marblesWorkflowRuns.scope, scope),
-            eq(marblesWorkflowRuns.runId, run.id)
-          )
-        );
-    expect(await row()).toHaveLength(1);
+    expect((await runs.recorded(run.id)).session).toBe("run-session");
 
     await runStoreEffect(
       store.commit({
@@ -59,7 +47,7 @@ describe("lists past what one statement binds", () => {
     );
 
     expect(await readRun(store, run.id)).toBeNull();
-    expect(await row()).toEqual([]);
+    expect(await runs.recorded(run.id)).toEqual({ ledger: {} });
     await runs.close();
   }, 120_000);
 

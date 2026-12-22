@@ -18,23 +18,82 @@ export const marblesWorkspaces = sqliteTable("marbles_workspaces", {
   triggers: integer({ mode: "boolean" }).notNull().default(true),
 });
 
-export const marblesDeliveries = sqliteTable(
-  "marbles_deliveries",
+export const marblesEvents = sqliteTable(
+  "marbles_events",
   {
+    data: text({ mode: "json" })
+      .$type<Readonly<Record<string, unknown>>>()
+      .notNull(),
     failedAt: integer("failed_at"),
     id: text().notNull(),
-    record: text({ mode: "json" }).$type<unknown>().notNull(),
     recordedAt: integer("recorded_at").notNull(),
     scope: text().notNull(),
+    sequence: integer().primaryKey({ autoIncrement: true }),
     source: text().notNull(),
+    timestamp: text().notNull(),
+    type: text().notNull(),
   },
   (table) => [
-    primaryKey({ columns: [table.scope, table.id] }),
-    index("marbles_deliveries_scope_failed_at").on(table.scope, table.failedAt),
-    index("marbles_deliveries_source_failed_recorded").on(
+    uniqueIndex("marbles_events_scope_id").on(table.scope, table.id),
+    index("marbles_events_scope_failed_at").on(table.scope, table.failedAt),
+    index("marbles_events_source_failed_recorded").on(
       table.source,
       table.failedAt,
-      table.recordedAt
+      table.recordedAt,
+      table.sequence
+    ),
+  ]
+);
+
+export const marblesEventReceivers = sqliteTable(
+  "marbles_event_receivers",
+  {
+    eventId: text("event_id").notNull(),
+    eventScope: text("event_scope").notNull(),
+    receivedAt: integer("received_at"),
+    scope: text().notNull(),
+    state: text({ enum: ["unassigned", "assigned", "accepted"] }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.eventScope, table.eventId, table.scope] }),
+    index("marbles_event_receivers_scope_state").on(table.scope, table.state),
+    index("marbles_event_receivers_state_received_at").on(
+      table.state,
+      table.receivedAt
+    ),
+  ]
+);
+
+export const marblesEventDeliveries = sqliteTable(
+  "marbles_event_deliveries",
+  {
+    attempts: integer().notNull(),
+    eventId: text("event_id").notNull(),
+    eventScope: text("event_scope").notNull(),
+    failedAt: integer("failed_at"),
+    lastError: text("last_error"),
+    observer: text().notNull(),
+    retryAt: integer("retry_at"),
+    scope: text().notNull(),
+    source: text().notNull(),
+    status: text({
+      enum: ["pending", "running", "retry", "succeeded", "failed"],
+    }).notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.eventScope, table.eventId, table.scope, table.observer],
+    }),
+    index("marbles_event_deliveries_claim").on(
+      table.scope,
+      table.source,
+      table.observer,
+      table.status,
+      table.retryAt
+    ),
+    index("marbles_event_deliveries_scope_status").on(
+      table.scope,
+      table.status
     ),
   ]
 );
@@ -54,30 +113,6 @@ export const marblesObserverScopes = sqliteTable("marbles_observer_scopes", {
   scope: text().primaryKey(),
   syncedAt: integer("synced_at").notNull(),
 });
-
-export const marblesSessionRevisions = sqliteTable(
-  "marbles_session_revisions",
-  {
-    revision: integer().notNull(),
-    scope: text().notNull(),
-    sessionId: text("session_id").notNull(),
-  },
-  (table) => [primaryKey({ columns: [table.scope, table.sessionId] })]
-);
-
-export const marblesWorkflowRuns = sqliteTable(
-  "marbles_workflow_runs",
-  {
-    ledger: text({ mode: "json" }).$type<Record<string, unknown>>().notNull(),
-    literals: text({ mode: "json" })
-      .$type<Record<string, Record<string, unknown>>>()
-      .notNull(),
-    runId: text("run_id").notNull(),
-    scope: text().notNull(),
-    sessionId: text("session_id"),
-  },
-  (table) => [primaryKey({ columns: [table.scope, table.runId] })]
-);
 
 export const marblesMonitorStates = sqliteTable(
   "marbles_monitor_states",
@@ -114,75 +149,6 @@ export const marblesUsageFacts = sqliteTable(
   ]
 );
 
-export const marblesAutomations = sqliteTable(
-  "marbles_automations",
-  {
-    agentId: text("agent_id").notNull(),
-    at: text({ mode: "json" }).$type<unknown>().notNull(),
-    createdAt: text("created_at").notNull(),
-    enabled: integer({ mode: "boolean" }).notNull(),
-    id: text().notNull(),
-    input: text(),
-    key: text().notNull(),
-    ownerDefinition: text("owner_definition").notNull(),
-    ownerPath: text("owner_path", { mode: "json" })
-      .$type<readonly string[]>()
-      .notNull(),
-    ownerRunId: text("owner_run_id").notNull(),
-    scope: text().notNull(),
-    sessionId: text("session_id").notNull(),
-    source: text({ mode: "json" }).$type<unknown>(),
-    version: integer().notNull(),
-    workflow: text().notNull(),
-  },
-  (table) => [primaryKey({ columns: [table.scope, table.id] })]
-);
-
-export const marblesExecutions = sqliteTable(
-  "marbles_executions",
-  {
-    id: text().notNull(),
-    progress: text(),
-    revision: integer().notNull().default(0),
-    scope: text().notNull(),
-    updatedAt: text("updated_at").notNull(),
-  },
-  (table) => [primaryKey({ columns: [table.scope, table.id] })]
-);
-
-export const marblesExecutionObservations = sqliteTable(
-  "marbles_execution_observations",
-  {
-    observation: text({ mode: "json" }).$type<unknown>().notNull(),
-    observationId: text("observation_id").notNull(),
-    position: integer().notNull(),
-    runId: text("run_id").notNull(),
-    scope: text().notNull(),
-  },
-  (table) => [
-    primaryKey({
-      columns: [table.scope, table.runId, table.observationId],
-    }),
-    index("marbles_execution_observations_scope_run_position").on(
-      table.scope,
-      table.runId,
-      table.position
-    ),
-  ]
-);
-
-export const marblesExecutionGaps = sqliteTable(
-  "marbles_execution_gaps",
-  {
-    gapScope: text("gap_scope").notNull(),
-    removed: integer().notNull(),
-    scope: text().notNull(),
-    through: text().notNull(),
-    updatedAt: text("updated_at").notNull(),
-  },
-  (table) => [primaryKey({ columns: [table.scope, table.gapScope] })]
-);
-
 export const marblesProviderConfigurations = sqliteTable(
   "marbles_provider_configurations",
   {
@@ -200,37 +166,12 @@ export const marblesIdentityKeys = sqliteTable("marbles_identity_keys", {
   key: text().notNull(),
 });
 
-export const marblesHarnessActivities = sqliteTable(
-  "marbles_harness_activities",
-  {
-    key: text().notNull(),
-    record: text({ mode: "json" }).$type<unknown>().notNull(),
-    revision: integer().notNull(),
-    runId: text("run_id").notNull(),
-    scope: text().notNull(),
-    status: text().notNull(),
-  },
-  (table) => [
-    primaryKey({ columns: [table.scope, table.key] }),
-    index("marbles_harness_activities_scope_run").on(table.scope, table.runId),
-    index("marbles_harness_activities_scope_status").on(
-      table.scope,
-      table.status
-    ),
-  ]
-);
-
-export const marblesDeliveryClaims = sqliteTable("marbles_delivery_claims", {
-  ownerId: text("owner_id"),
-  ownerPid: integer("owner_pid"),
-  ownerStarted: text("owner_started"),
+export const marblesDeliveryLeases = sqliteTable("marbles_delivery_leases", {
+  claimedAt: integer("claimed_at").notNull(),
+  expiresAt: integer("expires_at").notNull(),
+  leaseId: text("lease_id").notNull(),
+  ownerId: text("owner_id").notNull(),
   scope: text().primaryKey(),
-});
-
-export const marblesRecoveries = sqliteTable("marbles_recoveries", {
-  at: text().notNull(),
-  scope: text().primaryKey(),
-  steps: text({ mode: "json" }).$type<unknown>().notNull(),
 });
 
 export const marblesResourceChanges = sqliteTable(

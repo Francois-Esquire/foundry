@@ -7,11 +7,9 @@ import { Tasks } from "@foundry/tasks";
 import { describe, expect, it } from "vitest";
 import { workspaceLines } from "~/cli/format/status";
 import { initializeDatabase } from "~/database/open";
-import { DatabaseRecoveryLog } from "~/database/recoveries";
 import { DatabaseSessionStore } from "~/database/sessions";
 import { marblesMonitorStates } from "~/database/tables";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
-import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { SOCKET_FILE, stateDatabase } from "~/layout";
 import { Channel, socketTransport } from "~/process/channel";
 import { claimProcess } from "~/process/instance";
@@ -125,7 +123,6 @@ describe("readStatus", () => {
     try {
       const records = new DatabaseWorkspaceRecords({
         database: database.database,
-        liveness: NODE_OWNER_LIVENESS,
         scope: "ws1",
       });
       expect(await records.claimDelivery()).toBeUndefined();
@@ -527,28 +524,5 @@ describe("readStatus", () => {
     expect(dirtyLines).toContain(
       "  poll failed ×3 since 2026-09-10T01:15:00.000Z: HTTP 503 Bad Gateway"
     );
-  });
-});
-
-describe("the last recovery in readStatus", () => {
-  it("is each workspace's last start's report, and none before one ran", async () => {
-    const { state } = await layout();
-    expect((await readStatus(state)).workspaces[0]?.recovery).toBeNull();
-    const report = {
-      at: "2026-09-10T02:00:00.000Z",
-      steps: [
-        { detail: "Error: busy", outcome: "failed", step: "runs" },
-      ] as const,
-    };
-    const database = await initializeDatabase(stateDatabase(state));
-    try {
-      await new DatabaseRecoveryLog({
-        database: database.database,
-        scope: "ws1",
-      }).record(report);
-    } finally {
-      database.close();
-    }
-    expect((await readStatus(state)).workspaces[0]?.recovery).toEqual(report);
   });
 });

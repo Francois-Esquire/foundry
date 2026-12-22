@@ -77,7 +77,7 @@ Source responsibilities and dependency boundaries:
   packages' own instances (models, session store, containers, artifact
   system, all required; a workspace system, which defaults to an empty
   `Workspaces` when omitted; and a store for each thing it keeps, each in
-  memory without one: `RunStore`, `ExecutionStore`, `TriggerStore`,
+  memory without one: `RunStore`, `TriggerStore`,
   `AutomationStore` and `UsageStore`) and builds the managers and everything that
   connects them itself. It owns its run scopes and its trigger state; no
   module global holds either. The workspace's tasks reach it through
@@ -106,26 +106,26 @@ Source responsibilities and dependency boundaries:
   in `@foundry/queue` from its launch. `lib/executions/index.ts` (`Executions`)
   projects the queue's Jobs and Runs into Execution Runs
   (`executionOf` in `lib/executions/record.ts`), kept current from the
-  queue's events, and keeps only what Marbles adds to a run, its
-  observations, progress and retention gaps, in an `ExecutionStore`
-  (`lib/executions/store.ts`), each write in the order it was made.
+  queue's events, holds a run's live progress in memory, and stores
+  observations as `@foundry/queue` run entries.
   Agent-created triggers are
   kept in an `AutomationStore` (`lib/automation/store.ts`) and usage facts
   in a `UsageStore` (`lib/usage/store.ts`). Agent grants, restrictions, and
   pending approvals live in `@foundry/authorization` (`SqliteAuthorizationStore`
-  in `database/stores.ts`), and harness activities in an `ActivityStore`
-  (`lib/sandbox/activities.ts`), each in memory without one. Which engine
-  delivers a workspace's events is a claim its `records` grant (`claimDelivery`,
-  the `DeliveryLease` seam); `lib/events/index.ts` (`Delivery`) runs each
-  observer independently over an async generator backed by a `DeliveryStore`
-  (`lib/events/store.ts`), recording attempts before calling handlers, retrying
-  throws and timeouts (`event.signal`) up to `retries` (default 1) with
-  step-aside and `concurrency` (default 1), supporting one-orbit-out
-  `event.propagate()` via a host-supplied `parentScope` lookup over
-  Web-standard path containment (`lib/events/paths.ts`, wired from
-  `marbles_workspaces` by `database/workspaces.ts`), deleting successful records
-  on acceptance, keeping permanently failed records for seven days, and dropping
-  undelivered propagated receivers after seven days. Provider
+  in `database/stores.ts`), and harness activities stay in memory in
+  `HarnessActivities` (`lib/sandbox/activities.ts`). Which engine delivers a
+  workspace's events is an expiring lease on the delivery store (`claimLease`,
+  `renewLease`, `releaseLease`, bridged through `records`' `DeliveryLease`
+  seam); `lib/events/index.ts` (`Delivery`) runs each observer independently
+  over an async generator backed by a `DeliveryStore` (`lib/events/store.ts`),
+  renewing its lease on a heartbeat, recording attempts before calling
+  handlers, retrying throws and timeouts (`event.signal`) up to `retries`
+  (default 1) with step-aside and `concurrency` (default 1), supporting
+  one-orbit-out `event.propagate()` via a host-supplied `parentScope` lookup
+  over Web-standard path containment (`lib/events/paths.ts`, wired from
+  `marbles_workspaces` by `database/workspaces.ts`), deleting successful event
+  rows on acceptance, keeping permanently failed records for seven days, and
+  dropping undelivered propagated receivers after seven days. Provider
   configuration, the machine's and each workspace's, and the identity key
   are kept in a `ProviderStore` (`lib/providers/store.ts`); the
   configuration reads it when the engine starts (`refresh`), not when it
@@ -180,14 +180,12 @@ Source responsibilities and dependency boundaries:
   only orders the calls (orphaned children, container rows, Runs,
   harness activities, artifact files), and keeps what each step did for
   `marbles status` (`RecoveryReport`, in `marbles_recoveries` through
-  `database/recoveries.ts`). Every owner Marbles records, of a claim, a
-  Run, an Execution Run, a container row, a lock or a background child,
-  is a `ProcessIdentity` (`@foundry/lib/process-identity`, pid and start
-  time), judged gone only by `isGone`, and never while a write
-  transaction is open: a claim judges its row's owner first and, in the
-  transaction, only checks it is still that owner (`claimJudged` in
-  `database/owner.ts`, which maps a claim row's owner columns to and from
-  a `ProcessIdentity`).
+  `database/recoveries.ts`). Every process owner Marbles records for a Run, an
+  Execution Run, a container row, a lock or a background child is a
+  `ProcessIdentity` (`@foundry/lib/process-identity`, pid and start time),
+  judged gone only by `isGone`; workspace delivery ownership instead uses an
+  expiring lease row in `marbles_delivery_leases` (`ownerId`, `leaseId`,
+  `claimedAt`, `expiresAt`) that works across machines.
   Each engine has an execution context (`lib/engine/context.ts`, backed by
   `lib/async-context/`): its
   workspace id, where its work starts (`cwd`, the root by default) and the
@@ -274,24 +272,26 @@ Source responsibilities and dependency boundaries:
   `acceptWorkspace` predicate; local hosts pass `insideState` to exclude linked
   workspace directories (and operational callers such as `status` and
   `resolveWorkspaceTarget` apply `insideState` directly).
-  Other stores include `changes.ts`, a workspace's transactional delivery store:
-  persisted observers (`marbles_observers`) and JSON-shaped event delivery
-  records (`marbles_deliveries`), one per event holding `event`, `receivers`,
-  `accepted`, and per-observer delivery state. Every store below records its
-  events there through one `ChangeRecorder` per workspace, called by the
-  store's `onCommit` hook on the transaction it is handed, so a change
-  and its delivery record commit together and wake delivery in this process.
-  `tasks.ts` is a workspace's tasks: the package's `SqliteTaskStore` scoped by
-  the workspace id, and the records (`DatabaseWorkspaceRecords`) that own the
-  workspace's recorder and delivery store.
+  Other stores include `changes.ts`, a workspace's normalized delivery store
+  (`DatabaseDeliveryStore`): persisted observers (`marbles_observers`), synced
+  scopes (`marbles_observer_scopes`), expiring scope delivery leases
+  (`marbles_delivery_leases`), and normalized event delivery rows
+  (`marbles_events` with explicit monotonic `sequence` ordering,
+  `marbles_event_receivers`, and `marbles_event_deliveries`). Every delivery
+  store operation runs as a single conditional statement or an atomic
+  `db.batch([...])` without interactive transactions, `json_each`, or `rowid`.
+  Every store below records its events there through one `ChangeRecorder` per
+  workspace, called by the store's `onCommit` hook on the transaction it is
+  handed, so a change and its event rows commit together and wake delivery in
+  this process. `tasks.ts` is a workspace's tasks: the package's
+  `SqliteTaskStore` scoped by the workspace id, and the records
+  (`DatabaseWorkspaceRecords`) that pair it with `ChangeRecorder` and
+  `DatabaseDeliveryStore`.
   `sessions.ts` is a workspace's agent sessions the same
-  way: the package's `SqliteSessionStore` scoped by the workspace id, whose
-  `onCommit` hook raises each session's row in `marbles_session_revisions`
-  and records its events,
-  the listing usage recovery, `marbles sessions` and `status` read. A row
-  exists only for a session record put; a commit that puts messages first
-  reads, through a view of its own transaction, the session each leaves,
-  and puts that record again so it is raised too. Session reads go through
+  way: the package's `SqliteSessionStore` scoped by the workspace id, which
+  raises `agent_sessions.revision` on session and message writes and records
+  its events through `onCommit`. `stamps()` reads `agent_sessions.revision`
+  for usage recovery, `marbles sessions` and `status`. Session reads go through
   `DatabaseSessionStore` (cross-scope attribution and counts live in
   `resource-records.ts`). `stores.ts` is a workspace's artifacts,
   sandbox containers and workspace catalogue: each package's SQLite store
@@ -301,9 +301,9 @@ Source responsibilities and dependency boundaries:
   identity (`lib/sandbox/holders.ts`), so a start takes back the rows a
   gone process left. Artifact blob files stay on disk, under
   `<artifacts>/workspaces/<id>/blobs`. `runs.ts` is a workspace's run queue: `@foundry/queue`'s
-  `SqliteQueueStore` scoped by the workspace id, whose `onCommit` hook
-  files beside each workflow Run it puts Marbles' row in
-  `marbles_workflow_runs`, what the run's scope recorded, so a later
+  `SqliteQueueStore` scoped by the workspace id, attaching what the run's
+  scope recorded (ledger, literals, and session id) under the `marbles` key
+  of each run's `checkpoint`, so a later
   attempt in another process opens its scope from it. Each run's output stays
   a log file on disk, `<state>/output/<run>.jsonl`. `triggers.ts`
   is a workspace's trigger state: each monitor's state by the trigger's
@@ -312,25 +312,23 @@ Source responsibilities and dependency boundaries:
   claims keep two schedulers from dispatching one due time twice; its
   readers (`storedSchedules`) derive each schedule's last outcome and
   running owner from its latest occurrence and that run's Execution Run.
-  `executions.ts` is what Marbles adds to a workspace's Execution Runs
-  (`ExecutionStore`): each run's progress and revision a row of
-  `marbles_executions`; each observation a row of
-  `marbles_execution_observations`, so recording one costs the same however
-  many its run has; and what pruning removed, `marbles_execution_gaps`,
-  counted once the queue has removed the pruned jobs, in the transaction
-  that deletes whatever annex rows remain. `readExecution` projects a run from
-  the queue's tables.
+  `executions.ts` projects a run from the queue's tables (`readExecution`),
+  reading its observations from `@foundry/queue`'s `queue_run_entries`. A
+  run's progress is held in memory by the engine running it, and deleting a
+  job deletes its runs' entries.
   The run store's `onCommit` hook deletes a removed job's rows in the
-  commit that records `job.removed`. `automations.ts` is the triggers agents created, one
-  row of `marbles_automations` each, an edit a transaction that reads
-  first; `usage.ts` is each agent turn's usage fact, a row of
+  commit that records `job.removed`. `automations.ts` stores the triggers agents
+  created as ordinary rows of `@foundry/scheduling`'s `scheduling_schedules`
+  with `links` carrying the owning agent, session, and run, an edit a
+  transaction that reads first; `usage.ts` is each agent turn's usage fact, a row of
   `marbles_usage_facts` by turn. Workspace authorization state (grants,
   restrictions, pending approvals, and invocation claims) lives in
   `@foundry/authorization`'s `SqliteAuthorizationStore` (`stores.ts` /
-  `managed.ts`), and `activities.ts` keeps harness activities (a row each,
-  replaced only by a higher revision); the
-  workspace's records (`tasks.ts`) keep who delivers its changes in
-  `marbles_delivery_claims`, a claim a transaction on that row. `providers.ts` is the machine's provider configuration, a row
+  `managed.ts`). Harness activities stay in memory only, and startup crash
+  recovery logs its report through the engine's `print` channel rather than a
+  table. `DatabaseDeliveryStore` (`changes.ts`) tracks which engine delivers a
+  workspace's changes in `marbles_delivery_leases` as an expiring lease.
+  `providers.ts` is the machine's provider configuration, a row
   per scope with a revision the configuration's watcher polls, and the
   identity key; `DatabaseProviderStore.forState` is the same for a
   process that keeps no handle open. Its settings may hold secrets: `initializeDatabase` keeps
@@ -377,12 +375,12 @@ Source responsibilities and dependency boundaries:
   decided, and where it persists, following `Engine.persistence`; it
   builds the instances, constructs the engine, and copies the catalog in.
   Given the host's `database`, it keeps the tasks, sessions, workflow
-  runs, Execution Runs, trigger state, automations, usage, authorization
-  state, activities, provider configuration, artifacts,
+  runs, trigger state, automations, usage, authorization
+  state, provider configuration, artifacts,
   sandbox containers and workspace catalogue there;
   given only a state dir, the engine opens one handle of its own for its
-  tasks, sessions, runs, Execution Runs, trigger state, automations,
-  usage, authorization state and activities
+  tasks, sessions, runs, trigger state, automations,
+  usage and authorization state
   (`openWorkspaceDatabase` in `database/managed.ts`), reads and writes its
   provider configuration per call (`DatabaseProviderStore.forState`),
   keeps its artifacts, containers and catalogue in memory, and closes the handle after
@@ -618,9 +616,10 @@ The Drizzle stores in `src/database/` are import-portable over `StoreDatabase`.
 They and their transitive imports use no Node built-ins or `@libsql/client`.
 Local disk reads, database opening, and host locks live in `database/open.ts`.
 Local callers supply workspace acceptance, Node owner liveness, and the run
-cause resolver. Import portability does not establish D1 or Durable Objects
-SQLite runtime compatibility: these stores use asynchronous interactive
-transactions.
+cause resolver. `DatabaseDeliveryStore` runs only single conditional statements
+and atomic `db.batch([...])` batches with no interactive transactions; other
+database stores in `src/database/` still use asynchronous interactive
+transactions where required by their package stores.
 
 # Prompts
 

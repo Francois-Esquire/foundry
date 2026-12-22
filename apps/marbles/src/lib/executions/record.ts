@@ -1,8 +1,9 @@
 import type { JsonValue } from "@foundry/lib/json";
 import type { ProcessIdentity } from "@foundry/lib/process-identity";
-import type { Job, Links, Run } from "@foundry/queue";
+import type { Job, Links, Run, RunEntry } from "@foundry/queue";
 import { z } from "zod";
 import type { ExecutionStatus } from "~/lib/executions/statuses";
+import { storableJson } from "~/lib/shared/json-data";
 
 export type { PoolStats } from "@foundry/queue";
 
@@ -86,13 +87,6 @@ export interface ExecutionRun {
 
 export type PoolConfig = number | { readonly limit: number };
 
-export interface RetentionGap {
-  readonly removed: number;
-  readonly scope: string;
-  readonly through: string;
-  readonly updatedAt: string;
-}
-
 export interface ExecutionSubscription {
   readonly snapshot: readonly ExecutionRun[];
   unsubscribe(): void;
@@ -100,15 +94,11 @@ export interface ExecutionSubscription {
 
 export interface ExecutionRuns {
   configurePool(pool: string, config: PoolConfig): Promise<void>;
-  gaps(): readonly RetentionGap[];
   get(id: string): ExecutionRun | undefined;
   list(): readonly ExecutionRun[];
   peek(id: string): Promise<ExecutionRun | undefined>;
   pools(): Promise<readonly PoolStats[]>;
-  prune(
-    ids: Iterable<string>,
-    scopeOf: (run: ExecutionRun) => string
-  ): Promise<readonly ExecutionRun[]>;
+  prune(ids: Iterable<string>): Promise<readonly ExecutionRun[]>;
   subscribe(
     listener: (run: ExecutionRun) => void
   ): Promise<ExecutionSubscription>;
@@ -119,14 +109,6 @@ export interface ExecutionAnnex {
   readonly id: string;
   readonly observations: readonly ExecutionObservation[];
   readonly progress?: JsonValue;
-  readonly revision: number;
-  readonly updatedAt?: string;
-}
-
-export interface StoredAnnex {
-  readonly id: string;
-  readonly observations: readonly unknown[];
-  readonly progress?: unknown;
   readonly revision: number;
   readonly updatedAt?: string;
 }
@@ -311,25 +293,51 @@ const observationSchema = z.union([
   }),
 ]);
 
+function latestUpdatedAt(
+  storedUpdatedAt: string | undefined,
+  observations: readonly ExecutionObservation[]
+): string | undefined {
+  let latest = storedUpdatedAt;
+  for (const observation of observations) {
+    const candidate = observation.endedAt ?? observation.startedAt;
+    if (latest === undefined || candidate > latest) {
+      latest = candidate;
+    }
+  }
+  return latest;
+}
+
+function entriesRevision(entries: readonly RunEntry[]): number {
+  let max = 0;
+  for (const entry of entries) {
+    if (entry.position > max) {
+      max = entry.position;
+    }
+  }
+  return max;
+}
+
 export function annexOf(
-  stored: StoredAnnex,
+  entries: readonly RunEntry[],
   dropped?: (count: number) => void
-): ExecutionAnnex {
-  const observations = stored.observations.flatMap((value) => {
-    const parsed = observationSchema.safeParse(value);
+): ExecutionAnnex | undefined {
+  if (entries.length === 0) {
+    return undefined;
+  }
+  const id = entries[0]?.runId ?? "";
+  const observations = entries.flatMap((entry) => {
+    const parsed = observationSchema.safeParse(entry.body);
     return parsed.success ? [parsed.data as ExecutionObservation] : [];
   });
-  if (observations.length < stored.observations.length) {
-    dropped?.(stored.observations.length - observations.length);
+  if (observations.length < entries.length) {
+    dropped?.(entries.length - observations.length);
   }
+  const updatedAt = latestUpdatedAt(undefined, observations);
   return {
-    id: stored.id,
+    id,
     observations,
-    ...(stored.progress === undefined
-      ? {}
-      : { progress: stored.progress as JsonValue }),
-    revision: stored.revision,
-    ...(stored.updatedAt === undefined ? {} : { updatedAt: stored.updatedAt }),
+    revision: entriesRevision(entries),
+    ...(updatedAt === undefined ? {} : { updatedAt }),
   };
 }
 
@@ -354,4 +362,21 @@ export function withObservation(
 
 export function bySequence(a: ExecutionRun, b: ExecutionRun): number {
   return a.sequence - b.sequence || a.id.localeCompare(b.id);
+}
+
+export function storedObservation(
+  runId: string,
+  observation: ExecutionObservation
+): ExecutionObservation {
+  return storableJson(
+    `execution run ${JSON.stringify(runId)} observation ${JSON.stringify(observation.id)}`,
+    observation
+  ) as unknown as ExecutionObservation;
+}
+
+export function storedProgress(runId: string, progress: JsonValue): JsonValue {
+  return storableJson(
+    `execution run ${JSON.stringify(runId)} progress`,
+    progress
+  );
 }

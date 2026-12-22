@@ -10,9 +10,8 @@ import { eq } from "drizzle-orm";
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
 import { readDatabase } from "~/database/open";
-import { marblesDeliveries, marblesObservers } from "~/database/tables";
+import { marblesEvents, marblesObservers } from "~/database/tables";
 import { stateDatabase } from "~/layout";
-import type { DeliveryRecord } from "~/lib/events/store";
 import { daemonAlive } from "~/process/client";
 import { cliArgs } from "./helpers/cli";
 import { type TestHome, testHome } from "./helpers/home";
@@ -30,12 +29,20 @@ async function stopDaemon(home: TestHome): Promise<void> {
 }
 
 const records = z.object({
-  deliveries: z.array(z.unknown()),
+  deliveries: z.array(
+    z.object({
+      failedAt: z.number().nullable(),
+      id: z.string(),
+    })
+  ),
   tasks: z.array(z.object({ tags: z.array(z.string()), title: z.string() })),
 });
 
 async function stored(state: string): Promise<{
-  readonly deliveries: readonly DeliveryRecord[];
+  readonly deliveries: readonly {
+    readonly failedAt: number | null;
+    readonly id: string;
+  }[];
   readonly tasks: readonly {
     readonly tags: readonly string[];
     readonly title: string;
@@ -43,23 +50,19 @@ async function stored(state: string): Promise<{
 }> {
   const read = await readDatabase(stateDatabase(state), async (database) => {
     const deliveries = await database
-      .select({ record: marblesDeliveries.record })
-      .from(marblesDeliveries)
-      .where(eq(marblesDeliveries.source, "tasks"));
+      .select({ failedAt: marblesEvents.failedAt, id: marblesEvents.id })
+      .from(marblesEvents)
+      .where(eq(marblesEvents.source, "tasks"));
     const tasks = await database
       .select({ tags: taskRows.tags, title: taskRows.title })
       .from(taskRows)
       .orderBy(taskRows.position);
     return {
-      deliveries: deliveries.map((row) => row.record as DeliveryRecord),
+      deliveries,
       tasks,
     };
   });
-  const parsed = records.parse(read);
-  return {
-    deliveries: parsed.deliveries as DeliveryRecord[],
-    tasks: parsed.tasks,
-  };
+  return records.parse(read);
 }
 
 async function observers(state: string) {

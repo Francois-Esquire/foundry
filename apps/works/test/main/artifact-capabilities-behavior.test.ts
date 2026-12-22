@@ -4,6 +4,7 @@ import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
 import { toTimestamp } from "@foundry/lib/time";
 import { ModuleSettingsError, runtimeInstanceIdSchema } from "@foundry/modules";
 import type { ModuleRuntimeIdentity } from "@foundry/modules/gateway";
+import type { QueueStoreService } from "@foundry/queue/store";
 import { describe, expect, it, vi } from "vitest";
 import { MemoryArtifactReceiptStore } from "~/main/artifacts/gateway/receipts";
 import { WorksArtifacts } from "~/main/artifacts/service";
@@ -280,30 +281,39 @@ describe("Gateway works.artifacts.* durability and revocation races", () => {
       const composed1 = await composeTestWorks(dir, {
         artifacts: artifactSubstrate1,
         authority: authority1,
-        executionStore: (inner) => ({
-          close: () => inner.close(),
-          gaps: () => inner.gaps(),
-          get: (id) => inner.get(id),
-          list: () => inner.list(),
-          observe: (id, observation, updatedAt) => {
-            if (
-              failFileObservations &&
-              observation.kind === "result" &&
-              (observation.type === OBSERVATION.create ||
-                observation.type === OBSERVATION.save)
-            ) {
-              return Promise.reject(new Error("Simulated audit store outage"));
-            }
-            return inner.observe(id, observation, updatedAt);
-          },
-          progress: (id, progress, updatedAt) =>
-            inner.progress(id, progress, updatedAt),
-          remove: (ids, removals, updatedAt) =>
-            inner.remove(ids, removals, updatedAt),
-        }),
         print: (line) => {
           logs.push(line);
         },
+        runs: (inner) => ({
+          close: () => inner.close(),
+          durable: inner.durable,
+          open: async (recorded) => {
+            const store = (await inner.open(recorded)) as QueueStoreService;
+            return {
+              ...store,
+              commit: (write) => {
+                const blocked =
+                  failFileObservations &&
+                  (write.runEntries ?? []).some((entry) => {
+                    const body = entry.body as {
+                      readonly kind?: unknown;
+                      readonly type?: unknown;
+                    };
+                    return (
+                      body.kind === "result" &&
+                      (body.type === OBSERVATION.create ||
+                        body.type === OBSERVATION.save)
+                    );
+                  });
+                if (blocked) {
+                  throw new Error("Simulated audit store outage");
+                }
+                return store.commit(write);
+              },
+            } satisfies QueueStoreService;
+          },
+          recorded: (runId) => inner.recorded(runId),
+        }),
       });
 
       let modId = "";

@@ -74,7 +74,6 @@ import { Engine } from "~/lib/engine";
 import type { WorkspaceRecords } from "~/lib/events/records";
 import { sourceKey } from "~/lib/events/source";
 import type { PoolConfig } from "~/lib/executions/record";
-import type { ExecutionStore } from "~/lib/executions/store";
 import type { WorkspaceMaterialization } from "~/lib/managers/sandboxes";
 import { ProviderConfiguration } from "~/lib/providers";
 import type { ProviderPlugin } from "~/lib/providers/plugins";
@@ -105,7 +104,6 @@ export interface WorkspaceStoreBundle {
   readonly authorization?: AuthorizationStore;
   readonly automations?: AutomationStore;
   readonly containers?: ContainerStore;
-  readonly executions?: ExecutionStore;
   readonly providers?: ProviderStore;
   readonly records?: WorkspaceRecords;
   readonly runs?: RunStore;
@@ -365,9 +363,6 @@ function injectedRecords(injected: WorkspaceStoreBundle) {
     ...(injected.automations === undefined
       ? {}
       : { automationStore: injected.automations }),
-    ...(injected.executions === undefined
-      ? {}
-      : { executionStore: injected.executions }),
     ...(injected.records === undefined ? {} : { records: injected.records }),
     ...(injected.runs === undefined ? {} : { runs: injected.runs }),
     ...(injected.sessions === undefined ? {} : { sessions: injected.sessions }),
@@ -386,9 +381,7 @@ function recordsFor(
   | "activityStore"
   | "authorizationStore"
   | "automationStore"
-  | "executionStore"
   | "records"
-  | "recoveryLog"
   | "runs"
   | "sessions"
   | "triggers"
@@ -399,12 +392,9 @@ function recordsFor(
   const overrides = injected === undefined ? {} : injectedRecords(injected);
   if (assembled !== undefined) {
     return {
-      activityStore: assembled.activities,
       authorizationStore: assembled.authorization,
       automationStore: assembled.automations,
-      executionStore: assembled.executions,
       records: assembled.records,
-      recoveryLog: assembled.recoveryLog,
       runs: assembled.runs,
       sessions: assembled.sessions,
       triggers: assembled.triggers,
@@ -420,13 +410,10 @@ function recordsFor(
   }
   const own = defaultWorkspaceDatabase(state, root, workspaceId);
   return {
-    activityStore: own.activityStore,
     authorizationStore: own.authorizationStore,
     automationStore: own.automations,
-    executionStore: own.executions,
     own,
     records: own.records,
-    recoveryLog: own.recoveryLog,
     runs: own.runs,
     sessions: own.sessions,
     triggers: own.triggers,
@@ -808,7 +795,6 @@ function databaseStoresFor(
     ? undefined
     : assembleSqliteWorkspaceStores(database, options.workspaceId, {
         changes: new ChangeRecorder(options.workspaceId),
-        liveness: options.liveness ?? NODE_OWNER_LIVENESS,
         ...(options.artifacts === undefined
           ? {}
           : {

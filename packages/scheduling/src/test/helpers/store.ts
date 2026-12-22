@@ -19,6 +19,13 @@ const schedule: Schedule = {
   cadence: { expression: "0 9 * * *", kind: "cron", timezone: "UTC" },
   createdAt: 0,
   id: "nightly",
+  links: {
+    agentId: "ag-1",
+    runId: "rn-1",
+    sessionId: "se-1",
+    source: "automation",
+    tags: { key: "nightly-sync" },
+  },
   misfire: "run-once",
   overlap: "skip",
   state: "active",

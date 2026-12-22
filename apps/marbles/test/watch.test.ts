@@ -11,7 +11,6 @@ import { Catalog } from "~/authoring/catalog";
 import { run } from "~/authoring/run";
 import { watchRun } from "~/cli/watch";
 import { initializeDatabase } from "~/database/open";
-import { marblesExecutions } from "~/database/tables";
 import { stateDatabase } from "~/layout";
 import { type OutputRecord, RunOutputError } from "~/lib/runs/output";
 import { type RunHolding, RunOutput, readRunOutput } from "~/state/output";
@@ -526,7 +525,6 @@ it("finds an unowned fresh queued run without an execution annex and watches it 
       .update(queueRuns)
       .set({ body: { ...queued.body, state } })
       .where(eq(queueRuns.id, "rn-test" as Run["id"]));
-    expect(await opened.database.select().from(marblesExecutions)).toEqual([]);
     let text = "";
     const watching = watchRun(root, "rn-test", {
       write: (chunk) => {

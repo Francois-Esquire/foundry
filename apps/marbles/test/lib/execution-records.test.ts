@@ -1,17 +1,17 @@
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import type { JsonValue } from "@foundry/lib/json";
 import { thisProcess } from "@foundry/lib/node/process-identity";
+import type { RunId } from "@foundry/queue";
+import type { QueueStoreService } from "@foundry/queue/store";
+import { Effect } from "effect";
 import { expect, it, vi } from "vitest";
 import { step } from "~/authoring/builder";
 import { run } from "~/authoring/run";
-import { DatabaseExecutionStore } from "~/database/executions";
-import { readDatabase } from "~/database/open";
-import { marblesExecutions } from "~/database/tables";
-import { stateDatabase } from "~/layout";
+import { DatabaseRunStore } from "~/database/runs";
 import type { Engine } from "~/lib/engine";
 import type { ExecutionRun } from "~/lib/executions";
-import type { ExecutionStore } from "~/lib/executions/store";
-import { MemoryExecutionStore } from "~/lib/executions/store";
+import { MemoryRunStore, openRunStore, type RunStore } from "~/lib/runs/store";
 import type { TaskContext } from "~/lib/runs/tasks";
 import {
   blockingTask,
@@ -241,14 +241,26 @@ it("records a running run's observations one at a time, beside its record, and k
 });
 
 it("records an observation at the same cost however many its run has", async () => {
-  const store = new MemoryExecutionStore();
-  const written: unknown[] = [];
-  const observed: ExecutionStore["observe"] = store.observe.bind(store);
-  store.observe = (id, observation, at) => {
-    written.push(observation);
-    return observed(id, observation, at);
+  const inner = new MemoryRunStore();
+  const written: (readonly unknown[])[] = [];
+  const runs: RunStore = {
+    close: () => inner.close(),
+    durable: inner.durable,
+    open: async (recorded) => {
+      const store = await openRunStore(inner, recorded);
+      return {
+        ...store,
+        commit: (write) => {
+          if (write.runEntries && write.runEntries.length > 0) {
+            written.push(write.runEntries);
+          }
+          return store.commit(write);
+        },
+      } satisfies QueueStoreService;
+    },
+    recorded: (runId) => inner.recorded(runId),
   };
-  const engine = engineWith({ executionStore: store });
+  const engine = engineWith({ runs });
   engine.task({
     name: "long",
     run: async (_input, { observe }: TaskContext) => {
@@ -265,11 +277,14 @@ it("records an observation at the same cost however many its run has", async () 
   const launched = await engine.launch("long", {});
   await launched.result;
   expect(written).toHaveLength(50);
-  expect(written.every((item) => !Array.isArray(item))).toBe(true);
-  expect((await store.get(launched.id))?.observations).toHaveLength(50);
+  expect(written.every((batch) => batch.length === 1)).toBe(true);
+  const store = await openRunStore(inner, () => undefined);
+  expect(
+    await Effect.runPromise(store.listRunEntries(launched.id as RunId))
+  ).toHaveLength(50);
 });
 
-it("prunes only settled runs, records the gap first, and drops a workflow's Run and output", async () => {
+it("prunes only settled runs and drops a workflow's Run and output", async () => {
   const state = join(fixture.root, "state");
   const flowDef = step("flow").do(() => "ran");
   const engine = engineWith({ state });
@@ -295,26 +310,23 @@ it("prunes only settled runs, records the gap first, and drops a workflow's Run 
   expect(await storedIds()).toContain(flow.id);
   expect(existsSync(join(state, "output", `${flow.id}.jsonl`))).toBe(true);
 
-  const removed = await engine.executions.prune(
-    [flow.id, held.id, "rn-unknown"],
-    (entry) => entry.correlation.moduleId ?? "host"
-  );
+  const removed = await engine.executions.prune([
+    flow.id,
+    held.id,
+    "rn-unknown",
+  ]);
   expect(removed.map((entry) => entry.id)).toEqual([flow.id]);
   expect(engine.executions.get(flow.id)).toBeUndefined();
   expect(engine.executions.get(held.id)?.status).toBe("running");
   expect(await storedExecution(state, flow.id)).toBeUndefined();
   expect(await storedIds()).not.toContain(flow.id);
   expect(existsSync(join(state, "output", `${flow.id}.jsonl`))).toBe(false);
-  const [gap] = engine.executions.gaps();
-  expect(gap).toMatchObject({ removed: 1, scope: "a" });
-  expect(gap?.through).toBe(removed[0]?.timestamps.settledAt);
   gates.get("held")?.();
   await held.result;
   await engine.dispose();
 
   const next = engineWith({ state });
   await next.start();
-  expect(next.executions.gaps()).toEqual([gap]);
   expect(next.executions.get(flow.id)).toBeUndefined();
   expect(next.executions.get(held.id)?.status).toBe("complete");
 });
@@ -390,24 +402,43 @@ it("skips observations that are not ones, without failing the start", async () =
       name: "save",
       status: "running",
     });
-    const store = new DatabaseExecutionStore(seeds);
-    const at = "x";
-    for (const observation of [
-      { id: "half" },
-      {
-        id: "good",
-        kind: "effect",
-        startedAt: "2026-01-01T00:00:00.000Z",
-        status: "complete",
-        type: "write",
-      },
-      { id: "tool", kind: "tool-call", startedAt: "s", status: "nope" },
-    ]) {
-      await store.observe(
-        "rn-bad",
-        observation as unknown as ExecutionRun["observations"][number],
-        at
+    const runStore = new DatabaseRunStore(seeds);
+    try {
+      const store = await runStore.open(() => undefined);
+      await Effect.runPromise(
+        store.commit({
+          runEntries: [
+            {
+              body: { id: "half" } as JsonValue,
+              entryId: "half",
+              runId: "rn-bad",
+            },
+            {
+              body: {
+                id: "good",
+                kind: "effect",
+                startedAt: "2026-01-01T00:00:00.000Z",
+                status: "complete",
+                type: "write",
+              } as JsonValue,
+              entryId: "good",
+              runId: "rn-bad",
+            },
+            {
+              body: {
+                id: "tool",
+                kind: "tool-call",
+                startedAt: "s",
+                status: "nope",
+              } as JsonValue,
+              entryId: "tool",
+              runId: "rn-bad",
+            },
+          ],
+        })
       );
+    } finally {
+      await runStore.close();
     }
   });
   const lines: string[] = [];
@@ -513,13 +544,10 @@ it("takes in another engine's runs and prunes when a host subscribes again", asy
     fresh.snapshot.find((entry) => entry.id === elsewhere.id)?.status
   ).toBe("complete");
 
-  await second.executions.prune([elsewhere.id], () => "host");
+  await second.executions.prune([elsewhere.id]);
   const after = await first.executions.subscribe(() => undefined);
   after.unsubscribe();
   expect(after.snapshot.map((entry) => entry.id)).not.toContain(elsewhere.id);
-  expect(first.executions.gaps()).toMatchObject([
-    { removed: 1, scope: "host" },
-  ]);
 });
 
 it("returns the run another engine sharing the store started for the same source", async () => {
@@ -560,8 +588,7 @@ it("keeps a run's record when its cleanup fails, so pruning it again retries", a
   rmSync(file);
   mkdirSync(join(file, "blocked"), { recursive: true });
 
-  expect(await engine.executions.prune([flow.id], () => "host")).toEqual([]);
-  expect(engine.executions.gaps()).toEqual([]);
+  expect(await engine.executions.prune([flow.id])).toEqual([]);
   expect(engine.executions.get(flow.id)?.status).toBe("complete");
   expect(await storedExecution(state, flow.id)).toMatchObject({
     status: "complete",
@@ -569,17 +596,12 @@ it("keeps a run's record when its cleanup fails, so pruning it again retries", a
   expect((await engine.runs()).map((entry) => entry.id)).toContain(flow.id);
 
   rmSync(file, { recursive: true });
-  expect(await engine.executions.prune([flow.id], () => "host")).toHaveLength(
-    1
-  );
-  expect(engine.executions.gaps()).toMatchObject([
-    { removed: 1, scope: "host" },
-  ]);
+  expect(await engine.executions.prune([flow.id])).toHaveLength(1);
   expect(engine.executions.get(flow.id)).toBeUndefined();
   expect((await engine.runs()).map((entry) => entry.id)).not.toContain(flow.id);
 });
 
-it("accumulates retention across engines without counting the same removal twice", async () => {
+it("prunes across engines without returning the same removal twice", async () => {
   const state = join(fixture.root, "shared-prune");
   const writer = engineWith({ state });
   writer.task({ name: "save", run: () => undefined });
@@ -592,17 +614,14 @@ it("accumulates retention across engines without counting the same removal twice
   const two = engineWith({ state });
   await one.start();
   await two.start();
-  expect(await one.executions.prune([newer.id], () => "host")).toHaveLength(1);
-  expect(
-    await two.executions.prune([newer.id, older.id], () => "host")
-  ).toHaveLength(1);
-  expect(two.executions.gaps()).toMatchObject([{ removed: 2, scope: "host" }]);
+  expect(await one.executions.prune([newer.id])).toHaveLength(1);
+  expect(await two.executions.prune([newer.id, older.id])).toHaveLength(1);
   const later = engineWith({ state });
   await later.start();
-  expect(later.executions.gaps()).toEqual(two.executions.gaps());
+  expect(later.executions.list()).toEqual([]);
 });
 
-it("counts each removal once when two engines prune the same runs at once", async () => {
+it("returns each removal once when two engines prune the same runs at once", async () => {
   const state = join(fixture.root, "racing-prune");
   const writer = engineWith({ state });
   writer.task({ name: "save", run: () => undefined });
@@ -618,7 +637,7 @@ it("counts each removal once when two engines prune the same runs at once", asyn
     await pruner.start();
   }
   const removed = await Promise.all(
-    pruners.map((pruner) => pruner.executions.prune(ids, () => "host"))
+    pruners.map((pruner) => pruner.executions.prune(ids))
   );
   expect(
     removed
@@ -628,16 +647,12 @@ it("counts each removal once when two engines prune the same runs at once", asyn
   ).toEqual([...ids].sort());
   const reader = engineWith({ state });
   await reader.start();
-  expect(reader.executions.gaps()).toMatchObject([
-    { removed: 3, scope: "host" },
-  ]);
   expect(reader.executions.list()).toEqual([]);
 });
 
-it("keeps a suspended run's progress in the store the engine was handed, and none in a database it keeps none in", async () => {
+it("keeps a suspended run's progress in memory on the engine running it", async () => {
   const state = join(fixture.root, "state");
-  const store = new MemoryExecutionStore();
-  const engine = engineWith({ askable: true, executionStore: store, state });
+  const engine = engineWith({ askable: true, state });
   engine.define({
     fn: () => run.ask.question({ title: "continue?" }),
     kind: "step",
@@ -645,14 +660,10 @@ it("keeps a suspended run's progress in the store the engine was handed, and non
   });
   await engine.start();
   const { id } = await engine.launch("probe", {});
-  await vi.waitFor(async () => {
+  await vi.waitFor(() => {
     expect(engine.executions.get(id)?.status).toBe("suspended");
-    expect((await store.get(id))?.progress).toBeDefined();
+    expect(engine.executions.get(id)?.progress).toBeDefined();
   });
-  const rows = await readDatabase(stateDatabase(state), (database) =>
-    database.select().from(marblesExecutions)
-  );
-  expect(rows).toEqual([]);
 });
 
 it("has every change on disk once it is disposed, those it never waited for included", async () => {

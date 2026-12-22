@@ -1,34 +1,69 @@
 import type { ExecutionRun, ExecutionRuns } from "@foundry.sh/marbles/lib";
 import { AsyncIteratorClass } from "@orpc/server";
-import type { AuditEvent, AuditGap, AuditRun } from "~/shared/audit";
-import type { Compaction, ExecutionRetention } from "./retention";
+import type {
+  AuditEvent,
+  AuditRetention,
+  AuditRun,
+  RetentionPolicy,
+} from "~/shared/audit";
+import {
+  type Compaction,
+  DEFAULT_RETENTION,
+  type ExecutionRetention,
+} from "./retention";
 
 function auditRun(run: ExecutionRun): AuditRun {
   const { input: _input, owner: _owner, ...rest } = run;
   return rest;
 }
 
-function auditGaps(runs: Pick<ExecutionRuns, "gaps">): AuditGap[] {
-  return runs.gaps().map(({ removed, scope, through, updatedAt }) => ({
-    removed,
-    scope,
-    through,
-    updatedAt,
-  }));
-}
-
 export interface ExecutionAuditOptions {
-  readonly retention?: Pick<ExecutionRetention, "subscribe">;
-  readonly runs: Pick<ExecutionRuns, "gaps" | "subscribe">;
+  readonly moduleIds?: () => Promise<readonly string[]>;
+  readonly retention?: Pick<ExecutionRetention, "policyOf" | "subscribe">;
+  readonly runs: Pick<ExecutionRuns, "subscribe">;
 }
 
 export class ExecutionAudit {
+  readonly #moduleIds: ExecutionAuditOptions["moduleIds"];
   readonly #retention: ExecutionAuditOptions["retention"];
   readonly #runs: ExecutionAuditOptions["runs"];
 
   constructor(options: ExecutionAuditOptions) {
+    this.#moduleIds = options.moduleIds;
     this.#retention = options.retention;
     this.#runs = options.runs;
+  }
+
+  async #snapshotRetention(runs: readonly AuditRun[]): Promise<AuditRetention> {
+    const ids = new Set<string>();
+    if (this.#moduleIds !== undefined) {
+      const listed = await this.#moduleIds().catch(() => []);
+      for (const id of listed) {
+        ids.add(id);
+      }
+    }
+    for (const run of runs) {
+      const { moduleId } = run.correlation;
+      if (moduleId !== undefined) {
+        ids.add(moduleId);
+      }
+    }
+    const defaultPolicy =
+      (await this.#retention?.policyOf()) ?? DEFAULT_RETENTION;
+    const modules: Record<string, RetentionPolicy> = {};
+    if (this.#retention !== undefined) {
+      const entries = await Promise.all(
+        [...ids].map(
+          async (id) => [id, await this.#retention?.policyOf(id)] as const
+        )
+      );
+      for (const [id, policy] of entries) {
+        if (policy !== undefined) {
+          modules[id] = policy;
+        }
+      }
+    }
+    return { defaultPolicy, modules };
   }
 
   async watch(
@@ -47,14 +82,16 @@ export class ExecutionAudit {
     const subscription = await this.#runs.subscribe((run) => {
       push({ run: auditRun(run), type: "run" });
     });
+    const runs = subscription.snapshot.map(auditRun);
+    const retention = await this.#snapshotRetention(runs);
     queue.unshift({
-      gaps: auditGaps(this.#runs),
-      runs: subscription.snapshot.map(auditRun),
+      retention,
+      runs,
       type: "snapshot",
     });
     const unsubscribeRetention = this.#retention?.subscribe(
       ({ removed }: Compaction) => {
-        push({ gaps: auditGaps(this.#runs), ids: removed, type: "removed" });
+        push({ ids: removed, type: "removed" });
       }
     );
     const end = () => {

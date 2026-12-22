@@ -165,14 +165,13 @@ and defines them.
 | `dry` | Runs sandbox agent requests in the host process. |
 | `pools` | Pool limits as `{ [DEFAULT_POOL]: 4, review: { limit: 2 } }`. `DEFAULT_POOL` is `"default"`. Limits are positive integers or `Infinity`. Raw engines default to limit 1; hosted engines default to 4. |
 | `recoveryIntervalMs` | How often a started engine looks for runs whose owner is gone, in milliseconds. Unset, it looks only when it starts. Set it when several processes share one store. |
-| `runs` | Keeps workflow Runs and what each run's scope recorded. |
-| `executionStore` | Keeps every run's Execution Run, its observations, and what pruning removed. |
+| `runs` | Keeps workflow Runs, their run log entries, and what each run's scope recorded. |
 | `triggers` | Keeps each schedule's cursor and occurrences and each monitor's state. |
 | `automationStore` | Keeps the triggers agents create. |
 | `usageStore` | Keeps each agent turn's usage fact. |
 
 Each store is in memory when it is omitted (`MemoryRunStore`,
-`MemoryExecutionStore`, `MemoryTriggerStore`, `MemoryAutomationStore`,
+`MemoryTriggerStore`, `MemoryAutomationStore`,
 `MemoryUsageStore`, all exported). The `Engine` the package publishes keeps
 each one it is not handed in the [Marbles database](/marbles/reference/operations/state)
 when `state` is set, over one handle it closes on `dispose`. `records`, the
@@ -224,17 +223,20 @@ To keep tasks in memory even when `state` is set, pass
 `records: new MemoryWorkspaceRecords({ scope })` (where `scope` is the nonempty
 workspace ID).
 
-Delivery to observers is claimed through the records. Database-backed records
-claim delivery in a transaction on the workspace's row of
-`marbles_delivery_claims`, so only one engine delivers at a time; others wait
-and take over if the holder releases or exits. In-memory records grant every
-claim.
+Delivery to observers is leased through the delivery store (`records` bridges
+`claimDelivery`, `renewDelivery`, and `releaseDelivery` to it). Database-backed
+records hold an expiring lease on the workspace's row of
+`marbles_delivery_leases`, renewed on a heartbeat while running so only one
+engine delivers at a time; others wait and take over once the holder releases
+or its lease expires. In-memory records enforce the same expiring lease rules
+per scope.
 
 `WorkspaceRecords` is the interface a host implements to keep tasks elsewhere:
-`taskStore`, `deliveries` (including `addReceiver` for `event.propagate()`),
-`watch`, `close`, `claimDelivery`, and `releaseDelivery`. Pass `parentScope` on
-`EngineOptions` to tell delivery how to resolve the nearest enclosing workspace
-ID for `event.propagate()` (the Node host wires this from `marbles_workspaces`
+`taskStore`, `deliveries` (including lease methods and `addReceiver` for
+`event.propagate()`), `watch`, `close`, `claimDelivery`, optional
+`renewDelivery`, and `releaseDelivery`. Pass `parentScope` on `EngineOptions`
+to tell delivery how to resolve the nearest enclosing workspace ID for
+`event.propagate()` (the Node host wires this from `marbles_workspaces`
 automatically).
 
 ## Package instances
@@ -249,7 +251,7 @@ Marbles bundles its Foundry dependencies, so import their classes from
 | `workspaces` | `Workspaces`, `directory`, `git`, `nodeObserver` | [Workspaces](https://github.com/Francois-Esquire/foundry/blob/main/packages/workspaces/README.md) |
 | `containers` | `createContainers`, `MemoryContainerStore` | [Sandbox](https://github.com/Francois-Esquire/foundry/blob/main/packages/sandbox/README.md) |
 | `artifacts` | `Artifacts`, `MemoryArtifactStore`, `JsonArtifactStore`, `blobFiles` | [Artifacts](https://github.com/Francois-Esquire/foundry/blob/main/packages/artifacts/README.md) |
-| `runs`, `executionStore`, `triggers`, `automationStore`, `usageStore` | `MemoryRunStore`, `MemoryExecutionStore`, `MemoryTriggerStore`, `MemoryAutomationStore`, `MemoryUsageStore` | Marbles' own stores; database-backed when `state` is set. |
+| `runs`, `triggers`, `automationStore`, `usageStore` | `MemoryRunStore`, `MemoryTriggerStore`, `MemoryAutomationStore`, `MemoryUsageStore` | Marbles' own stores; database-backed when `state` is set. |
 
 Also exported from `@foundry.sh/marbles/lib`: `Catalog`, `collectCatalog`,
 `defineWorkspace`, `moduleSource`, `Tasks`, `MemoryTaskStore`, `TaskError`,

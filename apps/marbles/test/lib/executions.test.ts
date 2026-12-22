@@ -12,7 +12,6 @@ import { z } from "zod";
 import { step } from "~/authoring/builder";
 import { Executions } from "~/lib/executions";
 import { executionOf } from "~/lib/executions/record";
-import { MemoryExecutionStore } from "~/lib/executions/store";
 import type { Factory } from "~/lib/runs/queue";
 import type { TaskContext } from "~/lib/runs/tasks";
 import { dashboardSnapshot } from "~/workspace/snapshot";
@@ -250,7 +249,6 @@ it("rejects a wait on a run whose job another queue cancelled and removed", asyn
   const here = createQueueClient({ store, syncIntervalMs: 10 });
   const elsewhere = createQueueClient({ store });
   const executions = new Executions({
-    store: new MemoryExecutionStore(),
     warn: () => undefined,
   });
   executions.attach({ ...here, instanceId: randomUUID() });
@@ -280,7 +278,6 @@ it("keeps a live run learned while load() is snapshotting the store", async () =
   const store = Layer.succeed(QueueStore, Effect.runSync(makeMemoryQueueStore));
   const queue = createQueueClient({ store });
   const executions = new Executions({
-    store: new MemoryExecutionStore(),
     warn: () => undefined,
   });
   const paused = gate();
@@ -582,14 +579,14 @@ it("admits nothing on a cancelling stop while it waits on a dispatch in flight",
   expect(engine.executions.get(slow.id)?.status).toBe("cancelled");
 });
 
-it("peek reloads progress and observations persisted by another instance", async () => {
-  const store = Layer.succeed(QueueStore, Effect.runSync(makeMemoryQueueStore));
+it("peek reloads observations persisted by another instance while keeping progress in memory", async () => {
+  const queueStore = Effect.runSync(makeMemoryQueueStore);
+  const store = Layer.succeed(QueueStore, queueStore);
   const queue = createQueueClient({ store });
-  const annexes = new MemoryExecutionStore();
-  const first = new Executions({ store: annexes, warn: () => undefined });
-  const second = new Executions({ store: annexes, warn: () => undefined });
-  first.attach({ ...queue, instanceId: randomUUID() });
-  second.attach({ ...queue, instanceId: randomUUID() });
+  const first = new Executions({ warn: () => undefined });
+  const second = new Executions({ warn: () => undefined });
+  first.attach({ ...queue, instanceId: randomUUID() }, queueStore);
+  second.attach({ ...queue, instanceId: randomUUID() }, queueStore);
   try {
     await queue.register("held", () => ({ kind: "complete", output: null }));
     await queue.configurePool({ limit: 1, name: "held", state: "paused" });
@@ -610,8 +607,9 @@ it("peek reloads progress and observations persisted by another instance", async
       type: "review",
     });
     await first.flush();
+    expect(first.get("rn-annex")?.progress).toEqual({ stage: "review" });
     const refreshed = await second.peek("rn-annex");
-    expect(refreshed?.progress).toEqual({ stage: "review" });
+    expect(refreshed?.progress).toBeUndefined();
     expect(refreshed?.observations).toEqual([
       expect.objectContaining({ id: "obs" }),
     ]);

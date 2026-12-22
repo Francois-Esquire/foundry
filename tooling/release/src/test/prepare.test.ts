@@ -382,22 +382,22 @@ test("WorkspacePlugin updates released workspace versions in bun.lock while pres
   const plugin = new WorkspacePlugin(github, "main", config, ROOT);
   const version = Version.parse("0.0.99");
   const candidate = {
-    config: config["apps/marbles"],
-    path: "apps/marbles",
+    config: config["apps/spyglass"],
+    path: "apps/spyglass",
     pullRequest: {
       body: new PullRequestBody([]),
       draft: false,
-      headRefName: "release-please--branches--main--components--marbles",
+      headRefName: "release-please--branches--main--components--spyglass",
       labels: [],
       title: PullRequestTitle.ofComponentTargetBranchVersion(
-        "marbles",
+        "spyglass",
         "main",
         version
       ),
       updates: [
         {
           createIfMissing: false,
-          path: "apps/marbles/package.json",
+          path: "apps/spyglass/package.json",
           updater: { updateContent: (content: string) => content },
         },
       ],
@@ -431,8 +431,8 @@ test("WorkspacePlugin updates released workspace versions in bun.lock while pres
 
   const updated = lockUpdate?.updater.updateContent(sampleLock);
   expect(updated).toContain('"version": "0.0.99",');
-  expect(updated).toContain('"version": "0.0.4",');
-  expect(updated).toBe(sampleLock.replace('"0.0.6"', '"0.0.99"'));
+  expect(updated).toContain('"version": "0.0.6",');
+  expect(updated).toBe(sampleLock.replace('"0.0.4"', '"0.0.99"'));
 });
 
 test("WorkspacePlugin attaches incremental Marbles migrations only when the schema changed", async () => {
