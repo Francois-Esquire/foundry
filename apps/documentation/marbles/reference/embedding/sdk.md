@@ -81,7 +81,8 @@ From `start()` to `dispose()` an instance answers the authoring words for its
 workspace: `run.get`, `run.enqueue` and `tasks` work in its steps and its
 observers. Elsewhere in the process, such as in a route handler, they work
 while one instance is running. With several, they throw
-`AmbiguousWorkspaceError`; use the instance's own methods there.
+`AmbiguousWorkspaceError`; use the instance's own methods there. After the last
+instance is disposed they throw.
 
 ## Execution
 

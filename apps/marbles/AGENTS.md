@@ -179,7 +179,9 @@ Source responsibilities and dependency boundaries:
   questions are open in the Feed from the engine that asked them, or from
   an askable engine that starts while the run is suspended. `lib/recovery/index.ts` is the one entry point that puts
   right what a crash left, run once per start before the host schedules
-  anything; each part's rule is its own package's or module's, and it
+  anything (a later `recoverRuns` that finds a gone owner's running Run
+  repeats only its orphaned children and container rows, through
+  `clearLeftovers`, before the Runs); each part's rule is its own package's or module's, and it
   only orders the calls (orphaned children, container rows, Runs,
   harness activities, artifact files), and keeps what each step did for
   `marbles status` (`RecoveryReport`, in `marbles_recoveries` through
