@@ -9,12 +9,7 @@ import {
 } from "~/lib/executions/record";
 import type { ExecutionStatus } from "~/lib/executions/statuses";
 import type { DefinitionLaunch, Launched } from "~/lib/runs";
-import {
-  type RunFacts,
-  type RunRecord,
-  runFactsOf,
-  type StoredRun,
-} from "~/lib/runs/records";
+import { type RunFacts, runFactsOf, type StoredRun } from "~/lib/runs/records";
 import { current } from "~/lib/runs/scope";
 
 export interface RunView {
@@ -57,7 +52,7 @@ export interface RunsSource {
   named(name: string): AnyDefinition | undefined;
   nameOf(name: string): string;
   resultOf(runId: string): Promise<unknown>;
-  stored(runId: string): Promise<RunRecord | undefined>;
+  stored(runId: string): Promise<StoredRun | undefined>;
   storedAll(): Promise<readonly StoredRun[]>;
   structuralIdentityOf?(definition: AnyDefinition): string | undefined;
 }
@@ -128,6 +123,16 @@ function runView(
   };
 }
 
+function storedView(
+  source: Pick<RunsSource, "nameOf">,
+  { job, run }: StoredRun,
+  execution: ExecutionRun
+): RunView {
+  const facts =
+    execution.kind === "workflow" ? runFactsOf(job, run) : undefined;
+  return runView(source, run.id, facts, execution);
+}
+
 function matches(view: RunView, query: RunQuery): boolean {
   if (query.name !== undefined && view.name !== query.name) {
     return false;
@@ -146,26 +151,22 @@ export function engineRuns(source: RunsSource): Runs {
       source.enqueue(definition, input, options),
     async get(runId) {
       const stored = await source.stored(runId);
+      if (stored !== undefined) {
+        return storedView(source, stored, executionOf(stored.job, stored.run));
+      }
       const execution = source.execution(runId);
-      return stored === undefined && execution === undefined
+      return execution === undefined
         ? null
-        : runView(source, runId, stored, execution);
+        : runView(source, runId, undefined, execution);
     },
     async list(query = {}) {
-      const facts = new Map<string, RunFacts>();
-      const executions: ExecutionRun[] = [];
-      for (const { job, run } of await source.storedAll()) {
-        const execution = executionOf(job, run);
-        executions.push(execution);
-        if (execution.kind === "workflow") {
-          facts.set(run.id, runFactsOf(job, run));
-        }
-      }
-      return executions
-        .sort(bySequence)
-        .map((execution) =>
-          runView(source, execution.id, facts.get(execution.id), execution)
-        )
+      return (await source.storedAll())
+        .map((stored) => ({
+          execution: executionOf(stored.job, stored.run),
+          stored,
+        }))
+        .sort((a, b) => bySequence(a.execution, b.execution))
+        .map(({ execution, stored }) => storedView(source, stored, execution))
         .filter((view) => matches(view, query))
         .sort((a, b) => a.queuedAt.localeCompare(b.queuedAt));
     },

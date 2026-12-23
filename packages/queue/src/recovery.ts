@@ -15,7 +15,7 @@ import {
   WriteConflictError,
 } from "./domain";
 import { type Ledger, retryOnConflict } from "./ledger";
-import type { RecoverOptions } from "./service";
+import type { RecoverOptions, RunHandler } from "./service";
 import type { Settlement } from "./settlement";
 import { bump, claimOf } from "./transitions";
 
@@ -80,6 +80,7 @@ export const makeRecovery = (
   settlement: Settlement,
   capacity: Capacity,
   self: QueueOwner,
+  handlers: ReadonlyMap<string, RunHandler>,
   defaultIsOwnerGone: (owner: ProcessIdentity) => boolean = neverGone
 ) => {
   const { commit, requireJob, store } = ledger;
@@ -160,43 +161,55 @@ export const makeRecovery = (
       return interrupted;
     });
 
-  const adoptRun = (initial: Run, gone: Gone) => {
+  const takeQueuedRun = (initial: Run, gone: Gone) => {
     let candidate: Run | undefined = initial;
     return retryOnConflict(
       Effect.gen(function* () {
         const run = candidate ?? (yield* store.getRun(initial.id));
         candidate = undefined;
         if (run?.state.kind !== "queued") {
-          return false;
+          return;
         }
         const claim = yield* Effect.sync(() => claimOf(run, self, gone));
         if (claim !== "adopt") {
-          return false;
+          return;
         }
+        const job = yield* store.getJob(run.jobId);
+        const runnable = job !== undefined && handlers.has(job.handler.name);
         const now = yield* Clock.currentTimeMillis;
         yield* commit(now, {
           facts: [],
-          write: { runs: [bump(run, { ...run.state, owner: self })] },
+          write: {
+            runs: [
+              runnable
+                ? bump(run, { ...run.state, owner: self })
+                : unowned(run),
+            ],
+          },
         });
-        return true;
+        return runnable ? ("adopted" as const) : ("released" as const);
       })
     ).pipe(
       Effect.catchIf(
         (error) => error instanceof WriteConflictError,
-        () => Effect.succeed(false)
+        () => Effect.void
       )
     );
   };
 
-  const adoptQueued = (gone: Gone) =>
+  const takeQueued = (gone: Gone) =>
     Effect.gen(function* () {
       const adopted: RunId[] = [];
+      const released: RunId[] = [];
       for (const run of yield* store.listRuns({ state: "queued" })) {
-        if (run.state.kind === "queued" && (yield* adoptRun(run, gone))) {
+        const taken = yield* takeQueuedRun(run, gone);
+        if (taken === "adopted") {
           adopted.push(run.id);
+        } else if (taken === "released") {
+          released.push(run.id);
         }
       }
-      return adopted;
+      return released.length === 0 ? { adopted } : { adopted, released };
     });
 
   const recover = (options: RecoverOptions = {}) =>
@@ -204,8 +217,8 @@ export const makeRecovery = (
       const processGone = options.isOwnerGone ?? defaultIsOwnerGone;
       const gone: Gone = (owner) => instanceGone(owner, self, processGone);
       const interrupted = yield* interruptAbandoned(gone);
-      const adopted = yield* adoptQueued(gone);
-      return { adopted, interrupted } satisfies RecoverySummary;
+      const taken = yield* takeQueued(gone);
+      return { ...taken, interrupted } satisfies RecoverySummary;
     });
 
   const runsBesideRunningParent = (run: Run) =>

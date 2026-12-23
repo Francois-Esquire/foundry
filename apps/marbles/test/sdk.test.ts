@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { run, schedule, step, workflow } from "~/authoring";
+import { observe, run, schedule, step, workflow } from "~/authoring";
 import { Marbles, sqliteStore } from "~/entries/sdk";
 import { occurrencesOf, startScheduler } from "./helpers/schedules";
 import { temporaryDirectory } from "./helpers/temporary";
@@ -135,6 +135,11 @@ it("launches, keys, retries and lists runs over one SQLite file that two instanc
     await listed(),
     "so does its engine, with its own beside them"
   ).toEqual([...before, [holding.id, "workflow", "running"], own]);
+  const everyRun = await two.runs.list();
+  expect(
+    await Promise.all(everyRun.map(({ id }) => two.runs.get(id))),
+    "each run it lists can be read by id, whoever launched it"
+  ).toEqual(everyRun);
   first.release();
   await holding.result;
   const finished = [...before, [holding.id, "workflow", "complete"], own];
@@ -144,6 +149,10 @@ it("launches, keys, retries and lists runs over one SQLite file that two instanc
   const watching = await two.engine.executions.subscribe(() => undefined);
   watching.unsubscribe();
   expect(await listed(), "whatever was read before").toEqual(finished);
+  expect(
+    await elsewhere.runs.get(counted.id),
+    "but not from another workspace"
+  ).toBeNull();
   expect(
     (await two.runs.list({ name: "checked" })).map(({ id }) => id),
     "filtered by name"
@@ -246,6 +255,46 @@ it("leaves concurrency and retries to whoever drives it when execution is extern
   );
   expect(await asked.result, "a launch can still ask").toBe("steady");
 }, 20_000);
+
+it("tells observers how a run ended once it is out of attempts, and answers them about it", async () => {
+  const { checked, definitions, fail } = work();
+  const seen: unknown[] = [];
+  const cleanup = step("cleanup").do(() => "cleaned");
+  const marbles = await started({
+    definitions: [
+      ...definitions,
+      cleanup,
+      observe(
+        run,
+        async (event) => {
+          const ended = await run.get(event.data.runId);
+          if (ended?.name !== "checked") {
+            return;
+          }
+          const { result } = await run.enqueue(cleanup);
+          seen.push([event.type, ended.id, ended.status, await result]);
+        },
+        { name: "endings", types: ["run.completed", "run.failed"] }
+      ),
+    ],
+    root: temporaryDirectory("sdk-"),
+    store: sqliteStore(join(temporaryDirectory("sdk-"), "marbles.db")),
+  });
+
+  fail(2);
+  const recovered = await marbles.launch("checked", {});
+  await recovered.result;
+  await expect
+    .poll(() => seen, { message: "two failed attempts are not an ending" })
+    .toEqual([["run.completed", recovered.id, "complete", "cleaned"]]);
+
+  fail(3);
+  const failed = await marbles.engine.enqueueDefinition(checked, {});
+  await expect(failed.result).rejects.toThrow("flaked");
+  await expect
+    .poll(() => seen.slice(1), { message: "the last attempt is" })
+    .toEqual([["run.failed", failed.id, "failed", "cleaned"]]);
+});
 
 it("refuses work before it starts", () => {
   const marbles = new Marbles({ root: temporaryDirectory("sdk-") });

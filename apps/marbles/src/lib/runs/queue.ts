@@ -455,6 +455,9 @@ export class RunQueue {
   }
 
   async recover(): Promise<RecoverySummary> {
+    await Promise.allSettled(
+      [...this.#definitions.values()].map(({ registered }) => registered)
+    );
     const summary = await surfacing(this.#client.recover());
     await this.prunePreloaded();
     return summary;

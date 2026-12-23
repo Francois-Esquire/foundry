@@ -153,7 +153,6 @@ export class Launcher {
   readonly #live = new Map<string, Promise<void>>();
   readonly #launching = new Set<Promise<void>>();
   readonly #dispatching = new Set<string>();
-  readonly #reportedUnrunnable = new Set<string>();
   readonly #waiters = new Set<{
     readonly inRun: boolean;
     readonly reject: (reason: Error) => void;
@@ -419,16 +418,15 @@ export class Launcher {
       if (run === undefined) {
         continue;
       }
-      if (!this.#runnable(run.name)) {
-        if (!this.#reportedUnrunnable.has(id)) {
-          this.#reportedUnrunnable.add(id);
-          this.#options.print(
-            `[run] ${run.name} ${id} left queued: no ${run.kind} named "${run.name}" is registered here`
-          );
-        }
-        continue;
-      }
       this.#options.print(`[run] ${run.name} queued again ${id}`);
+    }
+    for (const id of summary.released ?? []) {
+      const run = await this.executions.peek(id);
+      if (run !== undefined) {
+        this.#options.print(
+          `[run] ${run.name} ${id} left queued: no ${run.kind} named "${run.name}" is registered here`
+        );
+      }
     }
     for (const id of summary.interrupted) {
       const run = await this.executions.peek(id);

@@ -95,6 +95,8 @@ export const release = workflow("release")
   `durable()` value, and every answered `run.ask`. Only the step that was
   interrupted or failed runs again, so its side effects outside `durable()`
   can repeat.
+- **What observers see.** `run.failed` comes only when no attempt is left. A
+  failed attempt that will be retried sends `run.queued`.
 - **Options.** `maxAttempts` includes the first attempt. `backoff` and
   `maxElapsed` take the same shapes as a step's `retry`; there is no
   `shouldRetry`.

@@ -174,7 +174,8 @@ Source responsibilities and dependency boundaries:
   resumed run it does not follow follows it from then. `lib/runs/store.ts`
   is where their Runs are kept (`RunStore`, in memory by default); what a
   gone process left is the queue's to recover (`recover`): a run it left
-  running is interrupted, one it left queued is adopted. A suspended run needs no owner: any engine may answer it, and its
+  running is interrupted, one it left queued is adopted by an engine that has
+  its definition and otherwise left unowned for one that does. A suspended run needs no owner: any engine may answer it, and its
   questions are open in the Feed from the engine that asked them, or from
   an askable engine that starts while the run is suspended. `lib/recovery/index.ts` is the one entry point that puts
   right what a crash left, run once per start before the host schedules

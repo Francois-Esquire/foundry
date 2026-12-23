@@ -94,7 +94,12 @@ import type {
 import type { RunOutputSink } from "~/lib/runs/output";
 import type { Factory, RunQueueOptions } from "~/lib/runs/queue";
 import { QueuedWorkflows } from "~/lib/runs/queued";
-import { type RunRecord, readStoredRuns } from "~/lib/runs/records";
+import {
+  type RunRecord,
+  readLeaseOwners,
+  readStoredRun,
+  readStoredRuns,
+} from "~/lib/runs/records";
 import type { ReadonlyRunScopes, RunScope } from "~/lib/runs/scope";
 import { RunScopes } from "~/lib/runs/scope";
 import type { StepInput } from "~/lib/runs/step-work";
@@ -244,7 +249,10 @@ export class Engine {
     named: (name) => this.definition(name),
     nameOf: (name) => this.#definitions.nameOf(name),
     resultOf: (runId) => this.#resultOf(runId),
-    stored: async (runId) => await this.#running?.record(runId),
+    stored: (runId) =>
+      this.#running === undefined
+        ? Promise.resolve(undefined)
+        : readStoredRun(this.#running.store, runId),
     storedAll: () =>
       this.#store === undefined
         ? Promise.resolve([])
@@ -983,14 +991,30 @@ export class Engine {
   }
 
   async recoverRuns(): Promise<RecoverySummary> {
-    if (
-      this.#running === undefined ||
-      this.#phase !== "started" ||
-      this.#retiring
-    ) {
-      return { adopted: [], interrupted: [] };
+    if (this.#recovers() && (await this.#hasLeftRunning())) {
+      await this.#crashRecovery.clearLeftovers();
     }
-    return await this.#launcher.recover();
+    return this.#recovers()
+      ? await this.#launcher.recover()
+      : { adopted: [], interrupted: [] };
+  }
+
+  #recovers(): boolean {
+    return (
+      this.#running !== undefined &&
+      this.#phase === "started" &&
+      !this.#retiring
+    );
+  }
+
+  async #hasLeftRunning(): Promise<boolean> {
+    const store = this.#running?.store;
+    const liveness = this.#liveness;
+    if (store === undefined || liveness === undefined) {
+      return false;
+    }
+    const owners = await readLeaseOwners(store);
+    return owners.some((owner) => liveness.isGone(owner));
   }
 
   stop(options?: {

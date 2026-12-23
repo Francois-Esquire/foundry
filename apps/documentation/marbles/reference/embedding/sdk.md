@@ -56,10 +56,10 @@ artifact records in one SQLite database.
 
 Instances that share one store and one `workspaceId` share work: a key
 launched in one returns the same run in the other. When a process dies, another
-instance adopts its queued runs; an interrupted running attempt resumes on a
-later attempt only if its workflow or launch configured a `retry` policy (such
-as `{ retry: { maxAttempts: 3 } }`) with attempts remaining, and otherwise
-settles as failed.
+instance that has the definition runs its queued runs; an interrupted running
+attempt resumes on a later attempt only if its workflow or launch configured a
+`retry` policy (such as `{ retry: { maxAttempts: 3 } }`) with attempts
+remaining, and otherwise settles as failed.
 
 ## Launch and read runs
 
@@ -67,12 +67,21 @@ settles as failed.
   same rule as an authored `run.enqueue(target, input, { key })`.
 - `launch(name, input, { retry })` sets
   [run retry](/marbles/concepts/durability#retry-a-whole-run) for that launch.
-- `runs.get(id)` reads one run with its `status` and `output`.
+- `runs.get(id)` reads one run with its `status` and `output`, whichever
+  instance launched it.
 - `runs.list(query?)` lists every workflow and task run of this `workspaceId`
   in the store, oldest first, whichever instance launched it. `query` filters
   by `name` and `status`. Runs of other workspaces in the store are not listed.
 - `engine` is the underlying [`Engine`](/marbles/reference/embedding/engine)
   for everything else, such as `answer`, `cancel` and `feed`.
+
+## Authoring calls
+
+From `start()` to `dispose()` an instance answers the authoring words for its
+workspace: `run.get`, `run.enqueue` and `tasks` work in its steps and its
+observers. Elsewhere in the process, such as in a route handler, they work
+while one instance is running. With several, they throw
+`AmbiguousWorkspaceError`; use the instance's own methods there.
 
 ## Execution
 
@@ -85,10 +94,11 @@ worker, decides when work runs and when it is retried:
   starts: by `launch`, `engine.launch`, a schedule, a monitor, or
   `run.enqueue`. A step's own `retry` still applies.
 - **Dead owners are checked every two seconds**, so a killed worker's queued
-  runs are adopted and its interrupted running attempts settle as failed—or
+  runs are taken by an instance that has their definitions, without waiting for
+  a new process to start. Its interrupted running attempts settle as failed, or
   resume on a retry if the launch passed a `retry` policy (such as
-  `{ retry: { maxAttempts: 3 } }`) with attempts remaining—without waiting for
-  a new process to start.
+  `{ retry: { maxAttempts: 3 } }`) with attempts remaining. A command a killed worker had started is not stopped,
+  so it can overlap the retry.
 
 Return `launched.id` from the outside system's task when a workflow's results
 may be large, and read the output later with `runs.get(id)`. A task's output

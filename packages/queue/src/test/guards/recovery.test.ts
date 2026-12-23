@@ -433,6 +433,51 @@ describe("recovery and retirement", () => {
     expect(result.delayed.state.kind).toBe("complete");
   });
 
+  it("a gone queue's queued run is left to whichever queue has its handler", async () => {
+    const store = await memoryStore();
+    const result = await run(
+      Effect.gen(function* () {
+        const { id } = yield* withQueue(store, { identity: dead }, (queue) =>
+          Effect.gen(function* () {
+            yield* queue.register("work", () => Effect.succeed(complete()));
+            yield* queue.pause;
+            return yield* queue.submit({ handler: work });
+          })
+        );
+        return yield* withQueue(store, { identity: alive }, (able) =>
+          Effect.gen(function* () {
+            yield* able.register("work", () =>
+              Effect.succeed(complete("done elsewhere"))
+            );
+            const isOwnerGone = (gone: { readonly started: string | null }) =>
+              gone.started === dead.started;
+            const summaries = yield* withQueue(
+              store,
+              { identity: alive, isOwnerGone },
+              (unable) => Effect.all([unable.recover(), unable.recover()])
+            );
+            yield* until(
+              Effect.andThen(
+                TestClock.adjust(500),
+                Effect.map(
+                  able.getJob(id),
+                  (job) => job?.state.kind === "complete"
+                )
+              ),
+              "run by the queue that can"
+            );
+            return { job: yield* able.awaitJob(id), summaries };
+          })
+        );
+      })
+    );
+    expect(result.summaries, "released once, never adopted").toEqual([
+      { adopted: [], interrupted: [], released: [expect.any(String)] },
+      { adopted: [], interrupted: [] },
+    ]);
+    expect(result.job.state).toMatchObject({ output: "done elsewhere" });
+  });
+
   it("abandoning a running run that another, dead queue drove fails it without retry", async () => {
     const store = await memoryStore();
     const result = await run(

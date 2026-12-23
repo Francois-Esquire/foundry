@@ -21,6 +21,10 @@ Pass any of the eight observable exports directly to `observe(...)`:
 | `workspace` | `workspace.created`, `workspace.updated`, `workspace.entries.changed`, `workspace.removed` |
 | `worktree` | `worktree.created`, `worktree.connected`, `worktree.removed` |
 
+A run that [retries](/marbles/concepts/durability#retry-a-whole-run) sends
+`run.failed` once, when its last attempt fails. An earlier failed attempt sends
+`run.queued` as the run goes back to the queue.
+
 Every `MarblesEvent` has one uniform shape: `{ id, type, timestamp, scope, data }`,
 where `scope` is the workspace ID where the event happened and `event.data`
 holds the domain payload without repeating `id`, `at`, or `type` (such as

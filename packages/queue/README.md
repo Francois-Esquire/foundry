@@ -74,6 +74,10 @@ keeps the queued children of its running runs, submitted before or after
 it retired, and hands the other queued runs it owns to `successor`, or
 leaves them unowned when there is none, and returns their ids.
 
+`recover` also takes the queued runs of an owner that is gone. It adopts those
+whose handler this queue has. It leaves the others unowned, for any queue that
+has their handler, and returns their ids as `released` when there are any.
+
 Several queues, in one process or many, can share a store. Every commit
 raises the store's `watermark`. A queue that sees it move starts newly
 available runs, interrupts a run it is running that another queue

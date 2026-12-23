@@ -191,11 +191,18 @@ function host(home: TestHome, marks: string, body: string): string {
   const script = join(home.path, `${String(Date.now())}-host.ts`);
   writeFileSync(
     script,
-    `import { appendFileSync } from "node:fs";
+    `import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { Catalog } from ${JSON.stringify(join(SRC, "authoring/catalog.ts"))};
 import { durable, run, step, workflow } from ${JSON.stringify(join(SRC, "authoring/index.ts"))};
 import { testEngine } from ${JSON.stringify(join(HELPERS, "engine.ts"))};
 const mark = (what) => appendFileSync(${JSON.stringify(marks)}, what + "\\n");
+const isRunning = (pid) => {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+};
 const prepare = step("prepare").do(() => {
   mark("prepare");
   return "prepared";
@@ -206,8 +213,14 @@ const publish = step("publish").do(async () => {
     return "draft";
   });
   const answer = await run.ask.question({ title: "Publish?" });
+  if (existsSync(${JSON.stringify(`${marks}.child`)})) {
+    const child = Number(readFileSync(${JSON.stringify(`${marks}.child`)}, "utf8"));
+    mark(isRunning(child) ? "child running" : "child stopped");
+  }
   mark("publish");
-  if (process.env.MARBLES_TEST_HANG) await new Promise(() => undefined);
+  if (process.env.MARBLES_TEST_HANG) {
+    await run.exec(["sh", "-c", "echo $$ > " + ${JSON.stringify(`${marks}.child`)} + "; exec sleep 120"]);
+  }
   return "published " + draft + " " + String(answer);
 });
 const engine = testEngine({
@@ -313,14 +326,14 @@ async function killedWhilePublishing(
     MARBLES_TEST_HANG: "1",
   });
   const { id } = await first.line<{ id: string }>(0);
-  await waitFor(() => (marked(marks).includes("publish") ? true : undefined));
+  await waitFor(() => (marked(`${marks}.child`).length > 0 ? true : undefined));
   await before();
   first.child.kill("SIGKILL");
   await exited(first.child);
   return id;
 }
 
-const FINISHED = ["prepare", "draft", "publish", "publish"];
+const FINISHED = ["prepare", "draft", "publish", "child stopped", "publish"];
 
 it(
   "carries a run on in the next process when the one running it is killed, keeping its id, its finished steps, its durable work and its answers",
@@ -338,9 +351,10 @@ it(
       reused: true,
       runs: [[id, "complete"]],
     });
-    expect(marked(marks), "only the interrupted step runs again").toEqual(
-      FINISHED
-    );
+    expect(
+      marked(marks),
+      "only the interrupted step runs again, once the command it left is stopped"
+    ).toEqual(FINISHED);
   },
   TEST_TIMEOUT
 );
@@ -361,9 +375,10 @@ it(
       await standby?.line(1),
       "the standing engine finishes the same run"
     ).toMatchObject({ id, result: "published draft yes" });
-    expect(marked(marks), "only the interrupted step runs again").toEqual(
-      FINISHED
-    );
+    expect(
+      marked(marks),
+      "only the interrupted step runs again, once the command it left is stopped"
+    ).toEqual(FINISHED);
   },
   TEST_TIMEOUT
 );

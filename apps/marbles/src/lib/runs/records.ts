@@ -3,6 +3,7 @@ import {
   type Job,
   type JobId,
   type QueueEvent,
+  type QueueOwner,
   type Run,
   type RunId,
   type RunState,
@@ -264,10 +265,16 @@ const changedBy = (run: Run): readonly RunField[] => {
     : [];
 };
 
+const isRetried = (events: readonly QueueEvent[], event: QueueEvent): boolean =>
+  (event.type === "run.failed" || event.type === "run.interrupted") &&
+  events.some(
+    (other) => other.type === "run.queued" && other.run.id === event.run.id
+  );
+
 export const runEventsOf = (events: readonly QueueEvent[]): RunEvent[] =>
   events.flatMap((event): RunEvent[] => {
     const type = ENTERED[event.type];
-    if (type === undefined || !("run" in event)) {
+    if (type === undefined || !("run" in event) || isRetried(events, event)) {
       return [];
     }
     const base = {
@@ -333,19 +340,40 @@ export const commitEffect = (
     try: call,
   });
 
-export const readRun = (
+export const readStoredRun = (
   store: Pick<RunReads, "getJob" | "getRun">,
   runId: string
-): Promise<RunRecord | null> =>
+): Promise<StoredRun | undefined> =>
   runStoreEffect(
     Effect.gen(function* () {
       if (!isRunId(runId)) {
-        return null;
+        return;
       }
       const run = yield* store.getRun(runId);
       const job = run && (yield* store.getJob(run.jobId));
-      return run && job && !isTask(job) ? runRecordOf(job, run) : null;
+      return run && job && { job, run };
     })
+  );
+
+export const readRun = async (
+  store: Pick<RunReads, "getJob" | "getRun">,
+  runId: string
+): Promise<RunRecord | null> => {
+  const found = await readStoredRun(store, runId);
+  return found === undefined || isTask(found.job)
+    ? null
+    : runRecordOf(found.job, found.run);
+};
+
+export const readLeaseOwners = (
+  store: Pick<RunReads, "listRuns">
+): Promise<readonly QueueOwner[]> =>
+  runStoreEffect(
+    Effect.map(store.listRuns({ state: "running" }), (runs) =>
+      runs.flatMap(({ state }) =>
+        state.kind === "running" ? [state.lease.owner] : []
+      )
+    )
   );
 
 const KINDS: readonly RunState["kind"][] = [

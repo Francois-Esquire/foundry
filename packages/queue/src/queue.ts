@@ -207,6 +207,7 @@ const makeQueue = (options: QueueOptions) =>
       settlement,
       capacity,
       self,
+      handlers,
       options.isOwnerGone
     );
 

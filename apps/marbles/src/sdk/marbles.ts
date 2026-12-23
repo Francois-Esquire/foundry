@@ -1,5 +1,6 @@
 import { DEFAULT_POOL } from "@foundry/queue";
 import { Catalog, type CollectInput } from "~/authoring/catalog";
+import { releaseEngine, setHost } from "~/authoring/runtime";
 import { createEngine } from "~/create";
 import type { RunRetryPolicy } from "~/lib/definitions";
 import type { Engine } from "~/lib/engine";
@@ -79,6 +80,9 @@ export class Marbles {
     try {
       await this.#engine?.dispose();
     } finally {
+      if (this.#engine !== undefined) {
+        releaseEngine(this.#engine);
+      }
       this.#opened?.close();
       this.#opened = undefined;
     }
@@ -87,12 +91,13 @@ export class Marbles {
   async #start(): Promise<this> {
     const { execution, root, store } = this.#options;
     const external = execution === "external";
+    const catalog = Catalog.collect(this.#options.definitions ?? []);
     this.#opened = await store?.open();
     this.#engine = createEngine({
       ...(this.#options.askable === undefined
         ? {}
         : { askable: this.#options.askable }),
-      catalog: Catalog.collect(this.#options.definitions ?? []),
+      catalog,
       ...(this.#opened === undefined
         ? {}
         : { database: this.#opened.database }),
@@ -113,6 +118,7 @@ export class Marbles {
       root,
       workspaceId: this.#options.workspaceId ?? DEFAULT_WORKSPACE,
     });
+    setHost(this.#engine, catalog);
     await this.#engine.start();
     return this;
   }
