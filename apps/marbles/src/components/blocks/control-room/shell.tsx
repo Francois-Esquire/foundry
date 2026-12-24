@@ -3,14 +3,45 @@ import { TextInput } from "~/components/ui/text-input";
 import { theme } from "~/components/ui/theme";
 import { type ListItem, type ListProps, RoomList } from "./list";
 
-export function RoomHeader({
+export interface HeaderDestinations<Id extends string> {
+  readonly current?: Id;
+  readonly items: readonly { readonly id: Id; readonly label: string }[];
+  readonly open: (id: Id) => void;
+}
+
+const DESTINATIONS_MIN_WIDTH = 110;
+
+function DestinationTabs<Id extends string>({
+  current,
+  items,
+  open,
+}: HeaderDestinations<Id>) {
+  return (
+    <box flexDirection="row" flexShrink={0} gap={2}>
+      {items.map((item) => (
+        <Action
+          active={item.id === current}
+          id={`nav:${item.id}`}
+          key={item.id}
+          label={item.label}
+          onAction={open}
+          value={item.id}
+        />
+      ))}
+    </box>
+  );
+}
+
+export function RoomHeader<Id extends string>({
   scope,
   width,
   home,
   search,
   settings,
   workspaces,
+  destinations,
 }: {
+  readonly destinations?: HeaderDestinations<Id>;
   readonly scope: string;
   readonly width: number;
   readonly home: () => void;
@@ -54,6 +85,9 @@ export function RoomHeader({
           </text>
         )}
       </box>
+      {destinations && width >= DESTINATIONS_MIN_WIDTH && (
+        <DestinationTabs {...destinations} />
+      )}
       <box flexDirection="row" flexShrink={0} gap={width >= 48 ? 3 : 1}>
         <Action
           color={theme.colors.mutedForeground}
@@ -112,6 +146,17 @@ export function Detail({
   );
 }
 
+export function commandMenuSize(viewportHeight: number, unavailable: boolean) {
+  const height = Math.min(
+    Math.max(4, viewportHeight - 1),
+    Math.max(6, Math.min(21, viewportHeight - 2))
+  );
+  const warning = unavailable && height >= 5;
+  const showHints = height >= (warning ? 6 : 5);
+  const resultsHeight = height - 3 - (warning ? 1 : 0) - (showHints ? 1 : 0);
+  return { height, resultsHeight, showHints, warning };
+}
+
 export function CommandMenu<T extends ListItem>({
   query,
   onQuery,
@@ -137,14 +182,10 @@ export function CommandMenu<T extends ListItem>({
     : " Search ";
   const previewKey = selecting ? "Space" : "Tab";
   const size = Math.max(1, Math.min(scopes ? 54 : 78, list.width - 2));
-  const available = Math.max(4, list.height - 1);
-  const height = Math.min(
-    available,
-    Math.max(6, Math.min(21, list.height - 2))
+  const { height, resultsHeight, showHints, warning } = commandMenuSize(
+    list.height,
+    Boolean(unavailable)
   );
-  const warning = unavailable && height >= 5;
-  const showHints = height >= (warning ? 6 : 5);
-  const resultsHeight = height - 3 - (warning ? 1 : 0) - (showHints ? 1 : 0);
   const heading =
     unavailable && !warning ? ` Unavailable · ${unavailable} ` : title;
   return (

@@ -600,7 +600,7 @@ test("command menu isolates input from an expanded approval, opens a run, and re
   ).toContain("No matches");
 });
 
-test("Work keeps the selected run when a sibling run settles and changes order", async () => {
+test("Runs keeps the selected run when a sibling run settles and changes order", async () => {
   const [firstRun] = dashboardSnapshot.runs;
   if (!firstRun) {
     throw new Error("Missing first run");
@@ -645,9 +645,10 @@ test("Work keeps the selected run when a sibling run settles and changes order",
   const ui = await mount(<Terminal />, { height: 28, width: 100 });
   await search(ui, "work");
   await press(ui, "RETURN");
-  expect(ui.captureCharFrame(), "Work lists both running runs").toContain(
+  expect(ui.captureCharFrame(), "Runs lists both running runs").toContain(
     "cache-isolation"
   );
+  await press(ui, "ARROW_DOWN");
   await press(ui, "ARROW_DOWN");
 
   await act(async () => settleSibling());
@@ -745,4 +746,41 @@ test("answered feed request stays closed when revisiting a run", async () => {
     answer,
     "revisiting does not allow re-answering"
   ).toHaveBeenCalledTimes(1);
+});
+
+test("intervening in a run opened from Runs returns to the same row", async () => {
+  const [running] = dashboardSnapshot.runs;
+  if (!running) {
+    throw new Error("Missing running run fixture");
+  }
+  const snapshot: DashboardSnapshot = {
+    ...dashboardSnapshot,
+    runs: [
+      { ...running, id: "run-105", name: "sync-handbook", steps: [] },
+      ...dashboardSnapshot.runs,
+    ],
+  };
+  const controls = actions();
+  const ui = await mount(
+    <DashboardView actions={controls} onClose={close} snapshot={snapshot} />,
+    { height: 30, width: 100 }
+  );
+  await press(ui, "3");
+  await press(ui, "ARROW_DOWN");
+  await press(ui, "ARROW_DOWN");
+  await press(ui, "RETURN");
+  expect(ui.captureCharFrame(), "opened the third run").toContain(
+    "Write changes"
+  );
+  await press(ui, "p");
+  expect(controls.pause, "paused in place").toHaveBeenCalledWith(
+    "run-104",
+    expect.any(String)
+  );
+  await press(ui, "ESCAPE");
+  expect(ui.captureCharFrame(), "back on Runs").toContain("need you");
+  await press(ui, "RETURN");
+  expect(ui.captureCharFrame(), "cursor kept on the same run").toContain(
+    "Write changes"
+  );
 });

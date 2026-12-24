@@ -13,7 +13,13 @@ import {
   inputProblem,
   parseInputs,
 } from "~/lib/definitions/inputs";
-import type { McpTargetState, SetupScope, SetupSnapshot } from "~/setup/types";
+import type { StarterKind } from "~/setup/starters";
+import type {
+  McpTargetState,
+  SetupScope,
+  SetupSection,
+  SetupSnapshot,
+} from "~/setup/types";
 import { useAsyncAction } from "~/tui/hooks/use-async-action";
 import { useQuitGuard } from "~/tui/hooks/use-quit-guard";
 import {
@@ -22,15 +28,21 @@ import {
   type SetupDraft,
 } from "~/workspace/templates";
 
-export type SetupSection = "providers" | "workspace" | "mcp" | "skills";
+export type { SetupSection } from "~/setup/types";
 
 export interface SetupHubActions {
-  readonly applyDetectedProviders: (scope: SetupScope) => Promise<string>;
+  readonly applyDetectedProviders: (
+    scope: SetupScope,
+    ids?: readonly string[]
+  ) => Promise<string>;
   readonly installMcp: (targetId: string) => Promise<string>;
   readonly installSkill: (scope: SetupScope) => Promise<string>;
   readonly refresh: () => Promise<SetupSnapshot>;
   readonly removeMcp: (targetId: string) => Promise<string>;
-  readonly scaffoldWorkspace: (draft: SetupDraft) => Promise<string>;
+  readonly scaffoldWorkspace: (
+    draft: SetupDraft,
+    starter?: StarterKind
+  ) => Promise<string>;
   readonly toggleProvider: (
     id: string,
     enabled: boolean,
@@ -411,7 +423,7 @@ function SkillsSection({
           value="global"
         >
           <text fg={theme.colors.foreground}>
-            {`${snapshot.skills.global.installed ? "[x]" : "[ ]"} Global user skill (-g) `}
+            {`${snapshot.skills.global.installed ? "[x]" : "[ ]"} Global user skill (--global) `}
             <span fg={theme.colors.mutedForeground}>
               {snapshot.skills.global.installed
                 ? `installed (${snapshot.skills.global.paths[0] ?? ""})`
@@ -430,20 +442,22 @@ function SkillsSection({
 
 export function SetupHubView({
   initialSnapshot,
+  initialSection,
   actions,
   mode,
   onDone,
   onClose,
 }: {
   readonly actions: SetupHubActions;
+  readonly initialSection?: SetupSection;
   readonly initialSnapshot: SetupSnapshot;
   readonly mode: "onboarding" | "standalone";
   readonly onClose: () => void;
   readonly onDone: (result: { readonly createdDraft?: SetupDraft }) => void;
 }) {
   const [snapshot, setSnapshot] = useState<SetupSnapshot>(initialSnapshot);
-  const [section, setSection] = useState<SetupSection>(() =>
-    initialSectionFor(initialSnapshot, mode)
+  const [section, setSection] = useState<SetupSection>(
+    () => initialSection ?? initialSectionFor(initialSnapshot, mode)
   );
   const [scope, setScope] = useState<SetupScope>("global");
   const [cursor, setCursor] = useState(0);

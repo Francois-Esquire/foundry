@@ -63,8 +63,31 @@ working loop in 60 lines.
 
 ## Find your way
 
-- **Get started.** [Setup](/marbles/get-started/installation), build your
-  [first automation](/marbles/get-started/quickstart), tour the
+**Learn the primitives.** [Primitives](/marbles/primitives) explains the
+building blocks in seven families, what each is for, and how they combine.
+Read it before the API reference.
+
+**Pick a solution.** Each [solution](/marbles/use-cases) is a complete system
+with code you can run:
+
+| Solution | What it does |
+| --- | --- |
+| [Software factory](/marbles/use-cases/software-factory) | Takes a task from intake to an approved pull request, with a revision loop. |
+| [Component factory](/marbles/use-cases/component-factory) | Builds UI components that pass visual, accessibility, and design checks. |
+| [Evaluation pipelines](/marbles/use-cases/evaluations/pipeline) | Scores models, prompts, agents, and workflows against a baseline and reports regressions. |
+| [Skill evolution](/marbles/use-cases/skill-evolution) | Improves agent skills from failures, with measured gains and an approval gate. |
+| [Codebase stewardship](/marbles/use-cases/codebase-stewardship) | Tracks dependencies, dead code, and architecture, and files bounded maintenance tasks. |
+| [Research pipelines](/marbles/use-cases/research-pipeline) | Gathers and verifies evidence on a schedule and publishes cited findings. |
+| [Knowledge maintenance](/marbles/use-cases/knowledge-maintenance) | Keeps documentation, links, and team knowledge true as the code changes. |
+
+Smaller recipes, such as the [docs drift watcher](/marbles/use-cases/docs-drift)
+and [release patrol](/marbles/use-cases/release-patrol), make good first
+automations.
+
+**Everything else:**
+
+- **Get started.** [Setup](/marbles/get-started/installation), your
+  [first automation](/marbles/get-started/quickstart), the
   [dashboard and approvals](/marbles/get-started/marbles-ui),
   [make it automatic](/marbles/get-started/outer-loop), and
   [call workflows from your coding agent](/marbles/get-started/mcp-shortcuts).
@@ -74,30 +97,22 @@ working loop in 60 lines.
   [Budgets and routing](/marbles/concepts/budgets-and-routing),
   [Durability](/marbles/concepts/durability), and
   [Security](/marbles/concepts/security).
-- **Core.** Reference guides for every building block:
+- **Dashboard.** Operate the terminal app:
+  [Overview](/marbles/dashboard),
+  [Economics & usage](/marbles/dashboard/economics), and
+  [Runs, threads & streams](/marbles/dashboard/runs-and-streams).
+- **Core guides.** In-depth guides for each area:
   [Workflows](/marbles/core/workflows), [Triggers](/marbles/core/triggers),
   [Runtime](/marbles/core/runtime), [Agents](/marbles/core/agents),
   [Environments](/marbles/core/environments), [Tasks](/marbles/core/tasks),
   [Artifacts](/marbles/core/artifacts), and
   [Configuration](/marbles/core/configuration).
-- **Dashboard.** Operate the terminal app:
-  [Overview](/marbles/dashboard),
-  [Economics & usage](/marbles/dashboard/economics), and
-  [Runs, threads & streams](/marbles/dashboard/runs-and-streams).
-- **Use cases.** Start small and grow:
+- **Reference.** The full [API](/marbles/reference/api),
+  [CLI](/marbles/reference/cli), [MCP](/marbles/reference/mcp),
+  [Testing](/marbles/reference/testing),
+  [Embedding](/marbles/reference/embedding), operations (including
+  [Troubleshooting](/marbles/reference/operations/troubleshooting)), and the
+  [Roadmap](/marbles/reference/roadmap).
 
-| Blueprint | What it combines |
-| --- | --- |
-| [Docs drift watcher](/marbles/use-cases/docs-drift) | `monitor`, structured agent output, `artifact.write`, `feed.post` |
-| [Release patrol](/marbles/use-cases/release-patrol) | HTTP `monitor`, quota-routed `agent`, `tasks` |
-| [Evaluations](/marbles/use-cases/evaluations) | Model and skill trials saved as artifacts |
-| [Design](/marbles/use-cases/design) | Briefs, wireframes, and Figma token sync |
-| [Productivity](/marbles/use-cases/productivity) | Morning briefing from GitHub, Slack, and Google Docs |
-| [Software Factory](/marbles/use-cases/software-factory) | `tasks`, `observe`, keyed `run.enqueue()`, nested workflows, worktrees, `.parallel`, and `run.ask.approval` |
-
-The [Reference](/marbles/reference/api) section covers the full API, CLI
-commands, MCP, [Testing](/marbles/reference/testing),
-[Embedding](/marbles/reference/embedding), operational guides (including
-[Troubleshooting](/marbles/reference/operations/troubleshooting)), and the
-[Roadmap](/marbles/reference/roadmap). To build, test, or maintain Marbles from
-source, see [Contributing](/marbles/contributing).
+To build, test, or maintain Marbles from source, see
+[Contributing](/marbles/contributing).

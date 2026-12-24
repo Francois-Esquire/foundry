@@ -1,5 +1,5 @@
 import { useKeyboard } from "@opentui/react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { WorkspaceRow } from "~/components/blocks/workspaces-panel";
 import type { WorkspaceState, WorkspaceSummary } from "~/model/connection";
 import type {
@@ -25,7 +25,7 @@ import {
 } from "./commands/types";
 import { type InventoryLoader, useInventory } from "./control-room/inventory";
 import { type RoomModel, roomModel } from "./control-room/model";
-import type { Page } from "./control-room/navigation";
+import type { MenuAction, Page } from "./control-room/navigation";
 import type { RoomRow } from "./control-room/rows";
 import { type ActivityHistory, useNewPosts } from "./control-room/use-activity";
 import { commandFor, footer } from "./dashboard-commands";
@@ -79,6 +79,7 @@ import {
 } from "./run-actions";
 import { usageBreakdown } from "./usage-format";
 import { type AnswerHandler, useFeed } from "./use-feed";
+import type { WizardOpener } from "./wizard";
 import { showsOthers, workspaceScoped } from "./workspace-scope";
 
 export interface HostedWorkspace {
@@ -91,17 +92,21 @@ export interface HostedWorkspace {
 export interface DashboardOptions {
   readonly actions?: RunActions;
   readonly activityHistory?: ActivityHistory;
+  readonly focusRun?: string;
   readonly hosted?: HostedWorkspace;
   readonly inventory?: InventoryLoader;
   readonly media?: InspectorModel["media"];
   readonly onAnswer?: AnswerHandler;
   readonly onClose: () => void;
+  readonly onFocusRun?: () => void;
   readonly onLaunch?: Launcher;
+  readonly onOpenWizard?: WizardOpener;
   readonly onProviderUsage?: ProviderUsageLoader;
   readonly onRollSchedule?: (key: string) => Promise<void>;
   readonly onSettings?: (changes: SettingsChange) => Promise<void>;
   readonly onSwitchWorkspace?: (id: string) => void;
   readonly onWorkspaceRail?: (show: boolean) => void;
+  readonly paused?: boolean;
   readonly snapshot: DashboardSnapshot;
   readonly workspaceRail?: boolean;
 }
@@ -132,6 +137,7 @@ export interface DashboardHandle {
   readonly openScopes: () => void;
   readonly openSettings: () => void;
   readonly openWorkspaces: () => void;
+  readonly paused: boolean;
   readonly quit: {
     readonly ask: () => void;
     readonly cancel: () => void;
@@ -184,27 +190,47 @@ function contentHeight(
   return Math.max(1, height - statusRows - (prompt ? 2 : 0));
 }
 
+function useRunFocus(
+  snapshot: DashboardSnapshot,
+  focusRun: string | undefined,
+  focus: (id: string) => void
+) {
+  const ready =
+    focusRun !== undefined && snapshot.runs.some((run) => run.id === focusRun);
+  useEffect(() => {
+    if (ready && focusRun !== undefined) {
+      focus(focusRun);
+    }
+  }, [focusRun, ready]);
+}
+
 export function useDashboard({
   bodyHeight: availableHeight = Number.POSITIVE_INFINITY,
   bodyWidth = Number.POSITIVE_INFINITY,
+  menuHeight,
   activityHistory,
+  focusRun,
   inventory: loadInventory,
   media,
   actions,
   hosted,
   onAnswer,
   onClose,
+  onFocusRun,
   onLaunch,
+  onOpenWizard,
   onProviderUsage,
   onRollSchedule,
   onSettings,
   onSwitchWorkspace,
   onWorkspaceRail,
+  paused: overlaid = false,
   workspaceRail,
   snapshot: whole,
 }: DashboardOptions & {
   readonly bodyHeight?: number;
   readonly bodyWidth?: number;
+  readonly menuHeight?: number;
 }): DashboardHandle {
   const [everywhere, setEverywhere] = useState(false);
   const [overflowingPost, setOverflowingPost] = useState<string>();
@@ -241,6 +267,7 @@ export function useDashboard({
     onProviderUsage
   );
   const quit = useQuitGuard(onClose);
+  const paused = overlaid || quit.quitting;
   const control = useAsyncAction();
   const starting = useAsyncAction();
   const schedule = useAsyncAction();
@@ -308,8 +335,34 @@ export function useDashboard({
     });
   }
 
+  function openScopes() {
+    send({
+      cursor: everywhere ? "global" : snapshot.workspaceId,
+      scopes: true,
+      type: "room-menu-open",
+    });
+  }
+
+  function runMenuAction(action: MenuAction) {
+    switch (action) {
+      case "workspaces":
+        openScopes();
+        return;
+      case "wizard":
+        onOpenWizard?.({ trigger: "command-k" });
+        return;
+      default:
+        return action satisfies never;
+    }
+  }
+
   function openItem(item: RoomRow) {
     const { target } = item;
+    if (target.kind === "action") {
+      send({ key: item.key, target, type: "room-open" });
+      runMenuAction(target.action);
+      return;
+    }
     if (target.kind === "scope") {
       send({ key: item.key, target, type: "room-open" });
       setEverywhere(!target.id);
@@ -345,7 +398,9 @@ export function useDashboard({
     bodyHeight,
     bodyWidth,
     global: everywhere,
+    hasWizard: onOpenWizard !== undefined,
     inventory,
+    menuHeight,
     newPosts,
     overflowingPost,
     resolved,
@@ -376,13 +431,14 @@ export function useDashboard({
       : {}),
     snapshotWorkspaceId: snapshot.workspaceId,
     state,
+    wizard: onOpenWizard,
     workspaces: {
       everywhere,
       ids: workspaces.map(({ id }) => id),
       others: showsOthers(whole),
     },
   };
-  const free = !(quit.quitting || capturesKeys(context));
+  const free = !(paused || capturesKeys(context));
   const unlessModal =
     <A extends unknown[]>(action: (...args: A) => void) =>
     (...args: A) => {
@@ -391,8 +447,13 @@ export function useDashboard({
       }
     };
 
+  useRunFocus(snapshot, focusRun, (id) => {
+    send({ id, type: "show-run" });
+    onFocusRun?.();
+  });
+
   useKeyboard((key) => {
-    if (form !== undefined || quit.handleKey(key)) {
+    if (form !== undefined || overlaid || quit.handleKey(key)) {
       return;
     }
     const command = commandFor(key, context);
@@ -431,12 +492,12 @@ export function useDashboard({
     state.picker !== undefined ||
     state.searching ||
     state.help ||
-    quit.quitting ||
+    paused ||
     state.prompt !== undefined;
   const utility = state.drawer !== undefined || state.picker !== undefined;
   const searchBar = {
     editing: state.searching,
-    focused: !quit.quitting,
+    focused: !paused,
     onInput: setQuery,
     onSubmit: finishSearch,
   };
@@ -452,13 +513,13 @@ export function useDashboard({
   }
 
   function changeTheme(theme: ThemeName) {
-    if (onSettings && !quit.quitting && theme !== snapshot.settings?.theme) {
+    if (onSettings && !paused && theme !== snapshot.settings?.theme) {
       control.run(() => onSettings({ theme }));
     }
   }
 
   function changeProvider(providerAction: ProviderSettingAction) {
-    if (onSettings && !quit.quitting) {
+    if (onSettings && !paused) {
       control.run(() => onSettings({ providerAction }));
     }
   }
@@ -571,7 +632,7 @@ export function useDashboard({
     form,
     go: (page: Page) => send({ page, type: "room-go" }),
     goHome: () => {
-      if (!quit.quitting && goesHome(context)) {
+      if (!paused && goesHome(context)) {
         send({ type: "home" });
       }
     },
@@ -580,16 +641,12 @@ export function useDashboard({
     openDiagnostics: unlessModal(() => openDiagnostics({ ...context, send })),
     openItem,
     openMenu: () => send({ type: "room-menu-open" }),
-    openScopes: () =>
-      send({
-        cursor: everywhere ? "global" : snapshot.workspaceId,
-        scopes: true,
-        type: "room-menu-open",
-      }),
+    openScopes,
     openSettings: unlessModal(() =>
       send({ page: "settings", type: "room-go" })
     ),
     openWorkspaces: unlessModal(openWorkspaces),
+    paused,
     quit,
     rail:
       workspaceRail && workspaces.length > 0

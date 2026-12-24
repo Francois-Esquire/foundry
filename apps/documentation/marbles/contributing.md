@@ -66,10 +66,14 @@ Project skills for coding agents live in the top-level `skills/` directory, one
 folder per skill with a `SKILL.md`, laid out for the
 [skills CLI](https://github.com/vercel-labs/skills)
 (`npx skills add Francois-Esquire/foundry --skill marbles`). A skill is
-self-contained: an installed copy cannot read this repository, so
-`skills/marbles/references/api.md` restates the public authoring API from
-`reference/api.md`. Public docs and current source own the supported contract.
-Update the companion API reference in the same commit when that contract changes.
+self-contained: an installed copy cannot read this repository, so the bundled
+`skills/marbles/references/*` files restate the public docs. Those references
+are derived from the canonical pages (`primitives.md`, `reference/api.md`, and
+the Solutions) by the skills sync generator; do not edit them by hand. Public
+docs and current source own the supported contract, so change the page, then
+regenerate the references.
+An installed package carries the same skill for its own version;
+`marbles skill install` copies it into a workspace offline.
 The repository's own `.agents/skills` and `skills-lock.json` are skills
 installed *from* elsewhere and are managed by the CLI, not by hand.
 
@@ -86,13 +90,20 @@ Each Marbles section has one job:
 
 - **Get Started** guides setup (`.foundry/marbles/index.ts`), a first
   automation, schedules/monitors and the outer loop, and the dashboard.
+- **Primitives** (`primitives.md`) is the programming model: the 22 authoring
+  primitives in seven families, what each is for, and how they compose. The
+  other 8 of the 30 runtime exports (four error classes and the budget helpers)
+  are listed in Reference.
 - **Concepts** covers ethos, continuous loops, working with agents, budgets and
   routing, durability, and security.
-- **Core** documents all 19 `@foundry.sh/marbles` exports across eight
-  single-word pillars (`Workflows`, `Triggers`, `Runtime`, `Agents`,
-  `Environments`, `Tasks`, `Artifacts`, `Configuration`).
-- **Use Cases** builds real automations from small blueprints up to the
-  Software Factory.
+- **Solutions** (`use-cases/`) holds complete systems, each with the same
+  sections in the same order (problem, outcome, primitives, composition,
+  observing, where people decide, failure and recovery, run and adapt), plus
+  smaller recipes.
+- **Dashboard (TUI)** explains operating the terminal app.
+- **Core guides** (`core/`) explain each area in depth across eight pillars
+  (`Workflows`, `Triggers`, `Runtime`, `Agents`, `Environments`, `Tasks`,
+  `Artifacts`, `Configuration`).
 - **Reference** holds exact API, CLI, MCP, Testing, Embedding, Operations, and
   Roadmap documentation.
 
@@ -144,9 +155,17 @@ tests, then correct the page. Historical proposals do not establish current
 capabilities.
 
 Every complete code sample on a public page must load and typecheck.
-Clearly label API syntax excerpts and incremental replacements. Put complete
-samples in `packages/assets/examples/marbles/` and export each file by name
-in `packages/assets/package.json`. The docs build preserves subdirectories in
+`apps/documentation/test/marbles/examples.test.ts` enforces the typecheck: it
+checks every TypeScript block that imports `@foundry.sh/marbles`, and every
+included shared example, against the authoring source. On `primitives.md` and
+the Solutions pages every TypeScript block must be a complete module, and each
+block is mounted at the `` `.foundry/marbles/<path>` `` the prose names just
+before it, so imports between a page's files (and of the Software Factory's
+`_factory/` modules) resolve with real types. Keep that file name immediately
+above its block. Clearly label API syntax excerpts and incremental
+replacements elsewhere. Samples shared with other surfaces live in
+`packages/assets/examples/marbles/`; export each file by name in
+`packages/assets/package.json`. The docs build preserves subdirectories in
 `_shared/marbles/`. Include the generated file in a guide with
 `<include>/_shared/marbles/pre-push.ts</include>`. For the Software Factory,
 keep `factory.ts` and `_factory/` together in `use-cases/software-factory/`.

@@ -8,7 +8,7 @@ import {
 } from "react";
 import { theme } from "~/components/ui/theme";
 import type { SettingsChange } from "~/model/settings";
-import type { SetupSnapshot } from "~/setup/types";
+import type { SetupSection, SetupSnapshot } from "~/setup/types";
 import type { ProviderUsageLoader } from "~/tui/hooks/use-provider-usage";
 import type { DashboardSnapshot } from "~/tui/state/dashboard-model";
 import type { Launcher, RunActions } from "~/tui/state/run-actions";
@@ -16,12 +16,16 @@ import { summarizeConfig } from "~/tui/state/splash-model";
 import type { HostedWorkspace } from "~/tui/state/use-dashboard";
 import type { AnswerHandler } from "~/tui/state/use-feed";
 import { ConfigErrorView } from "~/tui/views/config-error";
-import { DashboardView } from "~/tui/views/dashboard";
+import { GuidedDashboard, type WizardHost } from "~/tui/views/guided-dashboard";
 import { OnboardingView } from "~/tui/views/onboarding";
 import {
   ProviderOnboarding,
   WorkspaceWelcome,
 } from "~/tui/views/onboarding-intro";
+import {
+  type OnboardingResult,
+  OnboardingWizardView,
+} from "~/tui/views/onboarding-wizard";
 import { type SetupHubActions, SetupHubView } from "~/tui/views/setup";
 import { SplashView } from "~/tui/views/splash";
 import type { discoverProviderSetup } from "~/workspace/provider-setup";
@@ -45,11 +49,19 @@ interface HostActions {
   readonly runs: RunActions;
   readonly settings?: (changes: SettingsChange) => Promise<void>;
   readonly switchWorkspace?: (id: string) => void;
+  readonly wizard?: WizardHost;
+}
+
+interface FailureContext {
+  readonly setup?: SetupSnapshot;
+  readonly workspace?: string;
 }
 
 interface Screen {
   readonly entered: boolean;
   readonly error?: string;
+  readonly failure?: FailureContext;
+  readonly focusRun?: string;
   readonly hasConfig: boolean;
   readonly host?: HostActions;
   readonly hosted?: HostedWorkspace;
@@ -66,33 +78,46 @@ function DashboardApp({
   workspace,
   onEnter,
   onClose,
+  onFocused,
 }: {
   readonly store: ScreenStore;
   readonly workspace: string;
   readonly onEnter: () => void;
   readonly onClose: () => void;
+  readonly onFocused: () => void;
 }) {
-  const { entered, snapshot, setup, error, hasConfig, host, hosted } =
-    useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const {
+    entered,
+    snapshot,
+    setup,
+    error,
+    failure,
+    focusRun,
+    hasConfig,
+    host,
+    hosted,
+  } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const [activityHistory] = useState<ActivityHistory>(() => new Map());
   const [workspaceRail, setWorkspaceRail] = useState(false);
   if (error) {
-    return <ConfigErrorView message={error} onClose={onClose} />;
+    return <ConfigErrorView message={error} onClose={onClose} {...failure} />;
   }
   if (setup) {
     return setup;
   }
   if (entered && snapshot) {
     return (
-      <DashboardView
+      <GuidedDashboard
         actions={host?.runs}
         activityHistory={activityHistory}
+        focusRun={focusRun}
         hosted={hosted}
         inventory={host?.inventory}
         key={snapshot.workspaceId ?? snapshot.workspace}
         media={host?.media}
         onAnswer={host?.answer}
         onClose={onClose}
+        onFocusRun={onFocused}
         onLaunch={host?.launch}
         onProviderUsage={host?.providerUsage}
         onRollSchedule={host?.rollSchedule}
@@ -107,6 +132,7 @@ function DashboardApp({
             </text>
           )
         }
+        wizard={host?.wizard}
         workspaceRail={workspaceRail}
       />
     );
@@ -175,6 +201,9 @@ export async function openDashboard(
       publish({ ...screen, entered: true });
       finish(true);
     },
+    focused() {
+      publish({ ...screen, focusRun: undefined });
+    },
   };
   controller.signal.addEventListener("abort", actions.close, { once: true });
   renderer.once("destroy", () => {
@@ -187,6 +216,7 @@ export async function openDashboard(
     <DashboardApp
       onClose={actions.close}
       onEnter={actions.enter}
+      onFocused={actions.focused}
       store={store}
       workspace={workspace}
     />
@@ -214,8 +244,13 @@ export async function openDashboard(
       publish({ ...screen, host });
     },
     entry,
-    async failure(error: unknown) {
-      publish({ ...screen, error: String(error), setup: undefined });
+    async failure(error: unknown, context?: FailureContext) {
+      publish({
+        ...screen,
+        error: String(error),
+        ...(context === undefined ? {} : { failure: context }),
+        setup: undefined,
+      });
       if (!controller.signal.aborted) {
         await new Promise<void>((resolve) =>
           controller.signal.addEventListener("abort", () => resolve(), {
@@ -242,6 +277,23 @@ export async function openDashboard(
         })
       );
     },
+    onboardWizard(options: {
+      readonly actions: SetupHubActions;
+      readonly initialSnapshot: SetupSnapshot;
+    }): Promise<{ readonly completed: boolean } & OnboardingResult> {
+      let outcome: OnboardingResult = {};
+      return showSetup((finishSetup) =>
+        createElement(OnboardingWizardView, {
+          actions: options.actions,
+          initialSnapshot: options.initialSnapshot,
+          onClose: actions.close,
+          onDone: (result: OnboardingResult) => {
+            outcome = result;
+            finishSetup(true);
+          },
+        })
+      ).then((completed) => ({ completed, ...outcome }));
+    },
     reviewProviders(
       root: string,
       review: Awaited<ReturnType<typeof discoverProviderSetup>>,
@@ -261,6 +313,7 @@ export async function openDashboard(
     },
     setupHub(options: {
       readonly actions: SetupHubActions;
+      readonly initialSection?: SetupSection;
       readonly initialSnapshot: SetupSnapshot;
       readonly mode: "onboarding" | "standalone";
     }): Promise<{
@@ -271,6 +324,9 @@ export async function openDashboard(
       return showSetup((finishSetup) =>
         createElement(SetupHubView, {
           actions: options.actions,
+          ...(options.initialSection === undefined
+            ? {}
+            : { initialSection: options.initialSection }),
           initialSnapshot: options.initialSnapshot,
           mode: options.mode,
           onClose: actions.close,
@@ -283,6 +339,9 @@ export async function openDashboard(
         completed,
         ...(createdDraft === undefined ? {} : { createdDraft }),
       }));
+    },
+    showRun(runId: string) {
+      publish({ ...screen, focusRun: runId });
     },
     update(
       snapshot: DashboardSnapshot,

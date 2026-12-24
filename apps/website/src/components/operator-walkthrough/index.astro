@@ -1,0 +1,242 @@
+---
+import { findSourceRange } from "../../lib/source-range";
+import InlineCode from "../inline-code.astro";
+import Snippet from "../marbles-snippet.astro";
+import source from "./release-notes.txt?raw";
+import { walkthrough } from "./scenario";
+
+const sourceLines = source.trimEnd().split("\n");
+const beats = walkthrough.map((beat) => ({
+  ...beat,
+  range: findSourceRange(sourceLines, {
+    ...beat.code,
+    label: "release-notes.txt",
+  }),
+}));
+---
+<div class="walkthrough" id="walkthrough" data-lines={sourceLines.length}>
+  <div class="walkthrough-code">
+    <h3>Written in TypeScript</h3>
+    <Snippet source={source} download="release-notes.ts" />
+  </div>
+  <div class="walkthrough-run">
+    <h3>Operated from the terminal</h3>
+    <p class="simulated">A simulated walkthrough of one run. No live session is behind it.</p>
+    <div class="walkthrough-controls" hidden>
+      <button type="button" data-back>Back</button>
+      <ol class="beat-picker" aria-label="Beats">
+        {beats.map(({ title }, index) => (
+          <li><button type="button" data-beat={index} aria-label={`${index + 1}. ${title}`}>{index + 1}</button></li>
+        ))}
+      </ol>
+      <button type="button" data-next>Next</button>
+    </div>
+    <div class="beat-status" role="status" aria-live="polite"></div>
+    <ol class="beats">
+      {beats.map(({ body, keys, lines, place, range, title }, index) => (
+        <li data-start={range.first + 1} data-end={range.last + 1} data-title={title}>
+          <figure class="terminal" aria-label={`${place} in the Marbles dashboard`}>
+            <figcaption><span>{place}</span><span>simulated</span></figcaption>
+            <pre>{lines.map(({ text, tone }) => <span class={tone}>{text}</span>)}</pre>
+            {keys.length > 0 && (
+              <div class="keys">{keys.map(({ key, label }) => <span><kbd>{key}</kbd> {label}</span>)}</div>
+            )}
+          </figure>
+          <h4><span class="folio">{index + 1}</span> {title}</h4>
+          <p><InlineCode text={body} /></p>
+        </li>
+      ))}
+    </ol>
+  </div>
+</div>
+
+<script>
+  const root = document.getElementById("walkthrough");
+  const beats = Array.from(root?.querySelectorAll<HTMLElement>(".beats > li") ?? []);
+  const picks = Array.from(root?.querySelectorAll<HTMLButtonElement>("[data-beat]") ?? []);
+  const code = Array.from(root?.querySelectorAll(".walkthrough-code .line") ?? []);
+  const controls = root?.querySelector<HTMLElement>(".walkthrough-controls");
+  const back = root?.querySelector<HTMLButtonElement>("[data-back]");
+  const next = root?.querySelector<HTMLButtonElement>("[data-next]");
+  const status = root?.querySelector(".beat-status");
+  const highlights = code.length === Number(root?.dataset.lines);
+  let current = 0;
+
+  function show(index: number) {
+    current = index;
+    const beat = beats[index];
+    for (const [i, item] of beats.entries()) {
+      item.hidden = i !== index;
+    }
+    for (const [i, pick] of picks.entries()) {
+      if (i === index) {
+        pick.setAttribute("aria-current", "step");
+      } else {
+        pick.removeAttribute("aria-current");
+      }
+    }
+    if (highlights && beat) {
+      const start = Number(beat.dataset.start);
+      const end = Number(beat.dataset.end);
+      for (const [i, line] of code.entries()) {
+        line.classList.toggle("lit", i + 1 >= start && i + 1 <= end);
+      }
+    }
+    if (back && next && status) {
+      back.disabled = index === 0;
+      next.textContent = index === beats.length - 1 ? "Replay" : "Next";
+      status.textContent = `${index + 1} of ${beats.length}, ${beat?.dataset.title ?? ""}`;
+    }
+  }
+
+  if (root && controls && back && next && beats.length > 0) {
+    back.addEventListener("click", () => show(current - 1));
+    next.addEventListener("click", () =>
+      show(current === beats.length - 1 ? 0 : current + 1)
+    );
+    for (const [i, pick] of picks.entries()) {
+      pick.addEventListener("click", () => show(i));
+    }
+    root.dataset.stepping = "";
+    controls.hidden = false;
+    show(0);
+  }
+</script>
+
+<style>
+  .walkthrough {
+    --rule: color-mix(in srgb, var(--ink) 18%, transparent);
+    --tint: color-mix(in srgb, var(--ink) 7%, transparent);
+    --attention: #824233;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 6%;
+    align-items: start;
+    padding-top: clamp(24px, 3vw, 44px);
+  }
+  .walkthrough > div {
+    min-width: 0;
+  }
+  .walkthrough h3 {
+    margin-bottom: 14px;
+    font: italic 400 clamp(23px, 2vw, 32px) / 1.15 var(--book);
+    letter-spacing: -0.02em;
+  }
+  [data-stepping] .walkthrough-code :global(.line) {
+    box-shadow: inset 3px 0 0 transparent;
+    transition: background-color 0.2s, box-shadow 0.2s;
+  }
+  [data-stepping] .walkthrough-code :global(.line.lit) {
+    background: var(--tint);
+    box-shadow: inset 3px 0 0 var(--ink);
+  }
+  .simulated {
+    font-size: 15px;
+    color: var(--muted);
+  }
+  ol {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .beats {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 36px;
+  }
+  .walkthrough [hidden] { display: none; }
+  .terminal {
+    overflow: hidden;
+    border: 1.5px solid var(--ink);
+    border-radius: 9px;
+    box-shadow: 5px 5px 0 var(--tint);
+  }
+  .terminal figcaption {
+    display: flex;
+    justify-content: space-between;
+    padding: 7px 14px;
+    font: 12px / 1.4 var(--mono);
+    color: var(--muted);
+    border-bottom: 1px solid var(--rule);
+  }
+  .terminal pre {
+    min-height: 9.5em;
+    padding: 14px;
+    overflow-x: auto;
+    font: clamp(12px, 0.95vw, 14px) / 1.75 var(--mono);
+  }
+  .terminal pre span { display: block; white-space: pre; }
+  .calm, .done { color: var(--muted); }
+  .active { color: var(--ink); }
+  .attention { font-weight: 700; color: var(--attention); }
+  .keys {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 18px;
+    padding: 8px 14px;
+    font: 12px / 1.4 var(--mono);
+    color: var(--muted);
+    border-top: 1px solid var(--rule);
+  }
+  h4 {
+    display: flex;
+    gap: 12px;
+    align-items: baseline;
+    margin: 20px 0 8px;
+    font: 600 clamp(17px, 1.3vw, 20px) / 1.3 Inter, sans-serif;
+  }
+  .folio {
+    font: 13px var(--mono);
+    color: var(--muted);
+  }
+  li p { font-size: clamp(15px, 1.15vw, 18px); }
+  li p :global(code) { color: var(--ink); }
+  .walkthrough-controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 18px;
+    align-items: center;
+    margin-bottom: 4px;
+  }
+  .beat-picker {
+    display: flex;
+    gap: 2px;
+  }
+  .walkthrough-controls button {
+    min-width: 32px;
+    min-height: 44px;
+    padding: 0 4px;
+    font: 600 15px Inter, sans-serif;
+    color: inherit;
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+  }
+  .beat-picker button {
+    font: 14px var(--mono);
+    color: var(--muted);
+  }
+  .beat-picker button[aria-current="step"] {
+    color: var(--ink);
+    text-decoration: underline;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 6px;
+  }
+  .walkthrough-controls button:hover:not(:disabled) { text-decoration: underline; }
+  .walkthrough-controls button:disabled { color: var(--muted); cursor: default; }
+  .beat-status {
+    min-height: 1.5em;
+    margin-bottom: 14px;
+    font: 13px var(--mono);
+    color: var(--muted);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    [data-stepping] .walkthrough-code :global(.line) { transition: none; }
+  }
+  @media (max-width: 940px) {
+    .walkthrough {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 36px;
+    }
+  }
+</style>

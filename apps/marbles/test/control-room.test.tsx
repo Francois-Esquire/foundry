@@ -104,7 +104,7 @@ test("sweeps Control Room pages, Activity expand/fold, Run → Step → Facts, S
   );
 
   const routes = [
-    ["work", "Work"],
+    ["work", "need you"],
     ["horizon", "Horizon"],
     ["library", "Library"],
     ["artifacts", "Inventory unavailable"],
@@ -699,7 +699,8 @@ test("keeps harness activities on the map and moves between actual step threads"
   await press(ui, "TAB");
   await press(ui, "RETURN");
   expect(ui.captureCharFrame()).toContain("Review sidecar");
-  await press(ui, "ARROW_DOWN");
+  await press(ui, "ARROW_UP");
+  await press(ui, "ARROW_UP");
   await press(ui, "RETURN");
   expect(ui.captureCharFrame()).toContain("Read cli.md");
   expect(ui.captureCharFrame()).not.toContain("Review sidecar");
@@ -709,7 +710,7 @@ test("keeps harness activities on the map and moves between actual step threads"
   expect(ui.captureCharFrame()).toContain("Read cli.md");
 });
 
-test("keeps Catalog focus in its two lists, routes 3 to Work, and scopes Work counters to the selected trigger", async () => {
+test("keeps Catalog focus in its two lists, routes 3 to Runs, and scopes Runs counters to the selected trigger", async () => {
   const ui = await mount(
     <DashboardView onClose={close} snapshot={dashboardSnapshot} />
   );
@@ -727,7 +728,7 @@ test("keeps Catalog focus in its two lists, routes 3 to Work, and scopes Work co
   await press(ui, "C");
   await press(ui, "1");
   await press(ui, "f");
-  expect(ui.captureCharFrame()).toContain("Work   /");
+  expect(ui.captureCharFrame()).toContain("Runs   /");
   expect(ui.captureCharFrame()).toContain("0 failed");
   await press(ui, "x");
   expect(ui.captureCharFrame()).toContain("1 failed");

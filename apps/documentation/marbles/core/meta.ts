@@ -13,5 +13,5 @@ export default defineMeta({
     "artifacts",
     "configuration",
   ],
-  title: "Core",
+  title: "Core guides",
 });

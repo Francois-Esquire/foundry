@@ -30,12 +30,13 @@ export const release = step("release")
       [tag]
     );
 
-    // If publishing fails and retries, changelog is returned from storage
-    // without re-running git log.
-    await publishRelease(tag, changelog);
+    await run.exec(["gh", "release", "create", tag, "--notes", changelog]);
     return { tag, published: true };
   });
 ```
+
+If `gh release create` fails and the step retries, `durable` returns the
+stored changelog without running `git log` again.
 
 ### When to use `durable`
 
@@ -48,6 +49,9 @@ export const release = step("release")
 
 ### Rules for `durable`
 
+- **Keys outlive the run.** The key does not include the run, so a later run
+  of the same step with the same `deps` reuses the stored value. Include
+  `run.id` in `deps` for a value that should last one run only.
 - **JSON dependencies and results.** `deps` must be an array of JSON-serializable
   values, and `work` should return plain JSON.
 - **Stable callback source.** Do not pass `.bind(...)` or native functions.

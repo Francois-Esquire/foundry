@@ -10,149 +10,31 @@ import { isActive } from "~/model/run-status";
 import type { ProviderSettingSnapshot, SettingsChange } from "~/model/settings";
 import { reconnectProcess } from "~/process/access";
 import { connect, type MarblesClient } from "~/process/client";
-import {
-  inspectSetup,
-  needsAutoSetup,
-  recordProviderSetupDismissed,
-} from "~/setup/index";
-import { installMcpTarget, removeMcpTarget } from "~/setup/mcp";
-import { applyDetectedProviders, toggleSetupProvider } from "~/setup/providers";
-import { installMarblesSkill } from "~/setup/skills";
+import { inspectSetup } from "~/setup/index";
 import type { SetupSnapshot } from "~/setup/types";
-import { scaffoldWorkspace } from "~/setup/workspace";
-import { workspaceAt } from "~/state/workspace";
 import { openDashboard } from "~/tui/app";
 import type { HostedWorkspace } from "~/tui/state/use-dashboard";
 import { applyTheme } from "~/tui/theme";
-import type { SetupHubActions } from "~/tui/views/setup";
+import { bundledKnowledge } from "~/wizard/bundled-knowledge";
 import { Diagnostics } from "~/workspace/diagnostics";
-import { findWorkspace } from "~/workspace/open";
 import {
   applyProviderSettingAction,
   loadProviderSettings,
 } from "~/workspace/provider-setup";
-import type { SetupDraft } from "~/workspace/templates";
 import { clientInventory } from "./client-inventory";
+import {
+  handOffFirstRun,
+  runAutoSetup,
+  type Terminal,
+  type WizardAccess,
+  wizardAccess,
+} from "./setup-host";
+import { wizardHost } from "./wizard-host";
 
 const ACTIVE_REFRESH_MS = 500;
 const IDLE_REFRESH_MS = 2000;
 const WORKSPACES_REFRESH_MS = 3000;
 const OFFLINE_STATUS = "daemon offline — reconnecting...";
-
-type Terminal = Awaited<ReturnType<typeof openDashboard>>;
-
-function setupHubActionsFor(
-  args: GlobalFlags,
-  signal: AbortSignal
-): SetupHubActions {
-  const currentWorkspace = () => {
-    const found = findWorkspace(args);
-    return {
-      configPath: found.configPath,
-      providerWorkspace: workspaceAt(
-        args.state,
-        found.workspace.id,
-        found.workspace.root
-      ),
-      root: found.workspace.root,
-    };
-  };
-  return {
-    async applyDetectedProviders(scope) {
-      const { providerWorkspace } = currentWorkspace();
-      const result = await applyDetectedProviders({
-        scope,
-        state: args.state,
-        workspace: providerWorkspace,
-      });
-      if (result.conflict) {
-        throw new Error(result.message);
-      }
-      return result.message;
-    },
-    installMcp(targetId) {
-      const { root } = currentWorkspace();
-      return Promise.resolve(installMcpTarget({ root, targetId }).message);
-    },
-    async installSkill(scope) {
-      const { root } = currentWorkspace();
-      const result = await installMarblesSkill({
-        root,
-        scope,
-        signal,
-      });
-      if (!result.installed) {
-        throw new Error(result.message);
-      }
-      return result.message;
-    },
-    refresh() {
-      return inspectSetup({
-        config: args.config,
-        directory: args.directory,
-        state: args.state,
-      });
-    },
-    removeMcp(targetId) {
-      const { root } = currentWorkspace();
-      return Promise.resolve(removeMcpTarget({ root, targetId }).message);
-    },
-    async scaffoldWorkspace(draft) {
-      const { configPath } = currentWorkspace();
-      const result = await scaffoldWorkspace({
-        configPath,
-        draft,
-      });
-      return result.message;
-    },
-    async toggleProvider(id, enabled, scope) {
-      const { providerWorkspace } = currentWorkspace();
-      const result = await toggleSetupProvider({
-        enabled,
-        id,
-        scope,
-        state: args.state,
-        workspace: providerWorkspace,
-      });
-      return result.message;
-    },
-  };
-}
-
-export async function runSetupHub(args: GlobalFlags): Promise<void> {
-  const controller = new AbortController();
-  const loaded = loadSettings(settingsPath(args.state));
-  applyTheme(loaded.settings.theme);
-  const snapshot = await inspectSetup({
-    config: args.config,
-    directory: args.directory,
-    state: args.state,
-  });
-  const terminal = await openDashboard(
-    basename(snapshot.workspace.root),
-    controller
-  );
-  const stop = () => controller.abort();
-  process.once("SIGTERM", stop);
-  process.once("SIGINT", stop);
-  try {
-    await terminal.setupHub({
-      actions: setupHubActionsFor(args, controller.signal),
-      initialSnapshot: snapshot,
-      mode: "standalone",
-    });
-  } catch (error) {
-    process.exitCode = 1;
-    if (!controller.signal.aborted) {
-      await terminal.failure(error);
-    }
-  } finally {
-    stop();
-    process.removeListener("SIGINT", stop);
-    process.removeListener("SIGTERM", stop);
-    terminal.close();
-  }
-}
 
 export async function runInteractive(args: GlobalFlags): Promise<void> {
   const controller = new AbortController();
@@ -174,7 +56,10 @@ export async function runInteractive(args: GlobalFlags): Promise<void> {
   } catch (error) {
     process.exitCode = 1;
     if (!controller.signal.aborted) {
-      await terminal.failure(error);
+      await terminal.failure(error, {
+        setup: snapshot,
+        workspace: snapshot.workspace.root,
+      });
     }
   } finally {
     stop();
@@ -263,57 +148,6 @@ async function rollSchedule(
   }
 }
 
-async function runAutoSetup(
-  terminal: Terminal,
-  controller: AbortController,
-  local: LocalState,
-  args: GlobalFlags,
-  initialSetup: SetupSnapshot
-): Promise<{
-  readonly aborted: boolean;
-  readonly draft?: SetupDraft;
-  readonly snapshot: SetupSnapshot;
-}> {
-  if (!needsAutoSetup(initialSetup)) {
-    return { aborted: false, snapshot: initialSetup };
-  }
-  const result = await terminal.setupHub({
-    actions: setupHubActionsFor(args, controller.signal),
-    initialSnapshot: initialSetup,
-    mode: "onboarding",
-  });
-  if (!result.completed || controller.signal.aborted) {
-    return { aborted: true, snapshot: initialSetup };
-  }
-  const after = await inspectSetup({
-    config: args.config,
-    directory: args.directory,
-    state: args.state,
-  });
-  if (!(after.providers.hasActiveProvider || after.providers.configured)) {
-    try {
-      recordProviderSetupDismissed(
-        args.state,
-        initialSetup.providers.detected
-          .filter((entry) => entry.taken === undefined)
-          .map((entry) => entry.id)
-      );
-    } catch (error) {
-      local.report(
-        `[settings] could not record provider setup: ${String(error)}`,
-        "warn"
-      );
-    }
-  }
-  return {
-    aborted: false,
-    ...(result.createdDraft === undefined
-      ? {}
-      : { draft: result.createdDraft }),
-    snapshot: after,
-  };
-}
-
 async function runRemote(
   terminal: Terminal,
   controller: AbortController,
@@ -349,10 +183,27 @@ async function runRemote(
       return;
     }
     await local.refreshProviders();
-    session = remoteSession(client, attached, terminal, local);
+    session = remoteSession(
+      client,
+      attached,
+      terminal,
+      local,
+      wizardAccess(terminal, local, args, controller.signal, autoSetup.snapshot)
+    );
     await session.refresh();
     if (!(await terminal.entry)) {
       return;
+    }
+    if (autoSetup.firstRun !== undefined) {
+      const runId = await handOffFirstRun(
+        client.workspace(attached),
+        autoSetup.firstRun,
+        local,
+        session.refresh
+      );
+      if (runId !== undefined) {
+        terminal.showRun(runId);
+      }
     }
     const aborted = new Promise<"quit">((resolve) =>
       controller.signal.addEventListener("abort", () => resolve("quit"), {
@@ -421,8 +272,10 @@ function remoteSession(
   initialClient: MarblesClient,
   attached: WorkspaceSummary,
   terminal: Terminal,
-  local: LocalState
+  local: LocalState,
+  wizardSetup: WizardAccess
 ) {
+  const knowledge = bundledKnowledge();
   let client = initialClient;
   let offline = false;
   let workspaces: readonly WorkspaceSummary[] = [attached];
@@ -538,6 +391,16 @@ function remoteSession(
 
   const settings = async (changes: SettingsChange): Promise<void> => {
     await local.save(changes);
+    if (changes.providerAction !== undefined) {
+      await wizardSetup(true)
+        ?.refresh()
+        .catch((error: unknown) =>
+          local.report(
+            `[wizard] could not refresh setup: ${String(error)}`,
+            "warn"
+          )
+        );
+    }
     republish();
   };
 
@@ -551,6 +414,11 @@ function remoteSession(
       rollSchedule: (key) => rollSchedule(bound, key),
       settings,
       switchWorkspace,
+      wizard: wizardHost(
+        bound,
+        knowledge,
+        wizardSetup(currentId === attached.id)
+      ),
     });
   };
 

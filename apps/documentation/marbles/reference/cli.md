@@ -49,6 +49,26 @@ marbles watch "$run_id"
 Stopping `marbles watch` with `Ctrl+C` detaches the watcher without cancelling
 the run.
 
+## Docs and skill commands
+
+Every Marbles package ships the docs and the agent skill for its own version.
+These commands read them from the installed package, offline, and need no
+workspace or daemon.
+
+| Command | Action |
+| --- | --- |
+| `marbles docs` | List the bundled docs by topic (`api`, `primitives`, `configuration`, `operations`, `troubleshooting`, `patterns`, and the `recipes/...` solutions). |
+| `marbles docs <topic>` | Print one bundled doc, for example `marbles docs primitives` or `marbles docs recipes/software-factory`. |
+| `marbles skill` | Describe the bundled Marbles agent skill: its version, purpose, and where it is. |
+| `marbles skill show` | Same as `marbles skill`. |
+| `marbles skill path` | Print the path to the bundled `SKILL.md`. |
+| `marbles skill install [--local]` | Copy the skill into `.agents/skills/marbles` and `.claude/skills/marbles` in this workspace. `--local` is the default. |
+| `marbles skill install --global` | Copy it into the same folders under your home directory. |
+| `marbles skill install --target <agents\|claude\|all>` | Choose which folders to write (default `all`; repeat the flag to combine). |
+
+An install replaces an earlier copy of the skill and restores it if the copy
+fails. `--json` prints the listing, doc, or install result as JSON.
+
 ## Resource commands
 
 Run, session, artifact and sandbox commands list the current workspace by default.
@@ -113,12 +133,13 @@ for a walkthrough of every view.
 
 | Key | Action |
 | --- | --- |
-| `Shift+D` / `C` / `F` / `U` / `L` / `S` | Switch between Dashboard, Catalog, Feed, Usage, Diagnostics, and Settings views. |
-| `1` / `2` / `3` | Focus Triggers, Marbles, and Runs panels. |
-| `Enter` | Open the selected run inspector (live agent turns render as a thread in the Stream tab). |
-| `l` | Launch the selected definition in Catalog (`r` rolls a selected schedule now). |
+| `Ctrl+K` / `⌘K` | Open Command K: runs that need you first, then destinations, Workspaces, Settings, and Ask the Wizard. |
+| `h` or `Shift+D` / `3` / `m` / `Shift+U` / `d` or `Shift+L` | Go to Dashboard, Runs, Library, Usage, or Diagnostics. |
+| `Shift+F` / `Shift+S` | Open Activity (Feed posts, approvals, and questions) or Settings. |
+| `Enter` | Open the selected run, step, or item (live agent turns render as a thread). |
+| `l` / `r` | Launch the opened step or workflow, or roll the opened schedule now. In Library (`m`) press `Enter` on an item first; in Catalog (`Shift+C`), `l` launches the selected definition directly. |
 | `s` / `p` / `k` | Inside a live run: steer, pause or resume, or cancel. |
 | `i` / `d` | Inside a run: jump to its pending Feed prompt, or open Diagnostics logs. |
-| `u` | Open per-workflow and per-agent usage breakdown on the Dashboard. |
-| `Tab` / `[` / `]` / `r` in Usage | Switch between Accounts & Limits and Model Prices (`r` queries fresh provider limits). |
+| `Shift+W` | Ask the Marbles Wizard; on a failed or blocked run it starts with that run. `Esc` or `Ctrl+C` closes it. |
+| `u` | Open the run usage breakdown. |
 | `?` / `q` | Toggle keybinding help, or quit the UI (leaves daemon running). |
