@@ -14,6 +14,7 @@ export {
   WorkflowCheckpointSchema,
   workflowHandler,
 } from "./queue-handler";
+export { parseDuration } from "./retry-schedule";
 export type { StepContext, StepSpec } from "./step";
 export { Step } from "./step";
 export type { WorkflowResult, WorkflowState } from "./workflow";

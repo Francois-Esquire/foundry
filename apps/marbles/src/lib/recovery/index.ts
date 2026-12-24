@@ -42,11 +42,10 @@ export class CrashRecovery {
     readonly closed: readonly string[];
     readonly report: RecoveryReport;
   }> {
-    const { activities, artifacts, print } = this.#options;
+    const { activities, artifacts } = this.#options;
     let closed: readonly string[] = [];
     const steps: Taken[] = [
-      await this.#step("processes", () => this.#processes()),
-      await this.#step("containers", () => this.#containers()),
+      ...(await this.#clear()),
       await this.#step("runs", async () => {
         closed = await runs();
         return done(closed.length, "run(s) closed out");
@@ -66,11 +65,7 @@ export class CrashRecovery {
         };
       }),
     ];
-    for (const { acted, ...step } of steps) {
-      if (acted || step.outcome === "failed") {
-        print(`[recovery] ${step.step}: ${step.outcome}, ${step.detail}`);
-      }
-    }
+    this.#report(steps);
     return {
       closed,
       report: {
@@ -78,6 +73,27 @@ export class CrashRecovery {
         steps: steps.map(({ acted: _acted, ...step }) => step),
       },
     };
+  }
+
+  async clearLeftovers(): Promise<void> {
+    this.#report(await this.#clear());
+  }
+
+  async #clear(): Promise<Taken[]> {
+    return [
+      await this.#step("processes", () => this.#processes()),
+      await this.#step("containers", () => this.#containers()),
+    ];
+  }
+
+  #report(steps: readonly Taken[]): void {
+    for (const { acted, ...step } of steps) {
+      if (acted || step.outcome === "failed") {
+        this.#options.print(
+          `[recovery] ${step.step}: ${step.outcome}, ${step.detail}`
+        );
+      }
+    }
   }
 
   async #processes(): Promise<Outcome> {

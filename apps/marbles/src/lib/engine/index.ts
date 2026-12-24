@@ -8,6 +8,7 @@ import { withAbort } from "@foundry/lib/abort";
 import type { ProcessIdentity } from "@foundry/lib/process-identity";
 import type { Models } from "@foundry/models";
 import type { RecoverySummary } from "@foundry/queue";
+import type { QueueStoreService } from "@foundry/queue/store";
 import type { Containers } from "@foundry/sandbox";
 import type { ContainerStore } from "@foundry/sandbox/store";
 import type { TaskStore } from "@foundry/tasks";
@@ -83,6 +84,7 @@ import {
   type RecoveryReport,
 } from "~/lib/recovery";
 import type { OwnerLiveness } from "~/lib/recovery/liveness";
+import { PORTABLE_OWNER_LIVENESS, verdictsOf } from "~/lib/recovery/liveness";
 import type { DefinitionLaunch, Launched, LaunchOptions } from "~/lib/runs";
 import { idempotencyKeyOf, Launcher } from "~/lib/runs";
 import type { ExecutionContext } from "~/lib/runs/context";
@@ -93,7 +95,12 @@ import type {
 import type { RunOutputSink } from "~/lib/runs/output";
 import type { Factory, RunQueueOptions } from "~/lib/runs/queue";
 import { QueuedWorkflows } from "~/lib/runs/queued";
-import type { RunRecord } from "~/lib/runs/records";
+import {
+  type RunRecord,
+  readLeaseOwners,
+  readStoredRun,
+  readStoredRuns,
+} from "~/lib/runs/records";
 import type { ReadonlyRunScopes, RunScope } from "~/lib/runs/scope";
 import { RunScopes } from "~/lib/runs/scope";
 import type { StepInput } from "~/lib/runs/step-work";
@@ -149,6 +156,7 @@ export interface EngineOptions {
   readonly gitAt?: (root: string) => WorkspaceGit | undefined;
   readonly handlerTimeout?: number;
   readonly home?: string;
+  readonly ignoreWorkflowRetry?: boolean;
   readonly leaseTtlMs?: number;
   readonly liveness?: OwnerLiveness;
   readonly log?: (level: LogLevel, message: string, origin: LogOrigin) => void;
@@ -164,6 +172,7 @@ export interface EngineOptions {
   readonly providerUsage?: Usage;
   readonly readFeedMedia?: (path: string) => Promise<Uint8Array>;
   readonly records?: WorkspaceRecords;
+  readonly recoveryIntervalMs?: number;
   readonly resolveFeedMedia?: (path: string, root: string) => string;
   readonly root: string;
   readonly runs?: RunStore;
@@ -215,6 +224,8 @@ export class Engine {
   readonly #createQueueClient: RunQueueOptions["createClient"] | undefined;
   readonly #evidence: UsageEvidence;
   readonly #leaseTtlMs: number | undefined;
+  readonly #recoveryIntervalMs: number | undefined;
+  #recoverySweep: ReturnType<typeof setTimeout> | undefined;
   readonly #liveness: OwnerLiveness | undefined;
   readonly #outputSink: RunOutputSink | undefined;
   readonly #publisher: FeedPublisher;
@@ -236,17 +247,22 @@ export class Engine {
     enqueue: (definition, input, options) =>
       this.enqueueDefinition(definition, input, options),
     execution: (runId) => this.executions.get(runId),
-    executions: () => this.executions.list(),
     named: (name) => this.definition(name),
     nameOf: (name) => this.#definitions.nameOf(name),
     resultOf: (runId) => this.#resultOf(runId),
-    stored: async (runId) => await this.#running?.record(runId),
+    stored: (runId) =>
+      this.#running === undefined
+        ? Promise.resolve(undefined)
+        : readStoredRun(this.#running.store, runId),
     storedAll: () =>
-      this.#running === undefined ? Promise.resolve([]) : this.runs(),
+      this.#store === undefined
+        ? Promise.resolve([])
+        : readStoredRuns(this.#store),
     structuralIdentityOf: (definition) =>
       this.#catalog?.structuralIdentityOf(definition),
   };
   #running: QueuedWorkflows | undefined;
+  #store: QueueStoreService | undefined;
   #phase: "new" | "starting" | "started" | "failed" | "stopping" = "new";
   #starting: Promise<this> | undefined;
   #stopping: Promise<void> | undefined;
@@ -367,6 +383,7 @@ export class Engine {
       (state === undefined ? "" : Engine.worktreesFor(state));
     this.#createQueueClient = options.createQueueClient;
     this.#leaseTtlMs = options.leaseTtlMs;
+    this.#recoveryIntervalMs = options.recoveryIntervalMs;
     this.#liveness = options.liveness;
     this.#outputSink = options.outputSink;
     this.#executions = new Executions({
@@ -390,6 +407,10 @@ export class Engine {
           this.#live().dispatch(name, input, submit),
         has: (name) => this.#definitions.registered(name),
         poolOf: (name) => this.#definitions.poolOf(name),
+        retryOf: (name) =>
+          options.ignoreWorkflowRetry === true
+            ? undefined
+            : this.#definitions.retryOf(name),
       },
     });
     this.#records =
@@ -687,6 +708,7 @@ export class Engine {
       const store = await openRunStore(this.#runs, (runId) =>
         this.#scopes.get(runId)?.recorded()
       );
+      this.#store = store;
       running = await QueuedWorkflows.open({
         askable,
         ...(this.#createQueueClient === undefined
@@ -738,6 +760,7 @@ export class Engine {
       await running.queue.resume();
       this.#lastRecovery = recovery.report;
       this.#delivery.wake();
+      this.#sweepLater();
     } catch (error) {
       this.#phase = "failed";
       try {
@@ -956,15 +979,42 @@ export class Engine {
     return { ended: this.#launcher.idle() };
   }
 
-  async recoverRuns(): Promise<RecoverySummary> {
-    if (
-      this.#running === undefined ||
-      this.#phase !== "started" ||
-      this.#retiring
-    ) {
-      return { adopted: [], interrupted: [] };
+  #sweepLater(): void {
+    const every = this.#recoveryIntervalMs;
+    if (every === undefined || this.#phase !== "started") {
+      return;
     }
-    return await this.#launcher.recover();
+    this.#recoverySweep = setTimeout(() => {
+      this.recoverRuns()
+        .catch((error: unknown) => this.#print(`[recovery] ${String(error)}`))
+        .finally(() => this.#sweepLater());
+    }, every);
+  }
+
+  async recoverRuns(): Promise<RecoverySummary> {
+    const isOwnerGone = verdictsOf(this.#liveness ?? PORTABLE_OWNER_LIVENESS);
+    if (this.#recovers() && (await this.#hasLeftRunning(isOwnerGone))) {
+      await this.#crashRecovery.clearLeftovers();
+    }
+    return this.#recovers()
+      ? await this.#launcher.recover({ isOwnerGone })
+      : { adopted: [], interrupted: [] };
+  }
+
+  #recovers(): boolean {
+    return (
+      this.#running !== undefined &&
+      this.#phase === "started" &&
+      !this.#retiring
+    );
+  }
+
+  async #hasLeftRunning(
+    isOwnerGone: OwnerLiveness["isGone"]
+  ): Promise<boolean> {
+    const store = this.#running?.store;
+    const owners = store === undefined ? [] : await readLeaseOwners(store);
+    return owners.map(isOwnerGone).includes(true);
   }
 
   stop(options?: {
@@ -1059,6 +1109,7 @@ export class Engine {
     cancel: boolean,
     graceMs?: number
   ): Promise<void> {
+    clearTimeout(this.#recoverySweep);
     const deadline = new StopDeadline();
     deadline.tighten(graceMs);
     let cancelling: Promise<void> | undefined;

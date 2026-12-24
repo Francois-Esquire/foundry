@@ -3,6 +3,7 @@ import {
   type Job,
   type JobId,
   type QueueEvent,
+  type QueueOwner,
   type Run,
   type RunId,
   type RunState,
@@ -90,6 +91,16 @@ export const RunRecordSchema = z.object({
 
 export type RunRecord = z.infer<typeof RunRecordSchema>;
 
+export type RunFacts = Pick<
+  RunRecord,
+  "error" | "id" | "input" | "output" | "status" | "step" | "timestamps"
+>;
+
+export interface StoredRun {
+  readonly job: Job;
+  readonly run: Run;
+}
+
 const STATUS: Readonly<Record<RunState["kind"], RunStatus>> = {
   cancelled: "cancelled",
   complete: "complete",
@@ -164,18 +175,25 @@ const traceOf = (
   return { workflow: { ...workflow, steps } };
 };
 
+export const runFactsOf = (job: Job, run: Run): RunFacts => ({
+  error: errorOf(run.state),
+  id: run.id,
+  input: job.input,
+  output: run.state.kind === "complete" ? run.state.output : null,
+  status: runStatusOf(run.state),
+  step: job.handler.name,
+  timestamps: timestampsOf(job, run),
+});
+
 export const runRecordOf = (job: Job, run: Run): RunRecord => {
   const checkpoint = WorkflowCheckpointSchema.safeParse(run.checkpoint);
   const workflow = checkpoint.success ? checkpoint.data : undefined;
   const { tags = {}, triggerId } = job.links;
   return {
+    ...runFactsOf(job, run),
     definition: { name: job.handler.name },
-    error: errorOf(run.state),
     extensions: triggerId === undefined ? {} : { triggerId },
-    id: run.id,
-    input: job.input,
     metadata: traceOf(run, workflow),
-    output: run.state.kind === "complete" ? run.state.output : null,
     queueId: run.pool,
     snapshot: {
       ...(workflow?.tree ?? {
@@ -185,10 +203,7 @@ export const runRecordOf = (job: Job, run: Run): RunRecord => {
       }),
       input: job.input,
     },
-    status: runStatusOf(run.state),
-    step: job.handler.name,
     tags: { ...tags },
-    timestamps: timestampsOf(job, run),
   };
 };
 
@@ -250,10 +265,16 @@ const changedBy = (run: Run): readonly RunField[] => {
     : [];
 };
 
+const isRetried = (events: readonly QueueEvent[], event: QueueEvent): boolean =>
+  (event.type === "run.failed" || event.type === "run.interrupted") &&
+  events.some(
+    (other) => other.type === "run.queued" && other.run.id === event.run.id
+  );
+
 export const runEventsOf = (events: readonly QueueEvent[]): RunEvent[] =>
   events.flatMap((event): RunEvent[] => {
     const type = ENTERED[event.type];
-    if (type === undefined || !("run" in event)) {
+    if (type === undefined || !("run" in event) || isRetried(events, event)) {
       return [];
     }
     const base = {
@@ -319,19 +340,40 @@ export const commitEffect = (
     try: call,
   });
 
-export const readRun = (
+export const readStoredRun = (
   store: Pick<RunReads, "getJob" | "getRun">,
   runId: string
-): Promise<RunRecord | null> =>
+): Promise<StoredRun | undefined> =>
   runStoreEffect(
     Effect.gen(function* () {
       if (!isRunId(runId)) {
-        return null;
+        return;
       }
       const run = yield* store.getRun(runId);
       const job = run && (yield* store.getJob(run.jobId));
-      return run && job && !isTask(job) ? runRecordOf(job, run) : null;
+      return run && job && { job, run };
     })
+  );
+
+export const readRun = async (
+  store: Pick<RunReads, "getJob" | "getRun">,
+  runId: string
+): Promise<RunRecord | null> => {
+  const found = await readStoredRun(store, runId);
+  return found === undefined || isTask(found.job)
+    ? null
+    : runRecordOf(found.job, found.run);
+};
+
+export const readLeaseOwners = (
+  store: Pick<RunReads, "listRuns">
+): Promise<readonly QueueOwner[]> =>
+  runStoreEffect(
+    Effect.map(store.listRuns({ state: "running" }), (runs) =>
+      runs.flatMap(({ state }) =>
+        state.kind === "running" ? [state.lease.owner] : []
+      )
+    )
   );
 
 const KINDS: readonly RunState["kind"][] = [
@@ -358,23 +400,30 @@ const listed = (
         (runs) => runs.flat()
       );
 
-export const readRuns = (
+const stored = (
+  store: Pick<RunReads, "listJobs" | "listRuns">,
+  statuses?: readonly RunStatus[]
+): Effect.Effect<readonly StoredRun[], StoreError> =>
+  Effect.gen(function* () {
+    const runs = yield* listed(store, statuses);
+    const jobs = new Map<JobId, Job>(
+      (yield* store.listJobs()).map((job) => [job.id, job])
+    );
+    return runs.flatMap((run) => {
+      const job = jobs.get(run.jobId);
+      return job === undefined ? [] : [{ job, run }];
+    });
+  });
+
+export const readStoredRuns = (
+  store: Pick<RunReads, "listJobs" | "listRuns">
+): Promise<readonly StoredRun[]> => runStoreEffect(stored(store));
+
+export const readRuns = async (
   store: Pick<RunReads, "listJobs" | "listRuns">,
   statuses?: readonly RunStatus[]
 ): Promise<RunRecord[]> =>
-  runStoreEffect(
-    Effect.gen(function* () {
-      const runs = yield* listed(store, statuses);
-      const jobs = new Map<JobId, Job>(
-        (yield* store.listJobs()).map((job) => [job.id, job])
-      );
-      return runs
-        .flatMap((run) => {
-          const job = jobs.get(run.jobId);
-          return job === undefined || isTask(job)
-            ? []
-            : [runRecordOf(job, run)];
-        })
-        .sort((a, b) => a.timestamps.createdAt - b.timestamps.createdAt);
-    })
-  );
+  (await runStoreEffect(stored(store, statuses)))
+    .filter(({ job }) => !isTask(job))
+    .map(({ job, run }) => runRecordOf(job, run))
+    .sort((a, b) => a.timestamps.createdAt - b.timestamps.createdAt);

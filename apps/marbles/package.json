@@ -23,6 +23,10 @@
       "types": "./dist/lib.d.ts",
       "default": "./dist/lib.js"
     },
+    "./sdk": {
+      "types": "./dist/sdk.d.ts",
+      "default": "./dist/sdk.js"
+    },
     "./providers": {
       "types": "./dist/providers.d.ts",
       "default": "./dist/providers.js"

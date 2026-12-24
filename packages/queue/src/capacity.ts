@@ -9,6 +9,7 @@ import type {
   Run,
   RunId,
 } from "./domain";
+import { sameLease } from "./transitions";
 
 export interface Slot {
   cancelling?: { readonly reason: string | undefined };
@@ -18,8 +19,17 @@ export interface Slot {
   readonly lease: Lease;
   readonly pool: PoolName;
   releasing?: boolean;
+  readonly runId: RunId;
   settled?: boolean;
 }
+
+export const isActive = (slot: Slot): boolean =>
+  slot.cancelling === undefined &&
+  slot.releasing !== true &&
+  slot.settled !== true;
+
+export const isCancelling = (slot: Slot): boolean =>
+  slot.cancelling !== undefined && slot.settled !== true;
 
 interface Admission {
   paused: boolean;
@@ -29,7 +39,7 @@ interface Admission {
 export class Capacity {
   readonly admission: Admission = { paused: false, retiring: false };
   readonly pools = new Map<PoolName, ConcurrencyPool>();
-  readonly slots = new Map<RunId, Slot>();
+  readonly slots = new Set<Slot>();
   readonly waiting = new Map<PoolName, number>();
   readonly #defaultLimit: number;
   readonly #self: QueueOwner;
@@ -49,36 +59,43 @@ export class Capacity {
     );
   }
 
-  releaseSlot(runId: RunId, expectedFiber?: Fiber.Fiber<void>): void {
-    const slot = this.slots.get(runId);
-    if (
-      slot === undefined ||
-      (expectedFiber !== undefined && slot.fiber !== expectedFiber)
-    ) {
+  slotsOf(runId: RunId): Slot[] {
+    return [...this.slots].filter((slot) => slot.runId === runId);
+  }
+
+  slotForLease(runId: RunId, lease: Lease): Slot | undefined {
+    return this.slotsOf(runId).find((slot) => sameLease(slot.lease, lease));
+  }
+
+  unsettledSlot(runId: RunId): Slot | undefined {
+    return this.slotsOf(runId).find((slot) => slot.settled !== true);
+  }
+
+  releaseSlot(slot: Slot): void {
+    if (!this.slots.delete(slot)) {
       return;
     }
-    this.slots.delete(runId);
     Deferred.doneUnsafe(slot.done, Exit.void);
   }
 
   activeIn(name: PoolName): number {
-    return [...this.slots.values()].filter(
+    return [...this.slots].filter(
       (slot) => slot.pool === name && slot.settled !== true
     ).length;
   }
 
-  hasRoom(name: PoolName, storeActiveIds?: ReadonlySet<RunId>): boolean {
+  hasRoom(name: PoolName, storeActive?: ReadonlyMap<RunId, Lease>): boolean {
     const pool = this.poolOf(name);
     if (this.admission.paused || pool.state !== "active") {
       return false;
     }
-    let count = storeActiveIds?.size ?? 0;
-    for (const [runId, slot] of this.slots) {
-      if (
-        slot.pool === pool.name &&
-        slot.settled !== true &&
-        !storeActiveIds?.has(runId)
-      ) {
+    let count = storeActive?.size ?? 0;
+    for (const slot of this.slots) {
+      if (slot.pool !== pool.name || slot.settled === true) {
+        continue;
+      }
+      const activeLease = storeActive?.get(slot.runId);
+      if (activeLease === undefined || !sameLease(activeLease, slot.lease)) {
         count += 1;
       }
     }
@@ -108,7 +125,7 @@ export class Capacity {
       ...new Set([
         ...this.pools.keys(),
         ...this.waiting.keys(),
-        ...[...this.slots.values()]
+        ...[...this.slots]
           .filter((slot) => slot.settled !== true)
           .map((slot) => slot.pool),
       ]),

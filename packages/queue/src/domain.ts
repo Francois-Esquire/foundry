@@ -283,6 +283,7 @@ export interface SuspensionFilter {
 export interface RecoverySummary {
   readonly adopted: readonly RunId[];
   readonly interrupted: readonly RunId[];
+  readonly released?: readonly RunId[];
 }
 
 export class JobNotFoundError extends Data.TaggedError("JobNotFoundError")<{

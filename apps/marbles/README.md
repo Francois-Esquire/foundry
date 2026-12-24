@@ -507,15 +507,15 @@ sessions and borrowed sandbox handles stop with the task; closing a borrowed
 handle leaves its container with its owner.
 
 The `spawned` option (`Engine`, `hostWorkspace`, `HostedWorkspaces.open`)
-names the directory of those recovery records. The engine reads them from
-there when it starts, and records each command a step runs on the host
-(`exec`) only when it has one. Records are written to
-`$FOUNDRY_ROOT/processes`, else `~/.foundry/processes`, by Marbles and by
-the bundled models, agents and usage packages (the Claude Code and Codex
-CLIs, MCP servers over stdio, usage probes), so a host that passes
-`spawned` should pass that directory, or what it records is not stopped
-after a crash. Under a test runner that sets `VITEST`, nothing is recorded
-unless `FOUNDRY_ROOT` is set.
+names the directory of those recovery records; the SDK's `Marbles` passes the
+one below itself. The engine reads them from there when it starts and before a
+sweep retries a gone process's runs, and records each command a step runs on
+the host (`exec`) only when it has one. Records are written to
+`$FOUNDRY_ROOT/processes`, else `~/.foundry/processes`, by Marbles and by the
+bundled models, agents and usage packages (the Claude Code and Codex CLIs, MCP
+servers over stdio, usage probes), so a host that passes `spawned` should pass
+that directory, or what it records is not stopped after a crash. Under a test
+runner that sets `VITEST`, nothing is recorded unless `FOUNDRY_ROOT` is set.
 
 ## Loading workspace source
 

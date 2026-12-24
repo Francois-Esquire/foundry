@@ -175,6 +175,10 @@ export const deploy = workflow("deploy")
 every step and nested workflow in the run; see
 [Environments](/marbles/core/environments).
 
+`.config({ retry })` on a workflow retries the whole run after a failed
+attempt or a dead process; see
+[Retry a whole run](/marbles/concepts/durability#retry-a-whole-run).
+
 ## Nest a workflow
 
 In a chain, pass a workflow to `.next(...)` or `.parallel({ ... })` the same

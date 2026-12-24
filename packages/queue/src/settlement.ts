@@ -20,6 +20,7 @@ import {
   failedJob,
   failure,
   interruption,
+  nextAttempt,
   type QueuedRunInput,
   queuedRun,
   retrying,
@@ -67,23 +68,11 @@ export const makeSettlement = (ledger: Ledger) => {
     );
 
   const followUp = (job: Job, ended: Run, error: ErrorShape, now: Instant) =>
-    Effect.gen(function* () {
-      const retryAt = yield* nextAttemptAt(job, ended.attempt, now);
-      if (retryAt === undefined) {
-        return failedJob({ error, job, now, run: ended });
-      }
-      const retry = yield* newRun({
-        at: retryAt,
-        attempt: ended.attempt + 1,
-        jobId: job.id,
-        now,
-        pool: ended.pool,
-        ...(ended.checkpoint === undefined
-          ? {}
-          : { checkpoint: ended.checkpoint }),
-      });
-      return retrying(job, retry);
-    });
+    Effect.map(nextAttemptAt(job, ended.attempt, now), (retryAt) =>
+      retryAt === undefined
+        ? failedJob({ error, job, now, run: ended })
+        : retrying(job, nextAttempt(ended, retryAt, now))
+    );
 
   const fail = (job: Job, run: Run, error: ErrorShape, retryable: boolean) =>
     Effect.gen(function* () {

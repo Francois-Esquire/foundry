@@ -61,15 +61,18 @@ export const availableAt = (run: Run) =>
 export const delayOf = (delayMs: number | undefined): number =>
   delayMs !== undefined && Number.isFinite(delayMs) ? Math.max(0, delayMs) : 0;
 
+export const sameLease = (one: Lease, other: Lease): boolean =>
+  one.claimedAt === other.claimedAt &&
+  one.generation === other.generation &&
+  sameInstance(one.owner, other.owner);
+
 export const heldBy = (
   run: Run | undefined,
   lease: Lease,
   now: Instant
 ): run is Run & { readonly state: { readonly kind: "running" } } =>
   run?.state.kind === "running" &&
-  run.state.lease.claimedAt === lease.claimedAt &&
-  run.state.lease.generation === lease.generation &&
-  sameInstance(run.state.lease.owner, lease.owner) &&
+  sameLease(run.state.lease, lease) &&
   (run.state.lease.expiresAt === undefined || run.state.lease.expiresAt > now);
 
 export const leaseExpiry = (
@@ -102,6 +105,22 @@ export const submission = (job: Job, run: Run): Change => ({
   ],
   write: { jobs: [job], runs: [run] },
 });
+
+export const nextAttempt = (ended: Run, at: Instant, now: Instant): Run => ({
+  ...ended,
+  attempt: ended.attempt + 1,
+  revision: ended.revision + 2,
+  state: { availableAt: at, kind: "queued", queuedAt: now },
+});
+
+const endedWrite = (ended: Run, next: FollowUp): QueueWrite =>
+  next.runs.some((run) => run.id === ended.id)
+    ? {
+        expected: { runs: [{ id: ended.id, revision: ended.revision - 1 }] },
+        jobs: next.jobs,
+        runs: next.runs,
+      }
+    : { jobs: next.jobs, runs: [ended, ...next.runs] };
 
 export const retrying = (job: Job, retry: Run): FollowUp => ({
   facts: [{ run: retry, type: "run.queued" }],
@@ -150,7 +169,7 @@ export const failure = ({
   });
   return {
     facts: [{ run: failed, type: "run.failed" }, ...next.facts],
-    write: { jobs: next.jobs, runs: [failed, ...next.runs] },
+    write: endedWrite(failed, next),
   };
 };
 
@@ -173,7 +192,7 @@ export const interruption = ({
   });
   return {
     facts: [{ run: interrupted, type: "run.interrupted" }, ...next.facts],
-    write: { jobs: next.jobs, runs: [interrupted, ...next.runs] },
+    write: endedWrite(interrupted, next),
   };
 };
 

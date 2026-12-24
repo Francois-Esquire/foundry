@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { thisProcess } from "@foundry/lib/node/process-identity";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { step } from "~/authoring";
 import type { Engine } from "~/lib/engine";
 import { testEngine } from "../helpers/engine";
 import { exitedPid, leftBehind, storedExecution } from "../helpers/executions";
@@ -31,6 +32,11 @@ async function engineHere(
     state,
   });
   engines.push(engine);
+  engine.define(
+    step("tidy").do(() => {
+      ran.push("tidy");
+    })
+  );
   engine.task({
     name: "save",
     pool: "system",
@@ -43,12 +49,15 @@ async function engineHere(
   return engine;
 }
 
-it("takes a gone process's queued run as it starts, and runs it", async () => {
+it("takes a gone process's queued runs as it starts, and runs them", async () => {
   const dead = { pid: exitedPid(), started: null };
-  await leftBehind(state, dead.pid, [{ id: "rn-orphan", input: {} }]);
+  await leftBehind(state, dead.pid, [
+    { id: "rn-orphan", input: {} },
+    { id: "rn-orphan-step", input: {}, kind: "workflow", name: "tidy" },
+  ]);
   const ran: string[] = [];
   const engine = await engineHere(ran);
-  await expect.poll(() => ran).toEqual(["save"]);
+  await expect.poll(() => ran.toSorted()).toEqual(["save", "tidy"]);
   await expect
     .poll(async () => (await storedExecution(state, "rn-orphan"))?.status)
     .toBe("complete");
@@ -66,6 +75,33 @@ it("recovers a gone process's queued run left while it runs, and runs it", async
   await expect
     .poll(async () => (await storedExecution(state, "rn-offered"))?.status)
     .toBe("complete");
+});
+
+it("leaves the runs of an owner that dies during a cleanup to the next one", async () => {
+  const first = { pid: exitedPid(), started: null };
+  const second = { pid: process.ppid, started: null };
+  const gone = new Set([first.pid]);
+  const dying = new Set<number>();
+  const engine = testEngine({
+    liveness: { identity: thisProcess, isGone: ({ pid }) => gone.has(pid) },
+    print: () => undefined,
+    root,
+    spawned: join(root, "spawned"),
+    state,
+    stopOrphans: () => {
+      for (const pid of dying) {
+        gone.add(pid);
+      }
+      return Promise.resolve({ problems: [], stopped: [] });
+    },
+  });
+  engines.push(engine);
+  await engine.start();
+  dying.add(second.pid);
+  await leftBehind(state, first.pid, [{ id: "rn-first", status: "running" }]);
+  await leftBehind(state, second.pid, [{ id: "rn-second", status: "running" }]);
+  expect((await engine.recoverRuns()).interrupted).toEqual(["rn-first"]);
+  expect((await engine.recoverRuns()).interrupted).toEqual(["rn-second"]);
 });
 
 it("moves nothing when the owner is alive", async () => {

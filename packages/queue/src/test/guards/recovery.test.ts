@@ -169,8 +169,10 @@ describe("data written outside the queue", () => {
         })
       )
     );
-    expect(runs.map((each) => each.state.kind)).toEqual(["failed", "complete"]);
-    expect(runs[1]?.state.kind === "complete" && runs[1].startedAt).toBe(0);
+    expect(runs.map((each) => [each.attempt, each.state.kind])).toEqual([
+      [2, "complete"],
+    ]);
+    expect(runs[0]?.startedAt).toBe(0);
   });
 
   it.each(stores)(
@@ -420,16 +422,60 @@ describe("recovery and retirement", () => {
     );
     expect(result.summary.interrupted).toHaveLength(2);
     expect(result.summary.adopted).toHaveLength(1);
-    expect(result.retriedRuns.map((each) => each.state.kind)).toEqual([
-      "interrupted",
-      "complete",
-    ]);
+    expect(
+      result.retriedRuns.map((each) => [each.attempt, each.state.kind])
+    ).toEqual([[2, "complete"]]);
     expect(result.retried.state).toMatchObject({ output: "redone" });
     expect(result.failed.state).toMatchObject({
       error: { name: "interrupted" },
       kind: "failed",
     });
     expect(result.delayed.state.kind).toBe("complete");
+  });
+
+  it("a gone queue's queued run is left to whichever queue has its handler", async () => {
+    const store = await memoryStore();
+    const result = await run(
+      Effect.gen(function* () {
+        const { id } = yield* withQueue(store, { identity: dead }, (queue) =>
+          Effect.gen(function* () {
+            yield* queue.register("work", () => Effect.succeed(complete()));
+            yield* queue.pause;
+            return yield* queue.submit({ handler: work });
+          })
+        );
+        return yield* withQueue(store, { identity: alive }, (able) =>
+          Effect.gen(function* () {
+            yield* able.register("work", () =>
+              Effect.succeed(complete("done elsewhere"))
+            );
+            const isOwnerGone = (gone: { readonly started: string | null }) =>
+              gone.started === dead.started;
+            const summaries = yield* withQueue(
+              store,
+              { identity: alive, isOwnerGone },
+              (unable) => Effect.all([unable.recover(), unable.recover()])
+            );
+            yield* until(
+              Effect.andThen(
+                TestClock.adjust(500),
+                Effect.map(
+                  able.getJob(id),
+                  (job) => job?.state.kind === "complete"
+                )
+              ),
+              "run by the queue that can"
+            );
+            return { job: yield* able.awaitJob(id), summaries };
+          })
+        );
+      })
+    );
+    expect(result.summaries, "released once, never adopted").toEqual([
+      { adopted: [], interrupted: [], released: [expect.any(String)] },
+      { adopted: [], interrupted: [] },
+    ]);
+    expect(result.job.state).toMatchObject({ output: "done elsewhere" });
   });
 
   it("abandoning a running run that another, dead queue drove fails it without retry", async () => {
@@ -528,7 +574,11 @@ describe("recovery and retirement", () => {
           const asked = yield* queue.submit({ handler: work });
           yield* jobIn(queue, asked.id, "suspended");
           yield* until(
-            Effect.map(runsOf(queue, flaky.id), (all) => all.length === 2),
+            Effect.map(runsOf(queue, flaky.id), (all) =>
+              all.some(
+                (each) => each.attempt === 2 && each.state.kind === "queued"
+              )
+            ),
             "retry queued"
           );
           yield* queue.pause;
@@ -856,6 +906,264 @@ describe("leases and idling", () => {
       after: "complete",
       completed: ["after", "flaky", "spawned"],
       stuck: "failed",
+    });
+  });
+
+  it("draining waits for a displaced first attempt even when the same queue starts its retry under the same run id", async () => {
+    const store = await memoryStore();
+    const result = await run(
+      withQueue(
+        store,
+        {
+          defaultLimit: 2,
+          leaseHeartbeatMs: 0,
+          leaseTtlMs: 10,
+          syncIntervalMs: 0,
+        },
+        (queue) =>
+          Effect.gen(function* () {
+            const firstStarted = yield* Deferred.make<void>();
+            const firstInterrupted = yield* Deferred.make<void>();
+            const releaseFirst = yield* Deferred.make<void>();
+            let firstDone = false;
+            let drained = false;
+
+            yield* queue.register("work", ({ run: current }) =>
+              current.attempt === 1
+                ? Effect.andThen(
+                    Deferred.succeed(firstStarted, undefined),
+                    Effect.never
+                  ).pipe(
+                    Effect.onInterrupt(() =>
+                      Effect.gen(function* () {
+                        yield* Deferred.succeed(firstInterrupted, undefined);
+                        yield* Deferred.await(releaseFirst);
+                        firstDone = true;
+                      })
+                    )
+                  )
+                : Effect.succeed(complete("retried"))
+            );
+            yield* queue.register("nudge", () =>
+              Effect.succeed(complete("nudged"))
+            );
+
+            const runBody = Effect.gen(function* () {
+              const job = yield* queue.submit({
+                handler: work,
+                policy: { retry: { maxAttempts: 2 } },
+              });
+              yield* Deferred.await(firstStarted);
+              const firstRunId = yield* openRunOf(queue, job.id);
+
+              yield* TestClock.adjust(20);
+              const recovered = yield* recoverExpiredLeases(store, { now: 20 });
+              expect(recovered, "remote recovery requeues the run").toEqual([
+                firstRunId,
+              ]);
+
+              const nudged = yield* queue.submit({
+                handler: { name: "nudge" },
+              });
+              const settled = yield* queue.awaitJob(job.id);
+              yield* queue.awaitJob(nudged.id);
+
+              const drainFiber = yield* Effect.forkChild(
+                queue.drain().pipe(
+                  Effect.tap(() =>
+                    Effect.sync(() => {
+                      drained = true;
+                    })
+                  )
+                )
+              );
+              yield* TestClock.adjust(10);
+              const drainedWhileActive = drained;
+              const activeWhileFinalizing =
+                (yield* queue.pools).find((pool) => pool.name === "default")
+                  ?.active ?? 0;
+
+              expect(
+                drainedWhileActive,
+                "drain does not finish while attempt 1 is still active"
+              ).toBe(false);
+              expect(
+                activeWhileFinalizing,
+                "pool still counts the finalizing first attempt"
+              ).toBe(1);
+
+              yield* Deferred.await(firstInterrupted);
+              yield* Deferred.succeed(releaseFirst, undefined);
+              yield* Fiber.join(drainFiber);
+
+              return {
+                activeAfterDrain:
+                  (yield* queue.pools).find((pool) => pool.name === "default")
+                    ?.active ?? 0,
+                drained,
+                firstDone,
+                firstRunId,
+                runs: yield* runsOf(queue, job.id),
+                settled,
+              };
+            });
+
+            return yield* Effect.ensuring(
+              runBody,
+              Deferred.succeed(releaseFirst, undefined)
+            );
+          })
+      )
+    );
+
+    expect(result.firstDone, "first attempt finished cleanup").toBe(true);
+    expect(result.drained, "drain finishes once attempt 1 exits").toBe(true);
+    expect(result.activeAfterDrain, "pool is empty after drain").toBe(0);
+    expect(result.settled.state).toMatchObject({
+      kind: "complete",
+      output: "retried",
+      runId: result.firstRunId,
+    });
+    expect(
+      result.runs.map((each) => [each.id, each.attempt, each.state.kind])
+    ).toEqual([[result.firstRunId, 2, "complete"]]);
+  });
+
+  it("cancelling stops a stale first attempt whose retry is queued, one another worker now holds, and one whose retry this queue would otherwise start", async () => {
+    const staleAttempt = async (claimedElsewhere: boolean) => {
+      const elsewhereStore = await memoryStore();
+      return await run(
+        withQueue(
+          elsewhereStore,
+          {
+            defaultLimit: 2,
+            leaseHeartbeatMs: 0,
+            leaseTtlMs: 10,
+            syncIntervalMs: 0,
+          },
+          (queue) =>
+            Effect.gen(function* () {
+              const started = yield* Deferred.make<void>();
+              let interrupted = false;
+              yield* queue.register("work", () =>
+                Effect.andThen(
+                  Deferred.succeed(started, undefined),
+                  Effect.never
+                ).pipe(
+                  Effect.onInterrupt(() =>
+                    Effect.sync(() => {
+                      interrupted = true;
+                    })
+                  )
+                )
+              );
+              const job = yield* queue.submit({
+                handler: work,
+                policy: { retry: { maxAttempts: 2 } },
+              });
+              yield* Deferred.await(started);
+              yield* TestClock.adjust(20);
+              yield* recoverExpiredLeases(elsewhereStore, { now: 20 });
+              const claimed = claimedElsewhere
+                ? yield* claimRun(elsewhereStore, { leaseTtlMs: 1000 })
+                : undefined;
+              yield* queue.cancel(job.id);
+              const interruptedOnCancel = interrupted;
+              yield* queue.drain();
+              return {
+                active:
+                  (yield* queue.pools).find((pool) => pool.name === "default")
+                    ?.active ?? 0,
+                claimedAttempt: claimed?.run.attempt,
+                interruptedOnCancel,
+                job: (yield* queue.getJob(job.id))?.state.kind,
+              };
+            })
+        )
+      );
+    };
+    expect(await staleAttempt(false)).toEqual({
+      active: 0,
+      claimedAttempt: undefined,
+      interruptedOnCancel: true,
+      job: "cancelled",
+    });
+    expect(await staleAttempt(true)).toEqual({
+      active: 0,
+      claimedAttempt: 2,
+      interruptedOnCancel: true,
+      job: "cancelled",
+    });
+
+    const hereStore = await memoryStore();
+    const retriedHere = await run(
+      withQueue(
+        hereStore,
+        {
+          defaultLimit: 2,
+          leaseHeartbeatMs: 0,
+          leaseTtlMs: 10,
+          syncIntervalMs: 0,
+        },
+        (queue) =>
+          Effect.gen(function* () {
+            const started = yield* Deferred.make<void>();
+            const cleaning = yield* Deferred.make<void>();
+            const release = yield* Deferred.make<void>();
+            const attempts: number[] = [];
+            yield* queue.register("work", ({ run: current }) => {
+              attempts.push(current.attempt);
+              return Effect.andThen(
+                Deferred.succeed(started, undefined),
+                Effect.never
+              ).pipe(
+                Effect.onInterrupt(() =>
+                  Effect.andThen(
+                    Deferred.succeed(cleaning, undefined),
+                    Deferred.await(release)
+                  )
+                )
+              );
+            });
+            yield* queue.register("nudge", () =>
+              Effect.succeed(complete("nudged"))
+            );
+            const body = Effect.gen(function* () {
+              const job = yield* queue.submit({
+                handler: work,
+                policy: { retry: { maxAttempts: 2 } },
+              });
+              yield* Deferred.await(started);
+              const cancelling = yield* Effect.forkChild(queue.cancel(job.id));
+              yield* Deferred.await(cleaning);
+              yield* TestClock.adjust(20);
+              yield* recoverExpiredLeases(hereStore, { now: 20 });
+              const nudged = yield* queue.submit({
+                handler: { name: "nudge" },
+              });
+              yield* queue.awaitJob(nudged.id);
+              yield* Deferred.succeed(release, undefined);
+              yield* Fiber.join(cancelling);
+              yield* queue.drain();
+              return {
+                active:
+                  (yield* queue.pools).find((pool) => pool.name === "default")
+                    ?.active ?? 0,
+                attempts,
+                job: (yield* queue.getJob(job.id))?.state.kind,
+              };
+            });
+            return yield* Effect.ensuring(
+              body,
+              Deferred.succeed(release, undefined)
+            );
+          })
+      )
+    );
+    expect(retriedHere).toEqual({
+      active: 0,
+      attempts: [1],
+      job: "cancelled",
     });
   });
 

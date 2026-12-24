@@ -8,7 +8,9 @@ import type {
   PoolStats,
   Suspension as QueuedSuspension,
   QueueEvent,
+  RecoverOptions,
   RecoverySummary,
+  RetryPolicy,
   Run,
   RunId,
   RunOutcome,
@@ -84,6 +86,7 @@ export interface SubmitOptions {
   readonly idempotencyKey?: string;
   readonly links: Links;
   readonly pool: string;
+  readonly retry?: RetryPolicy;
   readonly runId: string;
 }
 
@@ -328,9 +331,12 @@ export class RunQueue {
         handler: { name },
         input,
         links: options.links,
-        ...(options.idempotencyKey === undefined
-          ? {}
-          : { policy: { idempotencyKey: options.idempotencyKey } }),
+        policy: {
+          ...(options.idempotencyKey === undefined
+            ? {}
+            : { idempotencyKey: options.idempotencyKey }),
+          ...(options.retry === undefined ? {} : { retry: options.retry }),
+        },
         pool: options.pool,
         runId: requireRunId(options.runId),
       })
@@ -449,8 +455,11 @@ export class RunQueue {
     await this.#client.resume();
   }
 
-  async recover(): Promise<RecoverySummary> {
-    const summary = await surfacing(this.#client.recover());
+  async recover(options?: RecoverOptions): Promise<RecoverySummary> {
+    await Promise.allSettled(
+      [...this.#definitions.values()].map(({ registered }) => registered)
+    );
+    const summary = await surfacing(this.#client.recover(options));
     await this.prunePreloaded();
     return summary;
   }

@@ -455,9 +455,11 @@ Every run, workflow or host task, is one job of the workspace's
 `@foundry/queue`, from the moment it is launched: queued, running,
 suspended and how it ended are what the queue recorded, and an Execution
 Run adds only what Marbles observed of it (its observations and progress).
-A run left running by a process that died is never run again: an engine
-that starts marks it `interrupted`, and one left queued is taken over and
-run in its original order. Results already committed stay in the
+A run left running by a process that died is marked `interrupted` by the
+next engine that looks for it, and runs again only under
+[run retry](/marbles/concepts/durability#retry-a-whole-run), once the
+commands and sandboxes the dead process left are cleaned up. One left queued
+is run in its original order by an engine that has its definition. Results already committed stay in the
 database, but a step that had not ended is not resumed; `status` marks
 a Run whose owner exited while it ran as orphaned. A new launch does not
 reuse its step results.

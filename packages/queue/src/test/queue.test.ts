@@ -369,11 +369,7 @@ describe.each(stores)("a build farm on the %s store", (_, open) => {
                   each.state.kind,
                 ]),
                 `retried runs ${job.id}`
-              ).toEqual([
-                [1, "failed"],
-                [2, "failed"],
-                [3, "complete"],
-              ]);
+              ).toEqual([[3, "complete"]]);
             }
 
             const exhausted = yield* queue.submit({
@@ -386,15 +382,12 @@ describe.each(stores)("a build farm on the %s store", (_, open) => {
             expect(exhaustedJob.state, "retries exhausted").toMatchObject({
               error: { message: "attempt 2", name: "flaky" },
               kind: "failed",
-              lastRunId: exhaustedRuns[1]?.id,
+              lastRunId: exhaustedRuns[0]?.id,
             });
             expect(
-              exhaustedRuns.map((each) => each.state),
+              exhaustedRuns.map((each) => [each.attempt, each.state]),
               "exhausted runs"
-            ).toMatchObject([
-              { kind: "failed", retryable: true },
-              { kind: "failed", retryable: false },
-            ]);
+            ).toMatchObject([[2, { kind: "failed", retryable: false }]]);
             const outOfTime = yield* queue.submit({
               handler: handler("flaky"),
               input: 5,

@@ -11,7 +11,7 @@ import {
   Scope,
   Semaphore,
 } from "effect";
-import type { Capacity } from "./capacity";
+import { type Capacity, isActive, isCancelling, type Slot } from "./capacity";
 import {
   type ErrorShape,
   type Instant,
@@ -174,13 +174,13 @@ export const makeDispatcher = ({
       });
 
     const markSlotSettled = (runId: RunId, lease: Lease) => {
-      const slot = capacity.slots.get(runId);
-      if (slot === undefined || slot.lease !== lease) {
+      const slot = capacity.slotForLease(runId, lease);
+      if (slot === undefined) {
         return;
       }
       slot.settled = true;
       if (slot.cancelWaiters === 0) {
-        capacity.releaseSlot(runId, slot.fiber);
+        capacity.releaseSlot(slot);
       }
     };
 
@@ -191,7 +191,7 @@ export const makeDispatcher = ({
     ) =>
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
-        const cancelling = capacity.slots.get(runId)?.cancelling;
+        const cancelling = capacity.slotForLease(runId, lease)?.cancelling;
         const run = yield* store.getRun(runId);
         if (cancelling !== undefined) {
           yield* settleCancelled(run, cancelling.reason);
@@ -207,14 +207,18 @@ export const makeDispatcher = ({
         markSlotSettled(runId, lease);
       });
 
-    const loadActiveIdsByPool = Effect.map(
+    const loadActiveByPool = Effect.map(
       store.listRuns({ state: "running" }),
       (running) => {
-        const activeByPool = new Map<PoolName, Set<RunId>>();
+        const activeByPool = new Map<PoolName, Map<RunId, Lease>>();
         for (const active of running) {
-          const ids = activeByPool.get(active.pool) ?? new Set<RunId>();
-          ids.add(active.id);
-          activeByPool.set(active.pool, ids);
+          if (active.state.kind !== "running") {
+            continue;
+          }
+          const leases =
+            activeByPool.get(active.pool) ?? new Map<RunId, Lease>();
+          leases.set(active.id, active.state.lease);
+          activeByPool.set(active.pool, leases);
         }
         return activeByPool;
       }
@@ -223,27 +227,28 @@ export const makeDispatcher = ({
     const tryDispatchRun = (
       run: Run,
       now: Instant,
-      activeByPool: Map<PoolName, Set<RunId>>,
+      activeByPool: Map<PoolName, Map<RunId, Lease>>,
       blockedPools: Set<PoolName>
     ) =>
       Effect.gen(function* () {
         if (
           blockedPools.has(run.pool) ||
+          capacity.slotsOf(run.id).some(isCancelling) ||
           !capacity.hasRoom(run.pool, activeByPool.get(run.pool))
         ) {
           return "waiting" as const;
         }
         const outcome = yield* tryStart(run, now);
-        if (outcome === "started") {
-          const ids = activeByPool.get(run.pool) ?? new Set<RunId>();
-          ids.add(run.id);
-          activeByPool.set(run.pool, ids);
+        if (outcome.kind === "started") {
+          const leases = activeByPool.get(run.pool) ?? new Map<RunId, Lease>();
+          leases.set(run.id, outcome.lease);
+          activeByPool.set(run.pool, leases);
           return "done" as const;
         }
-        if (outcome === "taken") {
+        if (outcome.kind === "taken") {
           return "done" as const;
         }
-        if (outcome === "pool_blocked") {
+        if (outcome.kind === "pool_blocked") {
           blockedPools.add(run.pool);
         }
         return "waiting" as const;
@@ -270,7 +275,7 @@ export const makeDispatcher = ({
           if (queued.length === 0) {
             return;
           }
-          const activeByPool = yield* loadActiveIdsByPool;
+          const activeByPool = yield* loadActiveByPool;
           const blockedPools = new Set<PoolName>();
           let soonest: Instant | undefined;
           for (const run of queued) {
@@ -337,7 +342,7 @@ export const makeDispatcher = ({
         for (;;) {
           yield* Effect.sleep(Duration.millis(intervalMs));
           if ((yield* tryRenewBeat(runId, lease, ttlMs)) === "lost") {
-            if (capacity.slots.get(runId)?.cancelling === undefined) {
+            if (capacity.slotForLease(runId, lease)?.cancelling === undefined) {
               yield* Effect.sync(() => {
                 controller.abort(new Error(`lease lost for run ${runId}`));
               });
@@ -430,6 +435,24 @@ export const makeDispatcher = ({
         })
       );
 
+    const displacedFibers = (runId: RunId): Fiber.Fiber<void>[] => {
+      const displaced = capacity.slotsOf(runId).filter(isActive);
+      for (const slot of displaced) {
+        slot.releasing = true;
+      }
+      return displaced.map((slot) => slot.fiber);
+    };
+
+    const registerSlot = (slot: Slot) => {
+      capacity.slots.add(slot);
+      slot.fiber.addObserver(() => {
+        slot.settled = true;
+        if (slot.cancelWaiters === 0) {
+          capacity.releaseSlot(slot);
+        }
+      });
+    };
+
     const start = (job: Job, run: Run, handler: RunHandler, now: Instant) =>
       Effect.gen(function* () {
         const expiresAt = leaseExpiry(now, leaseTtlMs);
@@ -446,27 +469,24 @@ export const makeDispatcher = ({
           return;
         }
         const done = yield* Deferred.make<void>();
+        const { lease } = running.state;
+        const stale = displacedFibers(run.id);
         const fiber = yield* Effect.forkIn(
-          execute(active, running, running.state.lease, handler),
+          execute(active, running, lease, handler),
           runScope
         );
-        capacity.slots.set(run.id, {
+        registerSlot({
           cancelWaiters: 0,
           done,
           fiber,
-          lease: running.state.lease,
+          lease,
           pool: run.pool,
+          runId: run.id,
         });
-        fiber.addObserver(() => {
-          const slot = capacity.slots.get(run.id);
-          if (slot?.fiber !== fiber) {
-            return;
-          }
-          slot.settled = true;
-          if (slot.cancelWaiters === 0) {
-            capacity.releaseSlot(run.id, fiber);
-          }
-        });
+        if (stale.length > 0) {
+          yield* Effect.forkDetach(Fiber.interruptAll(stale));
+        }
+        return lease;
       }).pipe(Effect.uninterruptible);
 
     const tryStart = (run: Run, now: Instant) =>
@@ -477,19 +497,25 @@ export const makeDispatcher = ({
             ? handlers.get(job.handler.name)
             : undefined;
         if (job === undefined || handler === undefined) {
-          return "skip" as const;
+          return { kind: "skip" as const };
         }
         return yield* start(job, run, handler, now).pipe(
-          Effect.as("started" as const),
+          Effect.map((lease) =>
+            lease === undefined
+              ? { kind: "skip" as const }
+              : { kind: "started" as const, lease }
+          ),
           Effect.catchIf(
             (error) => error instanceof WriteConflictError,
             (error) => {
               const isPoolConflict =
                 error.reason === "pool_capacity" ||
                 (error.reason === undefined && error.id !== run.id);
-              return Effect.succeed(
-                isPoolConflict ? ("pool_blocked" as const) : ("taken" as const)
-              );
+              return Effect.succeed({
+                kind: isPoolConflict
+                  ? ("pool_blocked" as const)
+                  : ("taken" as const),
+              });
             }
           )
         );
@@ -498,15 +524,11 @@ export const makeDispatcher = ({
     const releaseStaleSlots = Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis;
       const stale: Fiber.Fiber<void>[] = [];
-      for (const [runId, slot] of [...capacity.slots]) {
-        if (
-          slot.cancelling !== undefined ||
-          slot.releasing === true ||
-          slot.settled === true
-        ) {
+      for (const slot of [...capacity.slots]) {
+        if (!isActive(slot)) {
           continue;
         }
-        if (!heldBy(yield* store.getRun(runId), slot.lease, now)) {
+        if (!heldBy(yield* store.getRun(slot.runId), slot.lease, now)) {
           slot.releasing = true;
           stale.push(slot.fiber);
         }

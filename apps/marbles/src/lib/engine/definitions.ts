@@ -1,5 +1,5 @@
 import type { BaseContext } from "@foundry/workflows/executable";
-import type { AnyDefinition } from "~/lib/definitions";
+import type { AnyDefinition, RunRetryPolicy } from "~/lib/definitions";
 import type { Bindings } from "~/lib/definitions/bindings";
 import type {
   DefinitionRegistration,
@@ -99,6 +99,14 @@ export class EngineDefinitions {
 
   poolOf(name: string): string | undefined {
     return this.#pools.get(name) ?? this.#direct.get(name)?.config?.pool;
+  }
+
+  retryOf(name: string): RunRetryPolicy | undefined {
+    const definition =
+      this.registry.definitions.get(name) ?? this.#direct.get(name);
+    return definition?.kind === "workflow"
+      ? definition.config?.retry
+      : undefined;
   }
 
   declaredName(definition: AnyDefinition): string | undefined {

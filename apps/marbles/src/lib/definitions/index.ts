@@ -35,7 +35,11 @@ export interface StepConfig extends ExecutionConfig {
   readonly timeout?: number | string;
 }
 
-export type WorkflowConfig = ExecutionConfig;
+export type RunRetryPolicy = Omit<RetryPolicy, "shouldRetry">;
+
+export interface WorkflowConfig extends ExecutionConfig {
+  readonly retry?: RunRetryPolicy;
+}
 
 export interface StepRecord<I = never, O = unknown> extends Shared {
   readonly __output?: O;

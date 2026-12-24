@@ -124,6 +124,7 @@ export interface CreateEngineOptions {
   readonly defaults?: ExecutionDefaults;
   readonly environment?: Readonly<Record<string, string>>;
   readonly home?: string;
+  readonly ignoreWorkflowRetry?: boolean;
   readonly leaseTtlMs?: number;
   readonly liveness?: OwnerLiveness;
   readonly log?: (level: LogLevel, message: string, origin: LogOrigin) => void;
@@ -133,6 +134,7 @@ export interface CreateEngineOptions {
   readonly pools?: Readonly<Record<string, PoolConfig>>;
   readonly print: (line: string) => void;
   readonly providers?: readonly Provider[];
+  readonly recoveryIntervalMs?: number;
   readonly root: string;
   readonly sandboxDriver?: Driver | (() => Promise<Driver>);
   readonly spawned?: string;
@@ -520,12 +522,20 @@ function hostRuntimeOptions(
   options: CreateEngineOptions
 ): Pick<
   EngineOptions,
-  "createQueueClient" | "leaseTtlMs" | "liveness" | "outputSink"
+  | "createQueueClient"
+  | "ignoreWorkflowRetry"
+  | "leaseTtlMs"
+  | "liveness"
+  | "outputSink"
+  | "recoveryIntervalMs"
 > {
   return {
     ...(options.createQueueClient === undefined
       ? {}
       : { createQueueClient: options.createQueueClient }),
+    ...(options.ignoreWorkflowRetry === undefined
+      ? {}
+      : { ignoreWorkflowRetry: options.ignoreWorkflowRetry }),
     ...(options.leaseTtlMs === undefined
       ? {}
       : { leaseTtlMs: options.leaseTtlMs }),
@@ -533,6 +543,9 @@ function hostRuntimeOptions(
     ...(options.outputSink === undefined
       ? {}
       : { outputSink: options.outputSink }),
+    ...(options.recoveryIntervalMs === undefined
+      ? {}
+      : { recoveryIntervalMs: options.recoveryIntervalMs }),
   };
 }
 

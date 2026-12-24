@@ -74,7 +74,14 @@ export const makeLedger = (
           ...change.write.expected,
           runs: [
             ...(change.write.expected?.runs ?? []),
-            ...(change.write.runs ?? []).map(previousRevision),
+            ...(change.write.runs ?? [])
+              .filter(
+                (run) =>
+                  !change.write.expected?.runs?.some(
+                    (expected) => expected.id === run.id
+                  )
+              )
+              .map(previousRevision),
           ],
           suspensions: [
             ...(change.write.expected?.suspensions ?? []),
