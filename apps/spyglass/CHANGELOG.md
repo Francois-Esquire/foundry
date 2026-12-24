@@ -1,5 +1,48 @@
 # Changelog
 
+## [0.0.5](https://github.com/Francois-Esquire/foundry/compare/spyglass-v0.0.4...spyglass-v0.0.5) (2026-12-24)
+
+
+### ⚠ BREAKING CHANGES
+
+* **marbles,queue:** `@foundry/queue` no longer writes a new run for a retry. `listRuns({ jobId })` returns one run whose `attempt` counts its attempts, and a retried attempt's failure is only in the `run.failed` or `run.interrupted` event.
+* **marbles:** simplify the authoring API to one way per concept ([#343](https://github.com/Francois-Esquire/foundry/issues/343))
+* **marbles,models,agents,workflows:** 
+
+### Features
+
+* **agents:** unify authorization checkpoint, ApprovalHook, and AI SDK v7 toolApproval ([#274](https://github.com/Francois-Esquire/foundry/issues/274)) ([ce93546](https://github.com/Francois-Esquire/foundry/commit/ce935461ea61f08a7ef817d64ac176abc7fba635))
+* **control-plane:** retire CLI AI SDK shims and migrate Claude Code directly onto Agent SDK ([#277](https://github.com/Francois-Esquire/foundry/issues/277)) ([0249d0c](https://github.com/Francois-Esquire/foundry/commit/0249d0c15a65a8026ad00034688f3e9b02d77f03))
+* **core,models,agents:** add control-plane contracts, TextGenerator, and denied tool_result translation ([#273](https://github.com/Francois-Esquire/foundry/issues/273)) ([aa366c0](https://github.com/Francois-Esquire/foundry/commit/aa366c0f23c109f7d38fa12affb817e5dc4e0aca))
+* **harness:** extract JsonRpcPeer, open harness descriptors, guest env guard, and turn driver contract suite ([#271](https://github.com/Francois-Esquire/foundry/issues/271)) ([c07460c](https://github.com/Francois-Esquire/foundry/commit/c07460c83ed2d4cb7e8947021c96cd8ebf1f60e3))
+* **marbles,queue:** add run retry, stable run ids, and the Node SDK entry ([#344](https://github.com/Francois-Esquire/foundry/issues/344)) ([f1fb77e](https://github.com/Francois-Esquire/foundry/commit/f1fb77e85bfc18dabfd00686872772d61cf8aa00))
+* **marbles:** add declarative workflow pipeline, input inference, and throwOnError ([#302](https://github.com/Francois-Esquire/foundry/issues/302)) ([5bf5b83](https://github.com/Francois-Esquire/foundry/commit/5bf5b83ed2d224ab9efa88bf9169fc5d98c53f6b))
+* **marbles:** add direct schema output, skills arrays, smart extend, and JSON SessionRef ([#299](https://github.com/Francois-Esquire/foundry/issues/299)) ([8cdb09d](https://github.com/Francois-Esquire/foundry/commit/8cdb09d06ec0b00bdd019ff2b0ab89bbb5ea76e2))
+* **marbles:** add top-level git and worktree resources with async dispose ([#300](https://github.com/Francois-Esquire/foundry/issues/300)) ([70e2296](https://github.com/Francois-Esquire/foundry/commit/70e229664164765e0416a459c334c9b3dab9066b))
+* **marbles:** flatten workspace access and add path-based read/write helpers ([#301](https://github.com/Francois-Esquire/foundry/issues/301)) ([d50f412](https://github.com/Francois-Esquire/foundry/commit/d50f4128cbbba693ae33261e53475f0b2ba28bb7))
+* **website:** introduce the Ranch and redraw Foundry in ink on paper ([#285](https://github.com/Francois-Esquire/foundry/issues/285)) ([1801aab](https://github.com/Francois-Esquire/foundry/commit/1801aabe96bfb7be259c31771f10b82ed58ed233))
+
+
+### Bug Fixes
+
+* **authorization,agents,models,usage:** harden permissions, preflight, streams, and token handling ([#313](https://github.com/Francois-Esquire/foundry/issues/313)) ([63762ae](https://github.com/Francois-Esquire/foundry/commit/63762aed741945a88b7d73622e6e5799705ca558))
+* **core,lib,prompts:** harden primitives, file locks, sqlite writeTransaction, and prompt refs ([#315](https://github.com/Francois-Esquire/foundry/issues/315)) ([eb86361](https://github.com/Francois-Esquire/foundry/commit/eb86361fc994a4c5d922e46a45ed908bf964f024))
+* **deps:** relax consumer peers and omit adapter SDK copies ([#253](https://github.com/Francois-Esquire/foundry/issues/253)) ([948039f](https://github.com/Francois-Esquire/foundry/commit/948039f75d35ef53b72c8bb85fe577441d24f42d))
+* eliminate flaky CI tests and remove one-time migration script ([#339](https://github.com/Francois-Esquire/foundry/issues/339)) ([57d801b](https://github.com/Francois-Esquire/foundry/commit/57d801b494a15fedae6b9625c1cbdefe94fc9d95))
+* **lib,models,marbles:** harden process-group teardown and unify sandbox process-injection env blocklist ([#287](https://github.com/Francois-Esquire/foundry/issues/287)) ([0426e69](https://github.com/Francois-Esquire/foundry/commit/0426e69d521e0362512347a1f4c0740fc39b8823))
+* **marbles,sandbox:** respect .gitignore in source watcher and copy-on-write staging ([#303](https://github.com/Francois-Esquire/foundry/issues/303)) ([0e40b3f](https://github.com/Francois-Esquire/foundry/commit/0e40b3fb409dd0e473fa504079590888740687cf))
+
+
+### Performance Improvements
+
+* **spyglass:** speed up Spyglass tests, WASM dev builds, and CI caching ([#247](https://github.com/Francois-Esquire/foundry/issues/247)) ([024ec9e](https://github.com/Francois-Esquire/foundry/commit/024ec9ef2083b4ac7cd4b21a509ba25f99142330))
+
+
+### Code Refactoring
+
+* **marbles,models,agents,workflows:** adopt host-owned telemetry and SessionStream.ending ([#338](https://github.com/Francois-Esquire/foundry/issues/338)) ([563f992](https://github.com/Francois-Esquire/foundry/commit/563f992c5f1f634a1437b5f4a0a0c4c852803a84))
+* **marbles:** simplify the authoring API to one way per concept ([#343](https://github.com/Francois-Esquire/foundry/issues/343)) ([b3b1717](https://github.com/Francois-Esquire/foundry/commit/b3b17177f69a1a79f3d0dc7c65f3a452117b9551))
+
 ## [0.0.4](https://github.com/Francois-Esquire/foundry/compare/spyglass-v0.0.3...spyglass-v0.0.4) (2026-12-05)
 
 
