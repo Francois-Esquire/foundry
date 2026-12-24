@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.0.10](https://github.com/Francois-Esquire/foundry/compare/marbles-v0.0.9...marbles-v0.0.10) (2026-12-24)
+
+
+### ⚠ BREAKING CHANGES
+
+* **marbles,queue:** `@foundry/queue` no longer writes a new run for a retry. `listRuns({ jobId })` returns one run whose `attempt` counts its attempts, and a retried attempt's failure is only in the `run.failed` or `run.interrupted` event.
+* **marbles:** normalize delivery storage and replace process claims with expiring leases ([#349](https://github.com/Francois-Esquire/foundry/issues/349))
+* **marbles:** cut Marbles' own tables from 18 to 10 ([#348](https://github.com/Francois-Esquire/foundry/issues/348))
+
+### Features
+
+* **marbles,queue:** add run retry, stable run ids, and the Node SDK entry ([#344](https://github.com/Francois-Esquire/foundry/issues/344)) ([f1fb77e](https://github.com/Francois-Esquire/foundry/commit/f1fb77e85bfc18dabfd00686872772d61cf8aa00))
+
+
+### Bug Fixes
+
+* **marbles:** stop a concurrent daemon upgrade from hanging or failing ([#351](https://github.com/Francois-Esquire/foundry/issues/351)) ([262a56d](https://github.com/Francois-Esquire/foundry/commit/262a56dff02d8dab6e7745ac7da4e6268114924b))
+
+
+### Code Refactoring
+
+* **marbles:** cut Marbles' own tables from 18 to 10 ([#348](https://github.com/Francois-Esquire/foundry/issues/348)) ([1e18fec](https://github.com/Francois-Esquire/foundry/commit/1e18fec779d232da27a6212e752ac8f93f1d3ff7))
+* **marbles:** normalize delivery storage and replace process claims with expiring leases ([#349](https://github.com/Francois-Esquire/foundry/issues/349)) ([57301a3](https://github.com/Francois-Esquire/foundry/commit/57301a3333ba06bf5ffb2768ade02df1c1e0e1fb))
+
 ## [0.0.9](https://github.com/Francois-Esquire/foundry/compare/marbles-v0.0.8...marbles-v0.0.9) (2026-12-20)
 
 
