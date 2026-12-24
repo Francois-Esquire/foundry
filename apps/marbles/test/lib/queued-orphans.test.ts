@@ -77,6 +77,33 @@ it("recovers a gone process's queued run left while it runs, and runs it", async
     .toBe("complete");
 });
 
+it("leaves the runs of an owner that dies during a cleanup to the next one", async () => {
+  const first = { pid: exitedPid(), started: null };
+  const second = { pid: process.ppid, started: null };
+  const gone = new Set([first.pid]);
+  const dying = new Set<number>();
+  const engine = testEngine({
+    liveness: { identity: thisProcess, isGone: ({ pid }) => gone.has(pid) },
+    print: () => undefined,
+    root,
+    spawned: join(root, "spawned"),
+    state,
+    stopOrphans: () => {
+      for (const pid of dying) {
+        gone.add(pid);
+      }
+      return Promise.resolve({ problems: [], stopped: [] });
+    },
+  });
+  engines.push(engine);
+  await engine.start();
+  dying.add(second.pid);
+  await leftBehind(state, first.pid, [{ id: "rn-first", status: "running" }]);
+  await leftBehind(state, second.pid, [{ id: "rn-second", status: "running" }]);
+  expect((await engine.recoverRuns()).interrupted).toEqual(["rn-first"]);
+  expect((await engine.recoverRuns()).interrupted).toEqual(["rn-second"]);
+});
+
 it("moves nothing when the owner is alive", async () => {
   const alive = { pid: process.ppid, started: null };
   await leftBehind(state, alive.pid, [{ id: "rn-alive", input: {} }]);

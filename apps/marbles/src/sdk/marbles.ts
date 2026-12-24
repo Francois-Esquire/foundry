@@ -1,3 +1,4 @@
+import { spawnRecoveryDirectory } from "@foundry/lib/node/spawn-record";
 import { DEFAULT_POOL } from "@foundry/queue";
 import { Catalog, type CollectInput } from "~/authoring/catalog";
 import { releaseEngine, setHost } from "~/authoring/runtime";
@@ -91,6 +92,7 @@ export class Marbles {
   async #start(): Promise<this> {
     const { execution, root, store } = this.#options;
     const external = execution === "external";
+    const spawned = spawnRecoveryDirectory();
     const catalog = Catalog.collect(this.#options.definitions ?? []);
     this.#opened = await store?.open();
     this.#engine = createEngine({
@@ -116,6 +118,7 @@ export class Marbles {
           }
         : {}),
       root,
+      ...(spawned === undefined ? {} : { spawned }),
       workspaceId: this.#options.workspaceId ?? DEFAULT_WORKSPACE,
     });
     setHost(this.#engine, catalog);

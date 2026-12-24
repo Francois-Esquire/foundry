@@ -62,10 +62,10 @@ export function setSpawnRecovery(enabled: boolean): void {
   recoveryEnabled = enabled;
 }
 
-function recoveryOf({
+export function spawnRecoveryDirectory({
   env = process.env,
   recovery = true,
-}: Pick<SpawnRecordOptions, "env" | "recovery">): string | undefined {
+}: Pick<SpawnRecordOptions, "env" | "recovery"> = {}): string | undefined {
   if (!(recovery && recoveryEnabled)) {
     return;
   }
@@ -133,7 +133,7 @@ function recordInto(
 ): string | undefined {
   const { env = process.env, lookup = RECORD_LOOKUP } = options;
   const all = named(env[SPAWN_RECORD_ENV]);
-  const recovery = recoveryOf(options);
+  const recovery = spawnRecoveryDirectory(options);
   if ((all === undefined && recovery === undefined) || pid === undefined) {
     return;
   }
@@ -155,7 +155,7 @@ export function recordChild(
   options: SpawnRecordOptions = {}
 ): void {
   const started = recordInto(child.pid, group, options);
-  const recovery = recoveryOf(options);
+  const recovery = spawnRecoveryDirectory(options);
   const { pid } = child;
   if (recovery !== undefined && pid !== undefined && started !== undefined) {
     child.once("exit", () => {
@@ -217,7 +217,7 @@ export function recordGroup(
   if (pid === undefined) {
     return () => Promise.resolve({ emptied: true, saved: true });
   }
-  const recovery = recoveryOf(options);
+  const recovery = spawnRecoveryDirectory(options);
   const system = options.system ?? PROCESS_GROUP_OPS;
   const record = recovery === undefined ? undefined : recordPath(recovery, pid);
   let reaped = false;

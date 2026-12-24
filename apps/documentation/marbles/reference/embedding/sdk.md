@@ -98,8 +98,12 @@ worker, decides when work runs and when it is retried:
   runs are taken by an instance that has their definitions, without waiting for
   a new process to start. Its interrupted running attempts settle as failed, or
   resume on a retry if the launch passed a `retry` policy (such as
-  `{ retry: { maxAttempts: 3 } }`) with attempts remaining. A command a killed worker had started is not stopped,
-  so it can overlap the retry.
+  `{ retry: { maxAttempts: 3 } }`) with attempts remaining.
+- **A killed worker's leftovers are cleaned up first.** Its agents and commands
+  are stopped and its sandboxes removed before its runs are retried. Marbles
+  finds them through `$FOUNDRY_ROOT/processes` (`~/.foundry/processes` by
+  default), so workers that share a store on one machine need the same
+  `FOUNDRY_ROOT`. Something a command started itself can outlive that command.
 
 Return `launched.id` from the outside system's task when a workflow's results
 may be large, and read the output later with `runs.get(id)`. A task's output

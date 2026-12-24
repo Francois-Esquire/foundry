@@ -1,5 +1,10 @@
 import type { ProcessIdentity } from "@foundry/lib/process-identity";
-import type { Job, RecoverySummary, RunOutcome } from "@foundry/queue";
+import type {
+  Job,
+  RecoverOptions,
+  RecoverySummary,
+  RunOutcome,
+} from "@foundry/queue";
 import { DEFAULT_POOL } from "@foundry/queue";
 import type { QueueHandlerContext } from "@foundry/queue/client";
 import type { Container } from "@foundry/sandbox";
@@ -403,13 +408,13 @@ export class Launcher {
     await this.executions.refresh(id).catch(() => undefined);
   }
 
-  async recover(): Promise<RecoverySummary> {
+  async recover(options?: RecoverOptions): Promise<RecoverySummary> {
     // biome-ignore lint/suspicious/noUnnecessaryConditions: Biome narrows the field to its initial value; `beginRetiring` sets it.
     if (this.#retiring) {
       return { adopted: [], interrupted: [] };
     }
     const ownedBefore = new Set(this.executions.owned().map((run) => run.id));
-    const summary = await this.#requireQueue().recover();
+    const summary = await this.#requireQueue().recover(options);
     for (const id of summary.adopted) {
       if (ownedBefore.has(id)) {
         continue;

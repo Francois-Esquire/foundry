@@ -84,6 +84,7 @@ import {
   type RecoveryReport,
 } from "~/lib/recovery";
 import type { OwnerLiveness } from "~/lib/recovery/liveness";
+import { PORTABLE_OWNER_LIVENESS, verdictsOf } from "~/lib/recovery/liveness";
 import type { DefinitionLaunch, Launched, LaunchOptions } from "~/lib/runs";
 import { idempotencyKeyOf, Launcher } from "~/lib/runs";
 import type { ExecutionContext } from "~/lib/runs/context";
@@ -991,11 +992,12 @@ export class Engine {
   }
 
   async recoverRuns(): Promise<RecoverySummary> {
-    if (this.#recovers() && (await this.#hasLeftRunning())) {
+    const isOwnerGone = verdictsOf(this.#liveness ?? PORTABLE_OWNER_LIVENESS);
+    if (this.#recovers() && (await this.#hasLeftRunning(isOwnerGone))) {
       await this.#crashRecovery.clearLeftovers();
     }
     return this.#recovers()
-      ? await this.#launcher.recover()
+      ? await this.#launcher.recover({ isOwnerGone })
       : { adopted: [], interrupted: [] };
   }
 
@@ -1007,14 +1009,12 @@ export class Engine {
     );
   }
 
-  async #hasLeftRunning(): Promise<boolean> {
+  async #hasLeftRunning(
+    isOwnerGone: OwnerLiveness["isGone"]
+  ): Promise<boolean> {
     const store = this.#running?.store;
-    const liveness = this.#liveness;
-    if (store === undefined || liveness === undefined) {
-      return false;
-    }
-    const owners = await readLeaseOwners(store);
-    return owners.some((owner) => liveness.isGone(owner));
+    const owners = store === undefined ? [] : await readLeaseOwners(store);
+    return owners.map(isOwnerGone).includes(true);
   }
 
   stop(options?: {

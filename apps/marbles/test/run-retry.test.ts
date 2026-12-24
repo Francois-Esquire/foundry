@@ -194,6 +194,7 @@ function host(home: TestHome, marks: string, body: string): string {
     `import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { Catalog } from ${JSON.stringify(join(SRC, "authoring/catalog.ts"))};
 import { durable, run, step, workflow } from ${JSON.stringify(join(SRC, "authoring/index.ts"))};
+import { Marbles, sqliteStore } from ${JSON.stringify(join(SRC, "entries/sdk.ts"))};
 import { testEngine } from ${JSON.stringify(join(HELPERS, "engine.ts"))};
 const mark = (what) => appendFileSync(${JSON.stringify(marks)}, what + "\\n");
 const isRunning = (pid) => {
@@ -223,18 +224,23 @@ const publish = step("publish").do(async () => {
   }
   return "published " + draft + " " + String(answer);
 });
-const engine = testEngine({
+const release = workflow("release").config({ retry: { maxAttempts: 3 } }).next(prepare).next(publish);
+const embedded = () => new Marbles({
   askable: true,
-  catalog: Catalog.collect([
-    workflow("release").config({ retry: { maxAttempts: 3 } }).next(prepare).next(publish),
-  ]),
+  definitions: [release],
+  execution: "external",
+  root: ${JSON.stringify(home.path)},
+  store: sqliteStore(${JSON.stringify(join(home.path, "sdk", "marbles.db"))}),
+}).start();
+const engine = process.env.MARBLES_TEST_SDK ? (await embedded()).engine : await testEngine({
+  askable: true,
+  catalog: Catalog.collect([release]),
   print: () => undefined,
   ...(process.env.MARBLES_TEST_SWEEP ? { recoveryIntervalMs: Number(process.env.MARBLES_TEST_SWEEP) } : {}),
   spawned: ${JSON.stringify(home.layout.spawned)},
   state: ${JSON.stringify(join(home.path, "state"))},
-});
-await engine.start();
-const launched = await engine.launch("release", {}, { idempotencyKey: "release-1" });
+}).start();
+const launched = await engine.launch("release", {}, { idempotencyKey: "release-1", retry: { maxAttempts: 3 } });
 launched.result.catch(() => undefined);
 ${body}
 `
@@ -320,9 +326,11 @@ function hosted(
 async function killedWhilePublishing(
   home: TestHome,
   marks: string,
-  before: () => Promise<void> = () => Promise.resolve()
+  before: () => Promise<void> = () => Promise.resolve(),
+  env: Record<string, string> = {}
 ): Promise<string> {
   const first = hosted(home, host(home, marks, ANSWER_AND_HANG), {
+    ...env,
     MARBLES_TEST_HANG: "1",
   });
   const { id } = await first.line<{ id: string }>(0);
@@ -359,18 +367,20 @@ it(
   TEST_TIMEOUT
 );
 
-it(
-  "carries a run on in an engine that was already standing by, once its sweep finds the owner gone",
-  async () => {
+it.each([
+  ["an engine", { MARBLES_TEST_SWEEP: "50" }],
+  ["an external SDK instance", { MARBLES_TEST_SDK: "1" }],
+])(
+  "carries a run on in %s that was already standing by, once its sweep finds the owner gone",
+  async (_, env) => {
     const home = testHome();
     const marks = join(home.path, "marks");
     let standby: Hosted | undefined;
-    const id = await killedWhilePublishing(home, marks, async () => {
-      standby = hosted(home, host(home, marks, FINISH), {
-        MARBLES_TEST_SWEEP: "50",
-      });
+    const standBy = async () => {
+      standby = hosted(home, host(home, marks, FINISH), env);
       await standby.line(0);
-    });
+    };
+    const id = await killedWhilePublishing(home, marks, standBy, env);
     expect(
       await standby?.line(1),
       "the standing engine finishes the same run"

@@ -8,6 +8,7 @@ import type {
   PoolStats,
   Suspension as QueuedSuspension,
   QueueEvent,
+  RecoverOptions,
   RecoverySummary,
   RetryPolicy,
   Run,
@@ -454,11 +455,11 @@ export class RunQueue {
     await this.#client.resume();
   }
 
-  async recover(): Promise<RecoverySummary> {
+  async recover(options?: RecoverOptions): Promise<RecoverySummary> {
     await Promise.allSettled(
       [...this.#definitions.values()].map(({ registered }) => registered)
     );
-    const summary = await surfacing(this.#client.recover());
+    const summary = await surfacing(this.#client.recover(options));
     await this.prunePreloaded();
     return summary;
   }
