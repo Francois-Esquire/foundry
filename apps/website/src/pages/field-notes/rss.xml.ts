@@ -1,5 +1,11 @@
 import type { APIRoute } from "astro";
-import { headline, noteUrl, publishedNotes, xml } from "../../notes";
+import {
+  fieldNotesDescription,
+  headline,
+  noteUrl,
+  publishedNotes,
+  xml,
+} from "../../notes";
 
 export const GET: APIRoute = async ({ site }) => {
   const notes = (await publishedNotes()).sort(
@@ -22,7 +28,7 @@ export const GET: APIRoute = async ({ site }) => {
 <channel>
   <title>Foundry Field Notes</title>
   <link>${new URL("/field-notes/", site)}</link>
-  <description>A handbook for running coding agents on your own machine without lowering your standards.</description>
+  <description>${xml(fieldNotesDescription)}</description>
   ${items.join("\n")}
 </channel>
 </rss>`,

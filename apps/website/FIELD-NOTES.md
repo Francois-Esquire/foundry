@@ -24,7 +24,7 @@ How the work stays good:
 
 ## Reading order
 
-Three parts appear in Contents. Each part ends with something the reader can run.
+Three parts of the handbook appear in Contents, followed by Other work. Each handbook part ends with something the reader can run.
 
 | Part | Notes | What the reader has |
 | --- | --- | --- |
@@ -48,6 +48,10 @@ Three parts appear in Contents. Each part ends with something the reader can run
 | 12 Back at the ranch | `upkeep.ts` | Every mistake becomes a check. |
 
 Later files import earlier ones, so the downloads form one working folder. Change a file in one note and check every note that imports it.
+
+## Other work
+
+A fourth part, Other work (`stage: Elsewhere`), follows the handbook. Its notes point the same Marbles parts at design and research work. Each stands alone, with its own download, and imports nothing from the ranch folder. Leave the ranch words and metaphors out of these notes. Keep the rest of the craft. Open with the reader's problem, give a file to save and a command to run, state one practice and link the matching blueprint under `/marbles/use-cases`. The handbook and Other work each turn pages within their own part and end with Where next.
 
 ## Ranch words
 
