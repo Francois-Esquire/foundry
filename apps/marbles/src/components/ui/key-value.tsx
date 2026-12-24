@@ -44,10 +44,15 @@ export const KeyValue = ({
 
   return (
     <box flexDirection="column" flexShrink={0}>
-      {items.map((item) => {
+      {items.map((item, index) => {
         const paddedKey = item.key.padEnd(resolvedKeyWidth, " ");
         return (
-          <box flexDirection="row" flexShrink={0} gap={1} key={item.key}>
+          <box
+            flexDirection="row"
+            flexShrink={0}
+            gap={1}
+            key={`${index}:${item.key}`}
+          >
             <text fg={resolvedKeyColor} flexShrink={0}>
               {paddedKey}
             </text>
