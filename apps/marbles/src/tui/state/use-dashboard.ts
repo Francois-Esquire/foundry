@@ -25,7 +25,7 @@ import {
 } from "./commands/types";
 import { type InventoryLoader, useInventory } from "./control-room/inventory";
 import { type RoomModel, roomModel } from "./control-room/model";
-import type { Page } from "./control-room/navigation";
+import type { MenuAction, Page } from "./control-room/navigation";
 import type { RoomRow } from "./control-room/rows";
 import { type ActivityHistory, useNewPosts } from "./control-room/use-activity";
 import { commandFor, footer } from "./dashboard-commands";
@@ -79,6 +79,7 @@ import {
 } from "./run-actions";
 import { usageBreakdown } from "./usage-format";
 import { type AnswerHandler, useFeed } from "./use-feed";
+import type { WizardOpener } from "./wizard";
 import { showsOthers, workspaceScoped } from "./workspace-scope";
 
 export interface HostedWorkspace {
@@ -97,6 +98,7 @@ export interface DashboardOptions {
   readonly onAnswer?: AnswerHandler;
   readonly onClose: () => void;
   readonly onLaunch?: Launcher;
+  readonly onOpenWizard?: WizardOpener;
   readonly onProviderUsage?: ProviderUsageLoader;
   readonly onRollSchedule?: (key: string) => Promise<void>;
   readonly onSettings?: (changes: SettingsChange) => Promise<void>;
@@ -187,6 +189,7 @@ function contentHeight(
 export function useDashboard({
   bodyHeight: availableHeight = Number.POSITIVE_INFINITY,
   bodyWidth = Number.POSITIVE_INFINITY,
+  menuHeight,
   activityHistory,
   inventory: loadInventory,
   media,
@@ -195,6 +198,7 @@ export function useDashboard({
   onAnswer,
   onClose,
   onLaunch,
+  onOpenWizard,
   onProviderUsage,
   onRollSchedule,
   onSettings,
@@ -205,6 +209,7 @@ export function useDashboard({
 }: DashboardOptions & {
   readonly bodyHeight?: number;
   readonly bodyWidth?: number;
+  readonly menuHeight?: number;
 }): DashboardHandle {
   const [everywhere, setEverywhere] = useState(false);
   const [overflowingPost, setOverflowingPost] = useState<string>();
@@ -308,8 +313,34 @@ export function useDashboard({
     });
   }
 
+  function openScopes() {
+    send({
+      cursor: everywhere ? "global" : snapshot.workspaceId,
+      scopes: true,
+      type: "room-menu-open",
+    });
+  }
+
+  function runMenuAction(action: MenuAction) {
+    switch (action) {
+      case "workspaces":
+        openScopes();
+        return;
+      case "wizard":
+        onOpenWizard?.({ trigger: "command-k" });
+        return;
+      default:
+        return action satisfies never;
+    }
+  }
+
   function openItem(item: RoomRow) {
     const { target } = item;
+    if (target.kind === "action") {
+      send({ key: item.key, target, type: "room-open" });
+      runMenuAction(target.action);
+      return;
+    }
     if (target.kind === "scope") {
       send({ key: item.key, target, type: "room-open" });
       setEverywhere(!target.id);
@@ -345,7 +376,9 @@ export function useDashboard({
     bodyHeight,
     bodyWidth,
     global: everywhere,
+    hasWizard: onOpenWizard !== undefined,
     inventory,
+    menuHeight,
     newPosts,
     overflowingPost,
     resolved,
@@ -376,6 +409,7 @@ export function useDashboard({
       : {}),
     snapshotWorkspaceId: snapshot.workspaceId,
     state,
+    wizard: onOpenWizard,
     workspaces: {
       everywhere,
       ids: workspaces.map(({ id }) => id),
@@ -580,12 +614,7 @@ export function useDashboard({
     openDiagnostics: unlessModal(() => openDiagnostics({ ...context, send })),
     openItem,
     openMenu: () => send({ type: "room-menu-open" }),
-    openScopes: () =>
-      send({
-        cursor: everywhere ? "global" : snapshot.workspaceId,
-        scopes: true,
-        type: "room-menu-open",
-      }),
+    openScopes,
     openSettings: unlessModal(() =>
       send({ page: "settings", type: "room-go" })
     ),

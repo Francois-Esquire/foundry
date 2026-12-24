@@ -96,7 +96,6 @@ test("run and catalog details show attributed cost, unknowns, and where a defini
   await press(ui, "ESCAPE");
   await press(ui, "ESCAPE");
   await press(ui, "3");
-  await press(ui, "ARROW_DOWN");
   await press(ui, "RETURN");
   await press(ui, "o");
   expect(ui.captureCharFrame()).toMatch(UNPRICED_RUN);

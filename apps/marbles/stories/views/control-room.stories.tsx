@@ -4,7 +4,7 @@ import { defineStories, story } from "textbook-sh";
 import type { DashboardSnapshot, RunSnapshot } from "~/model/dashboard";
 import type { JsonValue } from "~/model/json";
 import type { Page } from "~/tui/state/control-room/navigation";
-import { PAGE_ORDER, PAGES } from "~/tui/state/control-room/pages";
+import { PAGES } from "~/tui/state/control-room/pages";
 import type { Launcher, RunActions } from "~/tui/state/run-actions";
 import type { HostedWorkspace } from "~/tui/state/use-dashboard";
 import { DashboardView } from "~/tui/views/dashboard";
@@ -196,14 +196,7 @@ function launchScenario(id: string, refuse: boolean, replay: Replay) {
 }
 
 function page(id: Page, shows: string = PAGES[id].label) {
-  const keys: Replay["keys"] =
-    id === "dashboard"
-      ? []
-      : [
-          menu,
-          ...PAGE_ORDER.slice(0, PAGE_ORDER.indexOf(id)).map(() => "down"),
-          "enter",
-        ];
+  const keys: Replay["keys"] = id === "dashboard" ? [] : [menu, ...id, "enter"];
   return story({
     description: `Open ${PAGES[id].label} in the production shell.`,
     name: PAGES[id].label,
@@ -229,7 +222,7 @@ export const Dashboard = defineStory({
     await ctx.see("Search");
     await ctx.type("work");
     await ctx.press("enter");
-    await ctx.see("Work 5");
+    await ctx.see("Runs 5");
     await ctx.keys("escape", "escape", "escape");
     await ctx.see("In progress");
     const svg = await ctx.snapshot("overview");
@@ -261,7 +254,7 @@ export const Settings = page("settings", "Theme: Dark");
 
 export const Search = story({
   name: "Command menu",
-  render: screen([menu], "Work"),
+  render: screen([menu], "Action"),
 });
 export const Workspace = story({
   name: "Workspace picker",

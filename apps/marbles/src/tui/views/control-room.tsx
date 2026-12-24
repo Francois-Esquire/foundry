@@ -16,10 +16,31 @@ import { cellWidth } from "~/components/ui/cells";
 import { theme } from "~/components/ui/theme";
 import type { HintItem } from "../state/commands/types";
 import type { RoomModel } from "../state/control-room/model";
+import type { Page } from "../state/control-room/navigation";
+import {
+  destinationOf,
+  PAGES,
+  PRIMARY_PAGES,
+} from "../state/control-room/pages";
 import type { RoomRow } from "../state/control-room/rows";
 import type { DashboardHandle } from "../state/use-dashboard";
 import { DashboardMain } from "./dashboard-main";
 import { WorkflowView } from "./workflow";
+
+const DESTINATIONS = PRIMARY_PAGES.map((page) => ({
+  id: page,
+  label: PAGES[page].label,
+}));
+
+function currentDestination(
+  drawer: DashboardHandle["state"]["drawer"],
+  page: Page
+): Page | undefined {
+  if (drawer === "settings") {
+    return;
+  }
+  return drawer === "logs" ? "logs" : destinationOf(page);
+}
 
 interface Frame {
   readonly height: number;
@@ -275,8 +296,21 @@ export function Header({ room, ui, width }: Frame) {
       ui.openScopes();
     }
   }, [active, ui]);
+  const openDestination = useCallback(
+    (page: Page) => {
+      if (active) {
+        ui.go(page);
+      }
+    },
+    [active, ui]
+  );
   return (
     <RoomHeader
+      destinations={{
+        current: currentDestination(ui.state.drawer, room.nav.page),
+        items: DESTINATIONS,
+        open: openDestination,
+      }}
       home={goDashboard}
       scope={room.scope}
       search={openSearch}
