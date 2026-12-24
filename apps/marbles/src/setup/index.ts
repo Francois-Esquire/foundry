@@ -180,7 +180,6 @@ export async function runNonInteractiveSetup(
     ? await installMarblesSkill({
         homeDir: options.homeDir,
         root: postScaffold.workspace.root,
-        runner: options.runner,
         scope: explicitGlobal ? "global" : "local",
       })
     : undefined;
