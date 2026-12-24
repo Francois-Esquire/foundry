@@ -88,8 +88,9 @@ time on both [`run.sessions`](/marbles/core/runtime/execution) and
 [`workflow.sessions`](/marbles/core/workflows/composition):
 
 ```ts
-import { workflow } from "@foundry.sh/marbles";
+import { agent, workflow } from "@foundry.sh/marbles";
 
+const reviewer = agent({ name: "reviewer", prompt: "Review the diff." });
 const all = workflow.sessions.list();
 const active = workflow.sessions.active();
 const reviewerSessions = workflow.sessions.byAgent(reviewer);

@@ -6,10 +6,11 @@ export default defineMeta({
   pages: [
     "index",
     "get-started",
+    "primitives",
     "concepts",
-    "core",
-    "dashboard",
     "use-cases",
+    "dashboard",
+    "core",
     "reference",
     "contributing",
     "first-release",

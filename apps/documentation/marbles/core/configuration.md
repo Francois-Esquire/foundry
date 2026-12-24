@@ -61,6 +61,8 @@ import { defineConfig } from "@foundry.sh/marbles";
 export default defineConfig({ pool: "review" });
 ```
 
+- To route one step or workflow rather than a whole module, set
+  `.config({ pool: "review" })` on it. A module's `pool` takes precedence.
 - Pool limits must be positive integers or `Infinity`.
 - Suspended runs (`run.ask`) release their pool slot while waiting and reclaim
   one on resume.

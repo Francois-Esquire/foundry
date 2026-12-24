@@ -91,10 +91,10 @@ export const budgetGuard = step("budget-guard").do(async () => {
       name: "team-cap",
       billing: {
         cap: 500,
-        async readSpend({ signal }) {
+        async readSpend(options) {
           const response = await fetch("https://billing.internal/ai-spend", {
             headers: { Authorization: `Bearer ${token}` },
-            signal,
+            signal: options?.signal,
           });
           if (!response.ok) return undefined;
           const data = (await response.json()) as {

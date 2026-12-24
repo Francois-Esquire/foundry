@@ -4,5 +4,5 @@ export default defineMeta({
   collapsed: false,
   display: "flat",
   pages: ["index", "economics", "runs-and-streams"],
-  title: "Dashboard",
+  title: "Dashboard (TUI)",
 });
