@@ -15,6 +15,13 @@
       "when": 1,
       "tag": "0001_v0_0_7",
       "breakpoints": true
+    },
+    {
+      "breakpoints": true,
+      "idx": 2,
+      "tag": "0002_v0_0_10",
+      "version": "6",
+      "when": 2
     }
   ]
 }
