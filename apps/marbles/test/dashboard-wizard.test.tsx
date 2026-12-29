@@ -85,21 +85,27 @@ function hosted(state: HostedWorkspace["state"], error?: string) {
 }
 
 function setupAccess(initial: SetupSnapshot = freshSetup()) {
-  let current = initial;
+  let stored = initial;
+  let cached = initial;
   return {
     hub: {
-      applyDetectedProviders: vi.fn(() => Promise.resolve("Enabled Codex")),
+      applyDetectedProviders: vi.fn(() => {
+        stored = codexEnabled(stored);
+        return Promise.resolve("Enabled Codex");
+      }),
     },
     openSetup: vi.fn(),
     refresh: vi.fn(() => {
-      current = codexEnabled(current);
+      cached = stored;
       return Promise.resolve();
     }),
-    reset: () => {
-      current = initial;
+    setExternal: (next: SetupSnapshot) => {
+      stored = next;
     },
-    setup: () => current,
-  } satisfies WizardSetupAccess & { reset: () => void };
+    setup: () => cached,
+  } satisfies WizardSetupAccess & {
+    setExternal: (next: SetupSnapshot) => void;
+  };
 }
 
 function twoFailures(snapshot: DashboardSnapshot): DashboardSnapshot {
@@ -283,6 +289,122 @@ test("runs an approved proposal through the workspace connection, and only for i
   expect(shown, "nor handed to an agent").not.toContain(SECOND_OPINION);
 });
 
+test("forwards the original run input when rerunning a failed run without putting it in WizardContext", async () => {
+  const input = { url: "https://api.example" };
+  const snapshot: DashboardSnapshot = {
+    ...dashboardSnapshot,
+    runs: dashboardSnapshot.runs.map((run) =>
+      run.id === "run-103" ? { ...run, input } : run
+    ),
+  };
+  const opening = wizardOpening(
+    { runId: "run-103", trigger: "run-failure" },
+    { snapshot }
+  );
+  expect(opening.input, "kept on opening").toEqual(input);
+  expect(opening.context, "kept outside WizardContext").not.toHaveProperty(
+    "run.input"
+  );
+
+  const workspace = connection();
+  const ui = await mount(
+    <GuidedDashboard
+      hosted={hosted("ready")}
+      onClose={close}
+      snapshot={snapshot}
+      wizard={wizardHost(workspace, KNOWLEDGE, setupAccess())}
+    />,
+    { height: 40, width: 120 }
+  );
+  await commandK(ui, "check-api");
+  await press(ui, "W");
+  await frameWith(ui, RUN_AGAIN);
+  await choose(ui, "Starts one new run of");
+  await press(ui, "y");
+  expect(
+    await frameWith(ui, "Started check-api · run run-900"),
+    "outcome"
+  ).toContain("Started check-api · run run-900");
+  expect(
+    workspace.dispatchWorkflow,
+    "dispatched with original input"
+  ).toHaveBeenCalledWith("check-api", input);
+});
+
+test("detects pending approval and question prompts from the feed for suspended runs within their workspace", async () => {
+  const suspendedWith = (
+    mode: "approval" | "question",
+    workspace = { id: "ws-foundry", name: "foundry" }
+  ): DashboardSnapshot => ({
+    ...dashboardSnapshot,
+    feed: [
+      {
+        body: "Approve the deploy?",
+        definition: "docs",
+        id: "feed-suspend",
+        input: { choices: ["approve", "reject"], mode, status: "open" },
+        kind: "input",
+        media: [],
+        posted: "14:34",
+        postedAt: "2026-09-22T14:34:00.000Z",
+        run: "run-104",
+        step: "write",
+        title: "Approve the deploy?",
+        workspace,
+      },
+    ],
+    runs: dashboardSnapshot.runs.map((run) =>
+      run.id === "run-104" ? { ...run, status: "suspended" } : run
+    ),
+  });
+
+  const approvalSnapshot = suspendedWith("approval");
+  const ui = await mount(
+    <GuidedDashboard
+      hosted={hosted("ready")}
+      onClose={close}
+      snapshot={approvalSnapshot}
+      wizard={host()}
+    />,
+    { height: 40, width: 120 }
+  );
+  await commandK(ui, "update-documentation");
+  await press(ui, "W");
+  const frame = await frameWith(ui, "Answer it in Activity");
+  expect(frame, "recognizes suspended approval").toContain(
+    "waiting for your approval"
+  );
+  expect(frame, "offers answering in Activity").toContain(
+    "Answer it in Activity"
+  );
+
+  const questionOpening = wizardOpening(
+    { runId: "run-104", trigger: "run-blocked" },
+    { snapshot: suspendedWith("question") }
+  );
+  expect(
+    questionOpening.context,
+    "recognizes suspended question"
+  ).toMatchObject({
+    kind: "run-blocked",
+    run: { attention: "question" },
+  });
+
+  const otherWorkspaceOpening = wizardOpening(
+    { runId: "run-104", trigger: "run-blocked" },
+    {
+      snapshot: suspendedWith("approval", {
+        id: "ws-handbook",
+        name: "handbook",
+      }),
+    }
+  );
+  expect(
+    otherWorkspaceOpening.context,
+    "ignores open prompts from another workspace"
+  ).not.toHaveProperty("run.attention");
+});
+
 test("asks about the run and step the operator chose, and leaves another workspace's setup out", () => {
   const scene = {
     setup: freshSetup(),
@@ -332,19 +454,21 @@ test("refreshes an open report after a provider is enabled and approves nothing 
     { height: 40, width: 120 }
   );
   await commandK(ui, "wizard");
-  expect(await frameWith(ui, ENABLE_CODEX), "enable offered").toContain(
-    ENABLE_CODEX
+  const firstOpen = await frameWith(ui, ENABLE_CODEX);
+  expect(firstOpen, "enable offered").toContain(ENABLE_CODEX);
+  expect(firstOpen, "no second opinion while workspace failed").not.toContain(
+    SECOND_OPINION
   );
   await press(ui, "ESCAPE");
-  await act(() => access.refresh());
+  access.setExternal(codexEnabled(freshSetup()));
   await commandK(ui, "wizard");
   const reopened = await frameWith(ui, "Why Marbles could not load");
   expect(
     reopened,
-    "setup changed elsewhere is read on reopening"
+    "setup changed elsewhere is refreshed automatically on reopening"
   ).not.toContain(ENABLE_CODEX);
   await press(ui, "ESCAPE");
-  access.reset();
+  access.setExternal(freshSetup());
   await commandK(ui, "wizard");
   expect(await frameWith(ui, ENABLE_CODEX), "offered again").toContain(
     ENABLE_CODEX
@@ -355,7 +479,10 @@ test("refreshes an open report after a provider is enabled and approves nothing 
   expect(access.hub.applyDetectedProviders).toHaveBeenCalledWith("global", [
     "codex",
   ]);
-  expect(access.refresh, "setup read again").toHaveBeenCalledTimes(2);
+  expect(
+    access.refresh,
+    "setup read on opens and after enable"
+  ).toHaveBeenCalledTimes(4);
   const refreshed = ui.captureCharFrame();
   expect(refreshed, "report rebuilt from the new setup").not.toContain(
     ENABLE_CODEX
@@ -382,7 +509,7 @@ test("explains a workspace the daemon failed to load from Command K and help", a
       hosted={hosted("failed", "SyntaxError: Unexpected token in index.ts")}
       onClose={close}
       snapshot={{ ...dashboardSnapshot, runs: [] }}
-      wizard={host()}
+      wizard={wizardHost(connection(), KNOWLEDGE, setupAccess())}
     />,
     { height: 40, width: 120 }
   );
@@ -391,6 +518,10 @@ test("explains a workspace the daemon failed to load from Command K and help", a
   expect(frame, "config error").toContain("Why Marbles could not load");
   expect(frame, "daemon error").toContain("Unexpected token");
   expect(frame, "workspace root").toContain("/repos/foundry");
+  expect(
+    frame,
+    "agent second opinion omitted while workspace is failed"
+  ).not.toContain(SECOND_OPINION);
 
   await press(ui, "ESCAPE");
   expect(ui.captureCharFrame(), "closed").not.toContain(

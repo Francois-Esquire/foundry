@@ -1,5 +1,12 @@
 import { useKeyboard } from "@opentui/react";
-import { type ComponentProps, useCallback, useMemo, useState } from "react";
+import {
+  type ComponentProps,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
+import type { JsonValue } from "~/model/json";
 import type { SetupScope, SetupSection, SetupSnapshot } from "~/setup/types";
 import { type WizardRequest, wizardOpening } from "~/tui/state/wizard";
 import { DashboardView } from "~/tui/views/dashboard";
@@ -10,6 +17,7 @@ import type { WizardEffects } from "~/wizard/proposals";
 export interface WizardHost {
   readonly effects: WizardEffects;
   readonly knowledge: WizardKnowledgeSource;
+  readonly refreshSetup?: () => Promise<void>;
   readonly setup?: () => SetupSnapshot;
 }
 
@@ -22,11 +30,17 @@ const NO_EFFECTS: WizardEffects = {};
 function hosted(
   effects: WizardEffects,
   close: () => void,
-  changed: () => void
+  changed: () => void,
+  ready: boolean,
+  input: JsonValue | undefined
 ): WizardEffects {
-  const { enableProviders, openSetup } = effects;
+  const { askAgent, enableProviders, launch, openSetup, ...rest } = effects;
   return {
-    ...effects,
+    ...rest,
+    ...(ready && askAgent !== undefined ? { askAgent } : {}),
+    ...(ready && launch !== undefined
+      ? { launch: (name: string) => launch(name, input) }
+      : {}),
     ...(enableProviders === undefined
       ? {}
       : {
@@ -71,11 +85,32 @@ export function GuidedDashboard({
     [request, setup, snapshot, workspace]
   );
   const controlled = opening?.controlled === true;
+  const ready = workspace === undefined || workspace.state === "ready";
+  const input = opening?.input;
   const effects = useMemo(
     () =>
-      host && controlled ? hosted(host.effects, close, changed) : NO_EFFECTS,
-    [host, controlled, close, changed]
+      host && controlled
+        ? hosted(host.effects, close, changed, ready, input)
+        : NO_EFFECTS,
+    [host, controlled, close, changed, ready, input]
   );
+  useEffect(() => {
+    if (request === undefined || !controlled || !host?.refreshSetup) {
+      return;
+    }
+    let live = true;
+    host.refreshSetup().then(
+      () => {
+        if (live) {
+          changed();
+        }
+      },
+      () => undefined
+    );
+    return () => {
+      live = false;
+    };
+  }, [host, request, controlled, changed]);
   useKeyboard((key) => {
     if (request !== undefined && key.ctrl && key.name === "c") {
       key.preventDefault();

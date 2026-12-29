@@ -1,3 +1,4 @@
+import type { JsonValue } from "~/model/json";
 import type { StarterKind } from "~/setup/starters";
 import type { SetupScope, SetupSection, SetupSnapshot } from "~/setup/types";
 import type { WizardProposal } from "~/wizard/report";
@@ -21,7 +22,7 @@ export interface WizardEffects {
     providers: readonly string[]
   ) => Promise<string>;
   readonly installSkill?: (scope: SetupScope) => Promise<string>;
-  readonly launch?: (name: string) => Promise<string>;
+  readonly launch?: (name: string, input?: JsonValue) => Promise<string>;
   readonly openSetup?: (section: SetupSection) => void;
 }
 

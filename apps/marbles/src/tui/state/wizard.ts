@@ -1,4 +1,6 @@
-import type { StepSnapshot } from "~/model/dashboard";
+import type { RunSnapshot, StepSnapshot } from "~/model/dashboard";
+import type { JsonValue } from "~/model/json";
+import { type InputAttention, isActive } from "~/model/run-status";
 import type { SetupSnapshot } from "~/setup/types";
 import { runContext, type WizardContext } from "~/wizard/context";
 import { hasFailed, isBlocked } from "./control-room/workflow";
@@ -36,6 +38,7 @@ export interface WizardScene {
 export interface WizardOpening {
   readonly context: WizardContext;
   readonly controlled: boolean;
+  readonly input?: JsonValue;
 }
 
 const FAILED_LOAD = "The workspace failed to load.";
@@ -123,6 +126,31 @@ function runRequestOf(request: WizardRequest): WizardRunContext | undefined {
   }
 }
 
+function feedAttention(
+  run: RunSnapshot,
+  snapshot: DashboardSnapshot
+): InputAttention | undefined {
+  if (run.attention !== undefined || !isActive(run.status)) {
+    return run.attention;
+  }
+  const workspaceId = run.workspace?.id ?? snapshot.workspaceId;
+  let attention: InputAttention | undefined;
+  for (const entry of snapshot.feed) {
+    if (
+      entry.run === run.id &&
+      entry.kind === "input" &&
+      entry.input?.status === "open" &&
+      (workspaceId === undefined || entry.workspace.id === workspaceId)
+    ) {
+      if (entry.input.mode === "approval") {
+        return "approval";
+      }
+      attention = "question";
+    }
+  }
+  return attention;
+}
+
 export function wizardOpening(
   request: WizardRequest,
   scene: WizardScene
@@ -133,12 +161,14 @@ export function wizardOpening(
     return { context: workspaceContext(scene), controlled: true };
   }
   const controlled = !ownedElsewhere(run);
+  const attention = feedAttention(run, scene.snapshot);
   return {
     context: runContext(
-      run,
+      attention === undefined ? run : { ...run, attention },
       controlled ? scene.setup : undefined,
       target.stepId === undefined ? {} : { stepId: target.stepId }
     ),
     controlled,
+    ...(run.input === undefined ? {} : { input: run.input }),
   };
 }

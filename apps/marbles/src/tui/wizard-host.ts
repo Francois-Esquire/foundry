@@ -39,13 +39,18 @@ export function wizardHost(
   return {
     effects: {
       askAgent: connectionAssistant(connection, { knowledge }),
-      async launch(name) {
-        const { runId } = await connection.dispatchWorkflow(name, {});
+      async launch(name, input) {
+        const { runId } = await connection.dispatchWorkflow(
+          name,
+          input === undefined ? {} : input
+        );
         return `Started ${name} · run ${runId}`;
       },
       ...(access === undefined ? {} : setupEffects(access)),
     },
     knowledge,
-    ...(access === undefined ? {} : { setup: access.setup }),
+    ...(access === undefined
+      ? {}
+      : { refreshSetup: access.refresh, setup: access.setup }),
   };
 }
