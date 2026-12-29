@@ -73,7 +73,7 @@ export const docsCommand = defineCommand({
     { command: "docs", summary: "list the bundled docs" },
     {
       command: "docs <topic>",
-      summary: "print one (api, primitives, recipes/software-factory, ...)",
+      summary: "print one (api, patterns, ...)",
     },
   ],
 });

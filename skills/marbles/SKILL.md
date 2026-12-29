@@ -13,20 +13,14 @@ needs it:
 
 | Read | When you need |
 | --- | --- |
-| `references/API.md` | Exact signatures and options, and the export index: every name each entry point exports in this version |
-| `references/primitives.md` | Every primitive by family: what it is for, when to use it, and how it composes |
-| `references/configuration.md` | `defineConfig`, pools, and provider setup |
-| `references/operations.md` | Durability and replay, approvals, and the `marbles` CLI |
-| `references/troubleshooting.md` | A load or runtime error to diagnose |
-| `references/patterns.md` | Worked handoffs, approvals, sessions, sandboxes, and task loops |
-| `references/recipes/*.md` | A complete system to adapt: `software-factory`, `component-factory`, `evaluation`, `skill-evolution`, `codebase-stewardship`, `research-pipeline`, `knowledge-maintenance` |
+| `references/api.md` | Exact signatures, context properties, provider wiring, or CLI commands |
+| `references/patterns.md` | Worked handoffs, approvals, sessions, sandboxes, and task/observer loops |
 
 When the package is installed, `marbles docs` lists the same references and
-`marbles docs <topic>` prints one (`marbles docs api`,
-`marbles docs recipes/software-factory`). The copy inside
-`node_modules/@foundry.sh/marbles` matches the installed version; prefer it to
-documentation online, and check `marbles --version` against this skill's
-`metadata.version` when they may differ.
+`marbles docs <topic>` prints one (`marbles docs api`, `marbles docs patterns`).
+The copy inside `node_modules/@foundry.sh/marbles` matches the installed
+version; prefer it to documentation online, and check `marbles --version`
+against this skill's `metadata.version` when they may differ.
 
 ## The mental model
 
@@ -154,8 +148,9 @@ Work in this order so config, types, and exports stay clean:
    `workflow("name").input(schema).do(async (input) => ...)` that awaits steps
    (`await step("Read diff", () => ...)`). These are the only two ways to
    write a workflow. In a chain, a step with no `.input(schema)` receives the
-   previous stage's result. `references/API.md` ("`workflow`") has the rules
-   and `references/patterns.md` has a worked example of each form.
+   previous stage's result. `references/api.md` ("`workflow` and composition")
+   has the rules and `references/patterns.md` has a worked example of each
+   form.
 6. **Export triggers and observers.**
    Export `schedule(...)`, `monitor(...)`, and `observe(...)` constants at top
    level. A monitor launches what `.do(...)` is given, as `schedule(...)` does

@@ -35,7 +35,7 @@ Keep workspace-wide settings in `index.ts`, reusable non-registered helpers in
 └── release.ts        # export default defineConfig({ pool: "deploy" }) + exported workflows/triggers
 ```
 
-`API.md` ("Configuration") has the `index.ts` fields and an example.
+`api.md` ("Workspace Config") has the `index.ts` fields and an example.
 
 ---
 
@@ -95,7 +95,8 @@ export const prCommentBody = workflow("pr-comment-body")
   });
 ```
 
-`API.md` ("`workflow`") lists the full rules for what each stage receives.
+`api.md` ("`workflow` and composition") lists the full rules for what each stage
+receives.
 
 ---
 

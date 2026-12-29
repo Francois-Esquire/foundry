@@ -3,10 +3,8 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   realpathSync,
-  renameSync,
   rmSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -106,13 +104,6 @@ export type InstallMarblesSkillOptions = InstallSkillOptions &
     | { readonly root?: string; readonly scope: "global" }
   );
 
-interface Placement {
-  backup?: string;
-  readonly path: string;
-  placed: boolean;
-  readonly staged: string;
-}
-
 function inside(path: string, root: string): boolean {
   return path === root || path.startsWith(`${root}${sep}`);
 }
@@ -131,75 +122,8 @@ function escapingPath(base: string, destination: string): string | undefined {
   }
 }
 
-function stage(source: string, paths: readonly string[]): Placement[] {
-  const placements: Placement[] = [];
-  try {
-    for (const path of paths) {
-      mkdirSync(dirname(path), { recursive: true });
-      const staged = mkdtempSync(join(dirname(path), ".marbles-skill-"));
-      placements.push({ path, placed: false, staged });
-      cpSync(source, staged, { recursive: true });
-    }
-    return placements;
-  } catch (error) {
-    for (const { staged } of placements) {
-      rmSync(staged, { force: true, recursive: true });
-    }
-    throw error;
-  }
-}
-
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function restore(placement: Placement): void {
-  if (placement.placed) {
-    rmSync(placement.path, { force: true, recursive: true });
-  }
-  if (placement.backup !== undefined) {
-    renameSync(placement.backup, placement.path);
-  }
-  rmSync(placement.staged, { force: true, recursive: true });
-}
-
-function restoreAll(placements: readonly Placement[]): unknown[] {
-  return [...placements].reverse().flatMap((placement) => {
-    try {
-      restore(placement);
-      return [];
-    } catch (failure) {
-      return [failure];
-    }
-  });
-}
-
-function swap(placements: readonly Placement[]): void {
-  try {
-    for (const placement of placements) {
-      if (lstatSync(placement.path, { throwIfNoEntry: false }) !== undefined) {
-        const backup = `${placement.staged}-previous`;
-        renameSync(placement.path, backup);
-        placement.backup = backup;
-      }
-      renameSync(placement.staged, placement.path);
-      placement.placed = true;
-    }
-  } catch (error) {
-    const failures = restoreAll(placements);
-    if (failures.length > 0) {
-      throw new Error(
-        `${messageOf(error)}; restoring the previous skill also failed: ${failures.map(messageOf).join("; ")}`,
-        { cause: error }
-      );
-    }
-    throw error;
-  }
-  for (const { backup } of placements) {
-    if (backup !== undefined) {
-      rmSync(backup, { force: true, recursive: true });
-    }
-  }
 }
 
 function installBundledSkill(
@@ -246,7 +170,11 @@ function installBundledSkill(
         `Refusing to install through ${escaping}, which leads outside ${base}.`
       );
     }
-    swap(stage(source, paths));
+    for (const path of paths) {
+      mkdirSync(dirname(path), { recursive: true });
+      rmSync(path, { force: true, recursive: true });
+      cpSync(source, path, { recursive: true });
+    }
   } catch (error) {
     return result(false, messageOf(error));
   }

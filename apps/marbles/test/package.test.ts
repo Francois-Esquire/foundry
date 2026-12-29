@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -900,3 +901,72 @@ if (vercelProvider.id !== vercel.id) throw new Error("defineProvider returns its
     rmSync(consumer, { force: true, recursive: true });
   }
 }, 180_000);
+
+test("the tarball includes bundled docs and skill that work offline", async () => {
+  const consumer = mkdtempSync(join(tmpdir(), "marbles-knowledge-pkg-"));
+  try {
+    const { archive, installed } = await installPackedConsumer(
+      consumer,
+      "marbles-knowledge-consumer"
+    );
+    const packed = run("tar", ["-tzf", archive], consumer)
+      .trim()
+      .split("\n")
+      .map((entry) => entry.replace("package/", ""));
+    expect(packed, "bundled knowledge files").toEqual(
+      expect.arrayContaining([
+        "llms.txt",
+        "skills/marbles/SKILL.md",
+        "skills/marbles/references/api.md",
+        "skills/marbles/references/patterns.md",
+      ])
+    );
+
+    const { version } = JSON.parse(
+      readFileSync(join(installed, "package.json"), "utf8")
+    ) as { version: string };
+    expect(
+      readFileSync(join(installed, "llms.txt"), "utf8"),
+      "index version"
+    ).toContain(`# @foundry.sh/marbles ${version}\n`);
+    const bundledSkill = readFileSync(
+      join(installed, "skills/marbles/SKILL.md"),
+      "utf8"
+    );
+    expect(bundledSkill, "skill version").toContain(
+      `metadata:\n  version: "${version}"`
+    );
+
+    const cli = join(consumer, "node_modules/.bin/marbles");
+    const home = testHome();
+    const env = {
+      ...home.env,
+      HOME: home.path,
+      PATH: dirname(process.execPath),
+    };
+    const marbles = (...args: string[]) => run(cli, args, consumer, env);
+
+    const listing = marbles("docs");
+    expect(listing, "docs listing").toContain(`Marbles ${version} docs`);
+    expect(listing, "lists api").toContain("  api ");
+    expect(listing, "lists patterns").toContain("  patterns ");
+    expect(marbles("docs", "api"), "docs api").toContain(
+      "# Marbles Authoring API Reference"
+    );
+    expect(marbles("skill"), "skill").toContain(`marbles skill ${version}:`);
+    expect(marbles("skill", "path").trim(), "skill path").toBe(
+      realpathSync(join(installed, "skills/marbles/SKILL.md"))
+    );
+    expect(marbles("skill", "install"), "local skill install").toContain(
+      `Installed marbles skill ${version} (local)`
+    );
+    for (const folder of [".agents", ".claude"]) {
+      expect(
+        readFileSync(join(consumer, folder, "skills/marbles/SKILL.md"), "utf8"),
+        `${folder} installed copy`
+      ).toBe(bundledSkill);
+    }
+  } finally {
+    rmSync(consumer, { force: true, recursive: true });
+  }
+}, 120_000);

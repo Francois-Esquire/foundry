@@ -5,17 +5,13 @@ import { fileURLToPath } from "node:url";
 const PACKAGE_NAME = "@foundry.sh/marbles";
 const SKILL_DIRECTORY = join("skills", "marbles");
 const INDEXED_DOC =
-  /^- \[(.+?)\]\(skills\/marbles\/references\/(.+?)\.md\): (.+)$/gm;
+  /^- \[(.+?)\]\(skills\/marbles\/references\/(.+?)\.md\)(?::\s*(.+))?$/gm;
 const FRONTMATTER = /^---\n([\s\S]*?)\n---\n/;
 const FIELD = /^(\s*)([\w-]+):\s*(.*)$/;
 const QUOTED = /^(["'])(.*)\1$/;
 
-type BundledDocKind = "recipe" | "reference";
-
 export interface BundledDoc {
-  readonly kind: BundledDocKind;
   readonly path: string;
-  readonly summary: string;
   readonly title: string;
   readonly topic: string;
 }
@@ -153,10 +149,8 @@ export function readSkill(root = resolvePackageRoot()): BundledSkill {
 export function listDocs(root = resolvePackageRoot()): BundledDoc[] {
   const references = join(root, SKILL_DIRECTORY, "references");
   return [...readLlmsIndex(root).matchAll(INDEXED_DOC)].map(
-    ([, title = "", file = "", summary = ""]) => ({
-      kind: file.startsWith("recipes/") ? "recipe" : "reference",
+    ([, title = "", file = ""]) => ({
       path: join(references, `${file}.md`),
-      summary,
       title,
       topic: file.toLowerCase(),
     })
