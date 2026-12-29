@@ -164,7 +164,17 @@ function compilerOptions(): ts.CompilerOptions {
     ts.sys,
     dirname(marblesConfig)
   );
-  return { ...options, noEmit: true, noUnusedLocals: false };
+  return {
+    ...options,
+    noEmit: true,
+    noUnusedLocals: false,
+    paths: {
+      "@foundry.sh/marbles/sdk": [
+        resolve(repository, "apps/marbles/src/entries/sdk.ts"),
+      ],
+      ...options.paths,
+    },
+  };
 }
 
 function directoriesOf(files: Iterable<string>): Set<string> {
