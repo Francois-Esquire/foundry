@@ -14,12 +14,12 @@ needs it:
 | Read | When you need |
 | --- | --- |
 | `references/API.md` | Exact signatures and options, and the export index: every name each entry point exports in this version |
-| `references/primitives.md` | How workflows, triggers, runtime, agents, environments, tasks, and artifacts fit together |
+| `references/primitives.md` | Every primitive by family: what it is for, when to use it, and how it composes |
 | `references/configuration.md` | `defineConfig`, pools, and provider setup |
 | `references/operations.md` | Durability and replay, approvals, and the `marbles` CLI |
 | `references/troubleshooting.md` | A load or runtime error to diagnose |
 | `references/patterns.md` | Worked handoffs, approvals, sessions, sandboxes, and task loops |
-| `references/recipes/*.md` | A complete automation to adapt: `software-factory`, `component-factory`, `evaluation`, `skill-evolution` |
+| `references/recipes/*.md` | A complete system to adapt: `software-factory`, `component-factory`, `evaluation`, `skill-evolution`, `codebase-stewardship`, `research-pipeline`, `knowledge-maintenance` |
 
 When the package is installed, `marbles docs` lists the same references and
 `marbles docs <topic>` prints one (`marbles docs api`,

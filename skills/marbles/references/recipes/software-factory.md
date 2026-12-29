@@ -99,12 +99,44 @@ export default defineConfig({ pools: { default: 2 } });
 A delivery suspended on its approval releases its pool slot until resumed. See
 [Concurrency pools](../configuration.md#concurrency-pools).
 
+### Watch it, decide, recover
+
+- **Observe.** Each task shows its status, attempts, last findings, and pull
+  request in the dashboard. Every verification writes the **Factory
+  verification** artifact and posts a Feed entry naming the task and commit.
+  `run.get(id)` traces any run back to its task through its input.
+- **Decide.** A person makes two decisions: what goes into the backlog, and
+  whether a verified commit ships. The [delivery
+  approval](#approve-and-deliver) names the branch, the
+  commit, and the evidence version, and the ship step refuses to push if the
+  branch moved after approval. Declining sends the task back with your note.
+- **Recover.** Failed verification sends the task back with its findings, up
+  to three attempts; after that it is tagged `needs-owner` for a person. A run
+  that fails or is cancelled is flagged the same way by `factory-failures`.
+  Keys on `run.enqueue` mean a retried observer never starts the same attempt
+  or delivery twice, and a pending approval survives restarts. See
+  [Close the loop](#close-the-loop).
+
+### Compared with the Field Notes ranch
+
+The [Field Notes](https://foundry.sh/field-notes/) handbook builds the same
+pipeline one decision at a time and calls it a ranch. Its finished version is
+stricter than this guide in four places. Make the same changes here once the
+basic factory works:
+
+| Field Notes | This guide | To match it |
+| --- | --- | --- |
+| Lint, typecheck, and tests run in order on the commit, and a failure means no model is called. | Tests and review run in parallel. | Run the tests first in `factory-verify` and call the reviewer only when they pass. |
+| Two reviewers from two vendors review what passed the checks. | One reviewer. | Add a second reviewer with another `provider` and keep only findings on files the commit changed. |
+| The dispatcher caps changes in flight at four, and builds run in their own pool of two. | The pool limit caps concurrent runs. | Count `active` tasks before dispatching, and set `.config({ pool })` on the change workflow. |
+| The dispatcher claims a task, then enqueues with the claimed revision in the key. | It enqueues, then claims. | Claim first and enqueue only when the claim succeeds. |
+
 ### Where to grow it
 
 The factory is a starting point. Add a [docs drift
 watcher](https://francois-esquire.github.io/foundry/marbles/use-cases/docs-drift) or a [release
 patrol](https://francois-esquire.github.io/foundry/marbles/use-cases/release-patrol) that tags its tasks `factory`.
-Run [evaluations](evaluation.md#evaluations) before changing the
+Run [evaluations](https://francois-esquire.github.io/foundry/marbles/use-cases/evaluations) before changing the
 builder's or reviewer's prompts and skills. Keep separate records for an
 issue, a review, and an evaluation trial, and link them by task id, commit,
 and artifact version.

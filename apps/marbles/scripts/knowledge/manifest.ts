@@ -49,17 +49,9 @@ export const GENERATED_REFERENCES: readonly GeneratedReference[] = [
   },
   {
     file: "references/primitives.md",
-    sources: [
-      "core/workflows/index.md",
-      "core/triggers/index.md",
-      "core/runtime/index.md",
-      "core/agents/index.md",
-      "core/environments/index.md",
-      "core/tasks.md",
-      "core/artifacts.md",
-    ],
+    sources: ["primitives.md"],
     summary:
-      "The programming model: workflows, triggers, runtime, agents, environments, tasks, and artifacts",
+      "Every primitive by family: what it is for, when to use it, how it composes, and a minimal example",
     title: "Primitives",
   },
   {
@@ -100,34 +92,45 @@ export const GENERATED_REFERENCES: readonly GeneratedReference[] = [
   },
   {
     file: "references/recipes/component-factory.md",
-    sources: [
-      "use-cases/design/index.md",
-      "use-cases/design/wireframes.md",
-      "use-cases/design/iterate.md",
-      "use-cases/design/deliver.md",
-      "use-cases/design/sync.md",
-    ],
+    sources: ["use-cases/component-factory.md"],
     summary:
-      "Take a component from brief and wireframes through iterations, token sync, and handoff",
+      "Build UI components that pass visual, accessibility, and design-system checks before anyone reviews them",
     title: "Recipe: Component Factory",
   },
   {
     file: "references/recipes/evaluation.md",
-    sources: [
-      "use-cases/evaluations/index.md",
-      "use-cases/evaluations/compare.md",
-      "use-cases/evaluations/watch.md",
-    ],
+    sources: ["use-cases/evaluations/pipeline.md"],
     summary:
-      "Compare models, harnesses, and prompts on recorded cases with preserved evidence",
-    title: "Recipe: Evaluation",
+      "Know whether a model, prompt, agent, or workflow change made results better or worse",
+    title: "Recipe: Evaluation Pipelines",
   },
   {
     file: "references/recipes/skill-evolution.md",
-    sources: ["use-cases/evaluations/skills.md"],
+    sources: ["use-cases/skill-evolution.md"],
     summary:
-      "Test handwritten and agent-written skills and iterate from failures",
+      "Improve agent skills from real failures, measured and approved before agents use them",
     title: "Recipe: Skill Evolution",
+  },
+  {
+    file: "references/recipes/codebase-stewardship.md",
+    sources: ["use-cases/codebase-stewardship.md"],
+    summary:
+      "Watch dependency drift, dead code, and architecture decay and turn findings into tasks",
+    title: "Recipe: Codebase Stewardship",
+  },
+  {
+    file: "references/recipes/research-pipeline.md",
+    sources: ["use-cases/research-pipeline.md"],
+    summary:
+      "Run recurring research that cites its sources and reports what changed since last time",
+    title: "Recipe: Research Pipelines",
+  },
+  {
+    file: "references/recipes/knowledge-maintenance.md",
+    sources: ["use-cases/knowledge-maintenance.md"],
+    summary:
+      "Keep documentation, links, and team knowledge in step with the code",
+    title: "Recipe: Knowledge Maintenance",
   },
 ];
 
