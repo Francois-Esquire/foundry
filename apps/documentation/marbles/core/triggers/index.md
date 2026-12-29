@@ -23,11 +23,22 @@ Unexported schedules, monitors, and observers are never registered and produce a
 load warning in `marbles list`:
 
 ```ts
-import { monitor, observe, run, schedule } from "@foundry.sh/marbles";
+import { feed, monitor, observe, run, schedule, step } from "@foundry.sh/marbles";
+
+export const audit = step("audit").exec("bun run lint");
 
 export const nightly = schedule(audit).at({ hour: 2 });
-export const docsWatch = monitor("docs/**/*.md").name("docs").every("5m").do(handleDocs);
-export const onFailure = observe(run, handleFailure, { types: ["run.failed"] });
+export const docsWatch = monitor("docs/**/*.md")
+  .name("docs")
+  .every("5m")
+  .do(async () => {
+    await run.enqueue(audit);
+  });
+export const onFailure = observe(
+  run,
+  (event) => feed.log.warn(`Run ${event.data.runId} failed`),
+  { types: ["run.failed"] }
+);
 ```
 
 ## How triggers connect to the daemon

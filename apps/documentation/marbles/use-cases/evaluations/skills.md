@@ -72,13 +72,13 @@ when the evaluation requires them.
 
 ## Capture the skill you actually tested
 
-The step reads `SKILL.md` when the run starts and constructs a `defineSkill`
-from those bytes. The [skill resolver](https://github.com/Francois-Esquire/foundry/blob/main/apps/marbles/src/lib/managers/skills.ts)
+The step reads `SKILL.md` when the run starts and passes those bytes to the
+agent as an inline skill, `skills: [{ manifest }]`. The [skill resolver](https://github.com/Francois-Esquire/foundry/blob/main/apps/marbles/src/lib/managers/skills.ts)
 caches content-backed skills by their contents. This avoids reusing a stale
 directory-based skill after a file edit.
 
 The example tests a single-file skill. For a skill with scripts or references,
-capture those files too and pass them as `defineSkill({ manifest, files })`.
+capture those files too and pass them as `skills.define({ manifest, files })`.
 Hash and retain the whole set. Alternatively, start a fresh process that loads
 the pinned directory. Recreating `skills.none().add(path)` in a running host
 does not refresh its cached directory recipe.

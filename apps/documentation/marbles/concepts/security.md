@@ -47,9 +47,9 @@ sandboxes per workflow or across the workspace.
 
 ## Layer 3: lock down agent tools in sandboxes
 
-For sandbox sessions, restrict which tools an agent can call with a harness
-permission `profile` (host sessions rely on the installed CLI's own
-permissions and reject `profile`):
+Restrict which tools an agent can call with a harness permission `profile`.
+It applies to sandbox and host sessions alike, and a step or workflow can set
+one for every session it opens with `.config({ profile })`:
 
 ```ts
 const session = await coder.session({

@@ -109,24 +109,28 @@ work runs; that output is separate from the run's recovery snapshot.
 
 ## Use resources directly
 
-This excerpt assumes the `engine` above and configured model and
+This function takes the `engine` above, with configured model and
 container providers. The managers a step body gets as `agents`, `workspaces`, `sandboxes`, and
 `artifacts` are on the engine too, with the same methods, and work without a
 run and before `start()`:
 
 ```ts
 import { agent, artifact } from "@foundry.sh/marbles";
+import type { Engine } from "@foundry.sh/marbles/lib";
 
 const reviewer = agent({ prompt: "Review the diff." });
 const report = artifact({ name: "review", type: "text/markdown" });
 
-const repo = await engine.workspaces.load({ path: "/path/to/repo" });
-const session = await engine.agents.session(reviewer, { cwd: repo.root });
-const reply = await session.generate("Review this.");
-const box = await engine.sandboxes.start({ image: "oven/bun:1-slim" });
-await engine.artifacts.write(report, {
-  "report.md": reply.text,
-});
+export async function reviewRepository(engine: Engine, path: string) {
+  const repo = await engine.workspaces.load({ path });
+  const session = await engine.agents.session(reviewer, { cwd: repo.root });
+  const reply = await session.generate("Review this.");
+  const box = await engine.sandboxes.start({ image: "oven/bun:1-slim" });
+  await engine.artifacts.write(report, {
+    "report.md": reply.text,
+  });
+  return box;
+}
 ```
 
 Inside a step these calls are tied to the step: they replay to the same

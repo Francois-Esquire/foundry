@@ -16,8 +16,9 @@ and retrying a failed attempt.
 
 | Session kind | Options |
 | --- | --- |
-| Host | `cwd`, `session`, `maxTurns`; credentials and tool configuration belong to the installed CLI. |
-| Sandbox | `sandbox`, `session`, `profile`, `authority`, `question`, `apiKey`, `oauthToken`. A sandbox selects its working directory through its mounts; `cwd` is not accepted. |
+| Both | `session`, `profile`, `authority`, `question`, `runtimeMode`, `compaction`, `allowHandoff`. |
+| Host | `cwd`, `maxTurns`, `authorization`; credentials belong to the installed CLI. |
+| Sandbox | `sandbox`, `apiKey`, `oauthToken`. A sandbox selects its working directory through its mounts; `cwd` is not accepted. |
 
 `session` is an existing `Session` or its serializable `SessionRef`.
 Native CLI sessions manage their own compaction and reject an explicit
@@ -135,8 +136,9 @@ Embedding hosts register network providers on the `Models` they hand the
 engine.
 These use the built-in coding loop with scoped guest tools, a step limit, and
 compaction. The existing OpenAI-compatible gateway provider also supports
-OpenRouter configuration. Legacy sessions without `sandbox` retain their prior
-execution path; new profiles and credential options require a sandbox.
+OpenRouter configuration. Sessions without `sandbox` keep the host execution
+path; they accept a permission `profile` like sandbox sessions, but the
+`apiKey` and `oauthToken` credential options require a sandbox.
 
 ## Child agents and automation
 
