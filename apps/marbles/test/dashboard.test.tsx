@@ -163,7 +163,6 @@ test("keyboard selection inspects nested steps and a failed run", async () => {
   await press(ui, "ESCAPE");
   await press(ui, "ESCAPE");
   await press(ui, "3");
-  await press(ui, "ARROW_DOWN");
   await press(ui, "RETURN");
   await press(ui, "o");
   expect(ui.captureCharFrame()).toMatch(FAILED_RUN);
@@ -429,7 +428,6 @@ test("run map navigates to active and failed steps", async () => {
   await press(ui, "ESCAPE");
   await press(ui, "ESCAPE");
   await press(ui, "3");
-  await press(ui, "ARROW_DOWN");
   await press(ui, "RETURN");
   await press(ui, "RETURN");
   await press(ui, "o");
@@ -442,7 +440,7 @@ test("catalog run filters remain explicit and can be cleared", async () => {
   await press(ui, "C");
   await click(ui, "trigger:docs-monitor");
   await press(ui, "f");
-  expect(ui.captureCharFrame()).toContain("Work   /   trigger: update-docs");
+  expect(ui.captureCharFrame()).toContain("Runs   /   trigger: update-docs");
   expect(ui.captureCharFrame()).not.toContain("run-103");
   await press(ui, "x");
   expect(ui.captureCharFrame()).not.toContain("trigger: update-docs");
@@ -563,6 +561,7 @@ test("short terminals can page the inspector and changing tabs resets its scroll
   }
   const ui = await render(snapshot, 120, 24);
   await press(ui, "3");
+  await press(ui, "ARROW_DOWN");
   await press(ui, "RETURN");
   await press(ui, "]");
   await press(ui, "]");
@@ -636,7 +635,7 @@ test("Marbles remains visible and its details return to the same panel", async (
   await press(ui, "ARROW_DOWN");
   expect(ui.captureCharFrame()).toContain("[step] check-api");
   await press(ui, "3");
-  expect(ui.captureCharFrame()).toContain("Work");
+  expect(ui.captureCharFrame()).toContain("Runs");
   await press(ui, "2");
   expect(ui.captureCharFrame()).toContain("› [step] check-api");
 });
@@ -670,12 +669,12 @@ test("Triggers searches both kinds and remembers selection when returning from M
   expect(ui.captureCharFrame()).toMatch(TARGET_NAME);
 });
 
-test("Marbles filtering opens the filtered runs on Work and returns to the catalog", async () => {
+test("Marbles filtering opens the filtered runs on Runs and returns to the catalog", async () => {
   const ui = await render();
   await press(ui, "2");
   await press(ui, "f");
   const frame = ui.captureCharFrame();
-  expect(frame).toContain("Work   /   definition: update-documentation");
+  expect(frame).toContain("Runs   /   definition: update-documentation");
   expect(frame).toContain("run-104");
   expect(frame).not.toContain("run-103");
   await press(ui, "2");

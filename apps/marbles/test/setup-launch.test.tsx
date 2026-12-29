@@ -205,7 +205,7 @@ test("a no-argument catalog launch starts once, returns home and clears filters"
   await flush();
   await key("2");
   await key("f");
-  expect(ui.captureCharFrame()).toContain("Work   /   definition: summary");
+  expect(ui.captureCharFrame()).toContain("Runs   /   definition: summary");
   await key("2");
   await key("enter");
   await click("catalog:launch");
@@ -215,7 +215,7 @@ test("a no-argument catalog launch starts once, returns home and clears filters"
   await flush();
   expect(ui.captureCharFrame()).toContain("This run is no longer available");
   await key("escape");
-  expect(ui.captureCharFrame()).toContain("Work");
+  expect(ui.captureCharFrame()).toContain("Runs");
   expect(ui.captureCharFrame()).not.toContain("definition: summary");
 });
 
@@ -360,7 +360,7 @@ test("launch errors preserve typed arguments and pending submissions cannot dupl
   await flush();
   expect(ui.captureCharFrame()).toContain("Details");
   await key("escape");
-  expect(ui.captureCharFrame()).toContain("Work");
+  expect(ui.captureCharFrame()).toContain("Runs");
 });
 
 test("short setup forms scroll keyboard focus to their submit action", async () => {

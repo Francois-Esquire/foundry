@@ -4,7 +4,8 @@ import {
   Detail,
   RoomHeader,
 } from "~/components/blocks/control-room/shell";
-import { pageRows, searchRows } from "~/tui/state/control-room/pages";
+import { pageRows } from "~/tui/state/control-room/pages";
+import { type MenuSources, searchRows } from "~/tui/state/control-room/search";
 import {
   resources,
   controlSnapshot as snapshot,
@@ -19,29 +20,19 @@ export default defineStories({
   title: "Blocks/Room Shell",
 });
 
-const defaultMatches = searchRows(
-  { query: "" },
+const sources: MenuSources = {
+  global: false,
+  hasWizard: false,
+  inventory: resources,
   snapshot,
-  false,
-  workspaceSummaries,
-  resources
-);
+  workspaces: workspaceSummaries,
+};
 
-const filteredMatches = searchRows(
-  { query: "doc" },
-  snapshot,
-  false,
-  workspaceSummaries,
-  resources
-);
+const defaultMatches = searchRows({ query: "" }, sources);
 
-const scopeMatches = searchRows(
-  { query: "", scopes: true },
-  snapshot,
-  false,
-  workspaceSummaries,
-  resources
-);
+const filteredMatches = searchRows({ query: "doc" }, sources);
+
+const scopeMatches = searchRows({ query: "", scopes: true }, sources);
 
 const detailItem =
   pageRows("activity", snapshot, false, [])[1] ??

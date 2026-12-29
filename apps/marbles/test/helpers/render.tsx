@@ -1,3 +1,4 @@
+import type { Renderable } from "@opentui/core";
 import { testRender } from "@opentui/react/test-utils";
 import { sleep } from "bun";
 import type { ReactNode } from "react";
@@ -67,4 +68,21 @@ export async function frameWith(ui: Rendered, text: string): Promise<string> {
     }
     await sleep(25);
   }
+}
+
+export function listedRows(ui: Rendered, prefix: string): string[] {
+  const lines = ui.captureCharFrame().split("\n");
+  const rows: Renderable[] = [];
+  const visit = (node: Renderable) => {
+    if (node.id.startsWith(`${prefix}:`)) {
+      rows.push(node);
+    }
+    for (const child of node.getChildren()) {
+      visit(child);
+    }
+  };
+  visit(ui.renderer.root);
+  return rows
+    .toSorted((a, b) => a.y - b.y)
+    .map((row) => (lines[row.y] ?? "").slice(row.x, row.x + row.width).trim());
 }

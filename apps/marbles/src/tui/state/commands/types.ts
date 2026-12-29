@@ -18,6 +18,7 @@ import {
 import type { OperatingLogEntry } from "../operating-model";
 import type { RunActions } from "../run-actions";
 import type { AnswerState, FeedState } from "../use-feed";
+import type { WizardOpener } from "../wizard";
 
 export interface KeyPress {
   readonly ctrl?: boolean;
@@ -70,6 +71,7 @@ export interface CommandContext {
   };
   readonly snapshotWorkspaceId?: string;
   readonly state: DashboardState;
+  readonly wizard?: WizardOpener;
   readonly workspaces: {
     readonly everywhere: boolean;
     readonly ids: readonly string[];
@@ -98,6 +100,7 @@ export const SECTIONS = [
   "Anywhere",
   "Dashboard",
   "Run controls",
+  "Wizard",
   "Logs",
   "Feed",
   "Settings",
@@ -112,6 +115,8 @@ export interface HintItem {
   readonly priority?: boolean;
 }
 
+export type Capability = "wizard";
+
 interface Described {
   readonly allowModified?: boolean;
   readonly help?: string;
@@ -120,6 +125,7 @@ interface Described {
   readonly lasting?: boolean;
   readonly preventDefault?: boolean;
   readonly priority?: boolean | ((context: CommandContext) => boolean);
+  readonly requires?: Capability;
   readonly section: Section;
 }
 

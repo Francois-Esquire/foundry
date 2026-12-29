@@ -162,7 +162,7 @@ function roomOpen(
   if (target.kind === "page") {
     return roomGo(state, snapshot, target.page, ops, returnMenu);
   }
-  if (target.kind === "scope") {
+  if (target.kind === "scope" || target.kind === "action") {
     return { ...state, room: { ...room, menu: undefined } };
   }
   const nextRoom: Navigation = {

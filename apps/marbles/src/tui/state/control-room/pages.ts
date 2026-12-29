@@ -1,27 +1,21 @@
-import type { WorkspaceSummary } from "~/model/connection";
 import type { DashboardSnapshot } from "~/model/dashboard";
-import { flattenSteps, runSelection } from "../dashboard-model";
-import { workspaceRows } from "../dashboard-rows";
 import { type CatalogSelection, scopedRuns } from "../dashboard-tree";
-import { nextSchedule, operatingStats } from "../operating-model";
+import { nextSchedule } from "../operating-model";
 import { costCell, tokensLabel } from "../usage-format";
+import { triageRuns } from "./attention";
 import type { InventoryItem, InventoryKind } from "./inventory";
-import type { Page, Search } from "./navigation";
+import type { Page } from "./navigation";
 import {
   activityRows,
   agentRows,
-  buildRow,
   comparisonRows,
   costRows,
   definitionItemRows,
   horizonRows,
   insightRows,
-  inspectRow,
   inventoryRows,
-  postRows,
   projects,
   type RoomRow,
-  runRow,
   runSpendRows,
   usageRows,
   workRows,
@@ -54,9 +48,12 @@ export interface PageProjection {
 
 export interface PageSpec {
   readonly clearFiltersOnEnter?: boolean;
+  readonly description: string;
   readonly inventory?: InventoryKind;
   readonly label: string;
   readonly listShortcut?: string;
+  readonly parent?: Page;
+  readonly primary?: true;
   readonly project?: (input: PageProjectInput) => PageProjection;
   readonly related?: Page;
   readonly ribbon?: boolean;
@@ -94,11 +91,15 @@ export const PAGE_ORDER: readonly Page[] = [
 
 export const PAGES: Readonly<Record<Page, PageSpec>> = {
   accounts: {
+    description: "Provider limits, quotas, plans and model prices",
     label: "Provider accounts & limits",
+    parent: "usage",
     surface: { kind: "view", view: "providers" },
   },
   activity: {
+    description: "Posts, results, approvals and questions",
     label: "Activity",
+    parent: "dashboard",
     project: ({ global, section, snapshot }) => ({
       rows: activityRows(snapshot, global, section),
       summary: "",
@@ -107,20 +108,24 @@ export const PAGES: Readonly<Record<Page, PageSpec>> = {
     surface: { kind: "room" },
   },
   agents: {
+    description: "Registered agents, sessions and their usage",
     inventory: "agents",
     label: "Agent coverage",
+    parent: "logs",
     project: ({ inventory, snapshot }) => ({
       rows: agentRows(snapshot, inventory),
       summary: liveResources(snapshot),
     }),
-    related: "infrastructure",
+    related: "logs",
     surface: { kind: "room" },
     title: ({ workspace }) =>
       `Agent coverage   /   registration and usage · ${workspace}`,
   },
   artifacts: {
+    description: "Files, reports and media that runs produced",
     inventory: "artifacts",
     label: "Artifacts",
+    parent: "library",
     project: ({ inventory, snapshot }) => {
       const ready = inventory.filter(
         (item) => item.kind === "Artifact" && item.status === "ready"
@@ -130,21 +135,28 @@ export const PAGES: Readonly<Record<Page, PageSpec>> = {
         summary: `${ready} ready   ·   ${snapshot.workspace}`,
       };
     },
+    related: "library",
     surface: { kind: "room" },
     title: ({ workspace }) => `Artifacts   /   ${workspace}`,
   },
   breakdown: {
+    description: "Tokens and cost for every workflow and agent",
     label: "Run usage breakdown",
     listShortcut: "u",
+    parent: "usage",
     surface: { kind: "breakdown" },
   },
   catalog: {
+    description: "Triggers, workflow and step definitions",
     label: "Catalog & triggers",
+    parent: "library",
     shortcut: "c",
     surface: { kind: "view", view: "catalog" },
   },
   compare: {
+    description: "Consecutive runs of the same workflow side by side",
     label: "Compare runs",
+    parent: "work",
     project: ({ snapshot }) => ({
       rows: comparisonRows(snapshot),
       summary:
@@ -154,7 +166,9 @@ export const PAGES: Readonly<Record<Page, PageSpec>> = {
     surface: { kind: "room" },
   },
   costs: {
+    description: "Spend ranked by workflow",
     label: "Cost drivers",
+    parent: "usage",
     project: ({ snapshot }) => ({
       rows: costRows(snapshot),
       summary: "Share of ranked USD spend · highest cost first",
@@ -166,7 +180,9 @@ export const PAGES: Readonly<Record<Page, PageSpec>> = {
       `Cost drivers   /   ranked USD spend · ${workspace}`,
   },
   dashboard: {
+    description: "Overview, activity and what is in progress",
     label: "Dashboard",
+    primary: true,
     project: ({ global, section, snapshot }) => ({
       rows: activityRows(snapshot, global, section),
       summary: "",
@@ -175,11 +191,15 @@ export const PAGES: Readonly<Record<Page, PageSpec>> = {
     surface: { kind: "room" },
   },
   feed: {
+    description: "Read and answer posts from runs",
     label: "Feed reader",
+    parent: "dashboard",
     surface: { kind: "view", view: "feed" },
   },
   horizon: {
+    description: "Upcoming schedules and monitors",
     label: "Horizon",
+    parent: "library",
     project: ({ snapshot }) => {
       const { triggers } = snapshot;
       const next = nextSchedule(triggers);
@@ -198,8 +218,10 @@ export const PAGES: Readonly<Record<Page, PageSpec>> = {
     surface: { kind: "room" },
   },
   infrastructure: {
+    description: "Sandboxes, sessions, containers and host health",
     inventory: "infrastructure",
     label: "Infrastructure",
+    parent: "logs",
     project: ({ inventory }) => {
       const sandboxes = inventory.filter(
         (item) => item.kind === "Sandbox"
@@ -217,7 +239,9 @@ export const PAGES: Readonly<Record<Page, PageSpec>> = {
     title: ({ workspace }) => `Infrastructure   /   ${workspace}`,
   },
   insights: {
+    description: "Execution time and duration by workflow",
     label: "Insights",
+    parent: "work",
     project: ({ snapshot }) => ({
       rows: insightRows(snapshot),
       summary: insightsSummary(snapshot),
@@ -228,8 +252,10 @@ export const PAGES: Readonly<Record<Page, PageSpec>> = {
       `Insights   /   total execution time · ${workspace}`,
   },
   library: {
+    description: "Workflows, steps, schedules and monitors",
     label: "Library",
     listShortcut: "m",
+    primary: true,
     project: ({ snapshot }) => {
       const { definitions, triggers } = snapshot;
       return {
@@ -237,26 +263,34 @@ export const PAGES: Readonly<Record<Page, PageSpec>> = {
         summary: `${plural(definitions.filter((item) => item.kind === "workflow").length, "workflow")}   ${plural(definitions.filter((item) => item.kind === "step").length, "step")}   ${plural(triggers.length, "trigger")}`,
       };
     },
+    related: "artifacts",
     surface: { kind: "room" },
   },
   logs: {
+    description: "Logs, host health and investigation",
     label: "Diagnostics",
+    primary: true,
+    related: "infrastructure",
     shortcut: "l",
     surface: { drawer: "logs", kind: "drawer" },
   },
   mix: {
+    description: "Run volume by workspace",
     label: "Project mix",
+    parent: "usage",
     project: ({ snapshot }) => ({
       rows: projects(snapshot),
       summary: "Run volume by workspace",
     }),
-    related: "usage",
+    related: "accounts",
     ribbon: true,
     surface: { kind: "room" },
     title: () => "Project mix   /   runs in snapshot",
   },
   "run-spend": {
+    description: "Spend per run",
     label: "Run spend",
+    parent: "usage",
     project: ({ snapshot }) => ({
       rows: runSpendRows(snapshot),
       summary: "Share of priced USD spend · one segment per run",
@@ -267,12 +301,15 @@ export const PAGES: Readonly<Record<Page, PageSpec>> = {
     title: ({ workspace }) => `Run spend   /   per run · ${workspace}`,
   },
   settings: {
+    description: "Theme, providers and the workspace rail",
     label: "Settings",
     shortcut: "s",
     surface: { drawer: "settings", kind: "drawer" },
   },
   usage: {
-    label: "Run Usage",
+    description: "Spend, tokens, cost drivers and limits",
+    label: "Usage",
+    primary: true,
     project: ({ snapshot }) => {
       const { usage } = snapshot;
       return {
@@ -289,24 +326,37 @@ export const PAGES: Readonly<Record<Page, PageSpec>> = {
     shortcut: "u",
     surface: { kind: "room" },
     title: ({ workspace }) =>
-      `Run Usage   /   per-run token history · ${workspace}`,
+      `Usage   /   per-run token history · ${workspace}`,
   },
   work: {
     clearFiltersOnEnter: true,
-    label: "Work",
+    description: "Runs that need you, live work and history",
+    label: "Runs",
     listShortcut: "3",
+    primary: true,
     project: ({ filter, snapshot }) => {
-      const { counts } = operatingStats(scopedRuns(snapshot, filter));
+      const runs = scopedRuns(snapshot, filter);
+      const triage = triageRuns(snapshot.runs);
+      const counts = triage.counts(runs);
       return {
-        rows: workRows(snapshot, filter),
-        summary: `${counts.running} running   ${counts.waiting} waiting   ${counts.queued} queued   ${counts.failed} failed`,
+        rows: workRows(runs, triage),
+        summary: `${counts.needYou} need you   ${counts.failed} failed   ${counts.running} running   ${counts.queued} queued`,
       };
     },
     related: "horizon",
     surface: { kind: "room" },
-    title: ({ filter }) => (filter ? `Work   /   ${filter}` : "Work"),
+    title: ({ filter }) => (filter ? `Runs   /   ${filter}` : "Runs"),
   },
 };
+
+export const PRIMARY_PAGES: readonly Page[] = PAGE_ORDER.filter(
+  (page) => PAGES[page].primary
+);
+
+export function destinationOf(page: Page): Page | undefined {
+  const spec = PAGES[page];
+  return spec.primary ? page : spec.parent;
+}
 
 export function pageTitle(page: Page, context: PageTitleContext): string {
   const spec = PAGES[page];
@@ -339,89 +389,4 @@ export function pageRows(
 ): readonly RoomRow[] {
   return projectPage(page, { filter, global, inventory, section, snapshot })
     .rows;
-}
-
-const SPACE = /\s+/;
-
-export function searchRows(
-  search: Search,
-  snapshot: DashboardSnapshot,
-  global: boolean,
-  workspaces: readonly WorkspaceSummary[],
-  inventory: readonly InventoryItem[]
-): RoomRow[] {
-  const terms = search.query.toLowerCase().trim().split(SPACE);
-  const matches = (item: RoomRow) => {
-    const text = [
-      item.title,
-      item.meta,
-      item.note,
-      item.key,
-      item.post?.body,
-      item.post?.lines.join(" "),
-    ]
-      .join(" ")
-      .toLowerCase();
-    return terms.every((term) => text.includes(term));
-  };
-  if (search.scopes) {
-    return [
-      ...workspaceRows(workspaces)
-        .toSorted(
-          (a, b) =>
-            Number(b.id === snapshot.workspaceId) -
-            Number(a.id === snapshot.workspaceId)
-        )
-        .map((item) =>
-          buildRow({
-            key: item.id,
-            meta: item.state,
-            note: item.root,
-            target: { id: item.id, kind: "scope" },
-            title: item.label,
-          })
-        ),
-      buildRow({
-        key: "global",
-        meta: "Runs & triggers",
-        note: "View work across workspaces",
-        target: { id: "", kind: "scope" },
-        title: "Global",
-      }),
-    ].filter(matches);
-  }
-  const routes = PAGE_ORDER.map((page) =>
-    buildRow({
-      color: "accent",
-      key: page,
-      mark: "›",
-      meta: "Page",
-      note: "",
-      target: { kind: "page", page },
-      title: PAGES[page].label,
-    })
-  );
-  if (!search.query) {
-    return routes;
-  }
-  return [
-    ...routes,
-    ...snapshot.runs.flatMap((run) => [
-      runRow(run),
-      ...flattenSteps(run.steps).map(({ step }) =>
-        inspectRow({
-          meta: `Step · ${step.status}`,
-          note: [run.workspace?.name, run.name, run.id, step.id]
-            .filter(Boolean)
-            .join(" · "),
-          selection: runSelection(run, { stepId: step.id }),
-          title: step.name,
-        })
-      ),
-    ]),
-    ...definitionItemRows(snapshot),
-    ...horizonRows(snapshot),
-    ...postRows(snapshot, global),
-    ...inventoryRows(inventory),
-  ].filter(matches);
 }

@@ -125,6 +125,7 @@ interface Setup {
   readonly events?: readonly DashboardEvent[];
   readonly snapshot?: DashboardSnapshot;
   readonly typing?: boolean;
+  readonly wizard?: boolean;
   readonly workspaces?: Omit<CommandContext["workspaces"], "ids">;
 }
 
@@ -136,6 +137,7 @@ function context({
   events = [],
   snapshot = dashboardSnapshot,
   typing = false,
+  wizard = false,
   workspaces = { everywhere: false, others: false },
 }: Setup = {}) {
   const state: DashboardState = events.reduce(
@@ -188,6 +190,7 @@ function context({
     runCount: snapshot.runs.length,
     snapshotWorkspaceId: snapshot.workspaceId,
     state,
+    ...(wizard ? { wizard: record("wizard") } : {}),
     workspaces: { ...workspaces, ids: [] },
   };
   const dashboard: Dashboard = {
@@ -730,5 +733,95 @@ describe("keyboard help", () => {
       key: "v on a trigger",
       value: "Show or hide the selected trigger's configuration",
     });
+    expect(
+      helpSections(["wizard"]).find(({ title }) => title === "Wizard")?.items
+    ).toEqual([
+      {
+        key: "Shift+W",
+        value:
+          "Ask the Wizard; from a failed or blocked run it starts with that run",
+      },
+    ]);
+  });
+});
+
+describe("the Wizard on a failed run", () => {
+  const failing: DashboardSnapshot = {
+    ...dashboardSnapshot,
+    runs: dashboardSnapshot.runs.map((run) =>
+      run.id === "run-103"
+        ? {
+            ...run,
+            steps: [
+              ...run.steps,
+              {
+                children: [],
+                id: "notify",
+                name: "Notify",
+                status: "complete",
+              },
+            ],
+          }
+        : run
+    ),
+  };
+  const nonKittyShiftW = key("w", { sequence: "W" });
+
+  it("takes Shift+W from a terminal that reports only the capital letter", () => {
+    const { press } = context({
+      canSwitchWorkspace: true,
+      events: [{ selection: { id: "run-103", kind: "run" }, type: "inspect" }],
+      snapshot: failing,
+      wizard: true,
+    });
+    expect(press(nonKittyShiftW)).toEqual([
+      [
+        "wizard",
+        {
+          error: "Connection refused",
+          runId: "run-103",
+          stepId: "request",
+          trigger: "run-failure",
+          workspaceId: "ws-foundry",
+        },
+      ],
+    ]);
+  });
+
+  it("names the failing step when a healthy sibling is selected", () => {
+    const { press } = context({
+      events: [
+        {
+          selection: { id: "run-103", kind: "run", stepId: "notify" },
+          type: "inspect",
+        },
+      ],
+      snapshot: failing,
+      wizard: true,
+    });
+    expect(press(key("w", { shift: true }))).toEqual([
+      [
+        "wizard",
+        expect.objectContaining({
+          error: "Connection refused",
+          stepId: "request",
+        }),
+      ],
+    ]);
+  });
+
+  it("leaves plain w to the workspace switcher", () => {
+    const { press } = context({
+      canSwitchWorkspace: true,
+      events: [{ selection: { id: "run-103", kind: "run" }, type: "inspect" }],
+      snapshot: failing,
+      wizard: true,
+    });
+    expect(press(key("w"))).toEqual([
+      [
+        "send",
+        expect.objectContaining({ scopes: true, type: "room-menu-open" }),
+      ],
+    ]);
   });
 });

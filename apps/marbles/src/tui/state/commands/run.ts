@@ -13,6 +13,7 @@ import {
 } from "../dashboard-model";
 import type { CatalogSelection } from "../dashboard-tree";
 import { inputVerb } from "../run-actions";
+import { runWizardContext } from "../wizard";
 import { ownedElsewhere } from "../workspace-scope";
 import {
   type Command,
@@ -20,6 +21,7 @@ import {
   inDetails,
   inFacts,
   onDashboard,
+  workspaceShortcut,
 } from "./types";
 
 function controlled(context: CommandContext) {
@@ -232,6 +234,26 @@ export const RUN_COMMANDS: readonly Command[] = [
       isActivityActiveStatus(context.resolved.activity.status) &&
       (ownedElsewhere(context.resolved.run) ||
         !canStopActivity(context.resolved.activity)),
+  },
+  {
+    key: "Shift+W on a failed or blocked run",
+    keys: (key) => workspaceShortcut(key, true),
+    label: "W wizard",
+    priority: true,
+    run: (dashboard) => {
+      const context = runWizardContext(
+        dashboard.resolved,
+        dashboard.snapshotWorkspaceId
+      );
+      if (context) {
+        dashboard.wizard?.(context);
+      }
+    },
+    section: "Wizard",
+    when: (context) =>
+      context.wizard !== undefined &&
+      inDetails(context) &&
+      runWizardContext(context.resolved) !== undefined,
   },
   {
     help: "Pause or resume a trigger an agent created",
