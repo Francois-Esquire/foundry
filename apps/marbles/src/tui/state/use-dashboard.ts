@@ -1,5 +1,5 @@
 import { useKeyboard } from "@opentui/react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { WorkspaceRow } from "~/components/blocks/workspaces-panel";
 import type { WorkspaceState, WorkspaceSummary } from "~/model/connection";
 import type {
@@ -92,11 +92,13 @@ export interface HostedWorkspace {
 export interface DashboardOptions {
   readonly actions?: RunActions;
   readonly activityHistory?: ActivityHistory;
+  readonly focusRun?: string;
   readonly hosted?: HostedWorkspace;
   readonly inventory?: InventoryLoader;
   readonly media?: InspectorModel["media"];
   readonly onAnswer?: AnswerHandler;
   readonly onClose: () => void;
+  readonly onFocusRun?: () => void;
   readonly onLaunch?: Launcher;
   readonly onOpenWizard?: WizardOpener;
   readonly onProviderUsage?: ProviderUsageLoader;
@@ -104,6 +106,7 @@ export interface DashboardOptions {
   readonly onSettings?: (changes: SettingsChange) => Promise<void>;
   readonly onSwitchWorkspace?: (id: string) => void;
   readonly onWorkspaceRail?: (show: boolean) => void;
+  readonly paused?: boolean;
   readonly snapshot: DashboardSnapshot;
   readonly workspaceRail?: boolean;
 }
@@ -134,6 +137,7 @@ export interface DashboardHandle {
   readonly openScopes: () => void;
   readonly openSettings: () => void;
   readonly openWorkspaces: () => void;
+  readonly paused: boolean;
   readonly quit: {
     readonly ask: () => void;
     readonly cancel: () => void;
@@ -186,17 +190,33 @@ function contentHeight(
   return Math.max(1, height - statusRows - (prompt ? 2 : 0));
 }
 
+function useRunFocus(
+  snapshot: DashboardSnapshot,
+  focusRun: string | undefined,
+  focus: (id: string) => void
+) {
+  const ready =
+    focusRun !== undefined && snapshot.runs.some((run) => run.id === focusRun);
+  useEffect(() => {
+    if (ready && focusRun !== undefined) {
+      focus(focusRun);
+    }
+  }, [focusRun, ready]);
+}
+
 export function useDashboard({
   bodyHeight: availableHeight = Number.POSITIVE_INFINITY,
   bodyWidth = Number.POSITIVE_INFINITY,
   menuHeight,
   activityHistory,
+  focusRun,
   inventory: loadInventory,
   media,
   actions,
   hosted,
   onAnswer,
   onClose,
+  onFocusRun,
   onLaunch,
   onOpenWizard,
   onProviderUsage,
@@ -204,6 +224,7 @@ export function useDashboard({
   onSettings,
   onSwitchWorkspace,
   onWorkspaceRail,
+  paused: overlaid = false,
   workspaceRail,
   snapshot: whole,
 }: DashboardOptions & {
@@ -246,6 +267,7 @@ export function useDashboard({
     onProviderUsage
   );
   const quit = useQuitGuard(onClose);
+  const paused = overlaid || quit.quitting;
   const control = useAsyncAction();
   const starting = useAsyncAction();
   const schedule = useAsyncAction();
@@ -416,7 +438,7 @@ export function useDashboard({
       others: showsOthers(whole),
     },
   };
-  const free = !(quit.quitting || capturesKeys(context));
+  const free = !(paused || capturesKeys(context));
   const unlessModal =
     <A extends unknown[]>(action: (...args: A) => void) =>
     (...args: A) => {
@@ -425,8 +447,13 @@ export function useDashboard({
       }
     };
 
+  useRunFocus(snapshot, focusRun, (id) => {
+    send({ id, type: "show-run" });
+    onFocusRun?.();
+  });
+
   useKeyboard((key) => {
-    if (form !== undefined || quit.handleKey(key)) {
+    if (form !== undefined || overlaid || quit.handleKey(key)) {
       return;
     }
     const command = commandFor(key, context);
@@ -465,12 +492,12 @@ export function useDashboard({
     state.picker !== undefined ||
     state.searching ||
     state.help ||
-    quit.quitting ||
+    paused ||
     state.prompt !== undefined;
   const utility = state.drawer !== undefined || state.picker !== undefined;
   const searchBar = {
     editing: state.searching,
-    focused: !quit.quitting,
+    focused: !paused,
     onInput: setQuery,
     onSubmit: finishSearch,
   };
@@ -486,13 +513,13 @@ export function useDashboard({
   }
 
   function changeTheme(theme: ThemeName) {
-    if (onSettings && !quit.quitting && theme !== snapshot.settings?.theme) {
+    if (onSettings && !paused && theme !== snapshot.settings?.theme) {
       control.run(() => onSettings({ theme }));
     }
   }
 
   function changeProvider(providerAction: ProviderSettingAction) {
-    if (onSettings && !quit.quitting) {
+    if (onSettings && !paused) {
       control.run(() => onSettings({ providerAction }));
     }
   }
@@ -605,7 +632,7 @@ export function useDashboard({
     form,
     go: (page: Page) => send({ page, type: "room-go" }),
     goHome: () => {
-      if (!quit.quitting && goesHome(context)) {
+      if (!paused && goesHome(context)) {
         send({ type: "home" });
       }
     },
@@ -619,6 +646,7 @@ export function useDashboard({
       send({ page: "settings", type: "room-go" })
     ),
     openWorkspaces: unlessModal(openWorkspaces),
+    paused,
     quit,
     rail:
       workspaceRail && workspaces.length > 0

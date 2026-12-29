@@ -62,7 +62,7 @@ const STARTERS: Readonly<
   },
   inventory: {
     explanation:
-      "Writes an `inventory` step that lists the files at the workspace root with `ls -A`, plus index.ts and tsconfig.json if they are missing, then runs it once Marbles starts. It needs no provider and costs nothing. Existing files are never overwritten.",
+      "Writes an `inventory` step that reads the entries at the workspace root with `readdir` (no shell, so it works on any OS), plus index.ts and tsconfig.json if they are missing, then runs it once Marbles starts. It needs no provider and costs nothing. Existing files are never overwritten.",
     title: "Create and run `inventory` (no provider needed)",
   },
 };

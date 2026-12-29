@@ -1,6 +1,14 @@
 import type { StepSnapshot } from "~/model/dashboard";
+import type { SetupSnapshot } from "~/setup/types";
+import { runContext, type WizardContext } from "~/wizard/context";
 import { hasFailed, isBlocked } from "./control-room/workflow";
-import { flattenSteps, type ResolvedSelection } from "./dashboard-model";
+import {
+  type DashboardSnapshot,
+  flattenSteps,
+  type ResolvedSelection,
+} from "./dashboard-model";
+import type { HostedWorkspace } from "./use-dashboard";
+import { ownedElsewhere } from "./workspace-scope";
 
 interface WizardRun {
   readonly runId: string;
@@ -9,15 +17,28 @@ interface WizardRun {
 }
 
 export type WizardRunContext =
-  | (WizardRun & { readonly error?: string; readonly trigger: "run-failure" })
+  | (WizardRun & { readonly trigger: "run-failure" })
   | (WizardRun & { readonly trigger: "run-blocked" });
 
-type WizardContext =
+export type WizardRequest =
   | { readonly trigger: "command-k" }
   | { readonly run?: WizardRunContext; readonly trigger: "help" }
   | WizardRunContext;
 
-export type WizardOpener = (context: WizardContext) => void;
+export type WizardOpener = (request: WizardRequest) => void;
+
+export interface WizardScene {
+  readonly hosted?: HostedWorkspace;
+  readonly setup?: SetupSnapshot;
+  readonly snapshot: DashboardSnapshot;
+}
+
+export interface WizardOpening {
+  readonly context: WizardContext;
+  readonly controlled: boolean;
+}
+
+const FAILED_LOAD = "The workspace failed to load.";
 
 function stepWhere(
   resolved: Extract<ResolvedSelection, { kind: "run" }>,
@@ -44,10 +65,8 @@ export function runWizardContext(
   const identity = { runId: run.id, ...(workspaceId ? { workspaceId } : {}) };
   if (run.status === "failed") {
     const step = stepWhere(resolved, hasFailed, "first");
-    const error = step?.error ?? run.error;
     return {
       ...identity,
-      ...(error ? { error } : {}),
       ...(step ? { stepId: step.id } : {}),
       trigger: "run-failure",
     };
@@ -60,4 +79,66 @@ export function runWizardContext(
       trigger: "run-blocked",
     };
   }
+}
+
+function workspaceContext({
+  hosted,
+  setup,
+  snapshot,
+}: WizardScene): WizardContext {
+  if (hosted?.state !== "failed") {
+    return { kind: "help" };
+  }
+  const summary = hosted.workspaces?.find(
+    (item) => item.id === snapshot.workspaceId
+  );
+  return {
+    kind: "config-error",
+    message: hosted.error ?? FAILED_LOAD,
+    ...(setup === undefined ? {} : { setup }),
+    workspace: summary?.root ?? snapshot.workspace,
+  };
+}
+
+function runFor(
+  { runId, workspaceId }: WizardRunContext,
+  snapshot: DashboardSnapshot
+) {
+  return snapshot.runs.find(
+    (run) =>
+      run.id === runId &&
+      (workspaceId === undefined ||
+        (run.workspace?.id ?? snapshot.workspaceId) === workspaceId)
+  );
+}
+
+function runRequestOf(request: WizardRequest): WizardRunContext | undefined {
+  switch (request.trigger) {
+    case "command-k":
+      return undefined;
+    case "help":
+      return request.run;
+    default:
+      return request;
+  }
+}
+
+export function wizardOpening(
+  request: WizardRequest,
+  scene: WizardScene
+): WizardOpening {
+  const target = runRequestOf(request);
+  const run = target && runFor(target, scene.snapshot);
+  if (target === undefined || run === undefined) {
+    return { context: workspaceContext(scene), controlled: true };
+  }
+  const controlled = !ownedElsewhere(run);
+  return {
+    context: runContext(
+      run,
+      controlled ? scene.setup : undefined,
+      target.stepId === undefined ? {} : { stepId: target.stepId }
+    ),
+    controlled,
+  };
 }
