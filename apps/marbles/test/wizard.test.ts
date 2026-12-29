@@ -540,7 +540,6 @@ describe("the Marbles Wizard", () => {
 
   it("asks an agent only through the connection's dispatch, with redacted context", async () => {
     const root = temporaryDirectory("marbles-wizard-docs-");
-    await writeFile(join(root, "package.json"), "{}");
     await mkdir(join(root, "skills/marbles/references"), { recursive: true });
     await writeFile(
       join(root, "skills/marbles/SKILL.md"),
@@ -550,9 +549,11 @@ describe("the Marbles Wizard", () => {
       join(root, "skills/marbles/references/api.md"),
       "## Schedules\nschedule(...) runs on a clock.\n"
     );
-    await writeFile(join(root, "llms.txt"), "# llms\nMarbles in brief.\n");
-    await mkdir(join(root, "dist/chunks"), { recursive: true });
-    const knowledge = await bundledKnowledge(join(root, "dist/chunks")).load();
+    await writeFile(
+      join(root, "llms.txt"),
+      "# llms\nMarbles in brief.\n\n- [API](skills/marbles/references/api.md): Schedules.\n"
+    );
+    const knowledge = await bundledKnowledge(root).load();
     expect(knowledge.origin, "bundled").toBe("bundled");
     expect(
       knowledge.documents.map((document) => document.path),
@@ -568,12 +569,8 @@ describe("the Marbles Wizard", () => {
     expect(excerpt(knowledge, "!!"), "no words").toEqual([]);
 
     const bare = temporaryDirectory("marbles-wizard-bare-");
-    await writeFile(join(bare, "package.json"), "{}");
     const fallback = await bundledKnowledge(bare).load();
-    expect(fallback.origin, "fallback").toBe("fallback");
-    expect((await bundledKnowledge("/").load()).origin, "no package").toBe(
-      "fallback"
-    );
+    expect(fallback.origin, "unbuilt package").toBe("fallback");
 
     const help = diagnose({ kind: "help", topic: "pools" }, { knowledge });
     expect(help.guide[0], "help guide").toContain("Declare pools");
