@@ -5,6 +5,7 @@ import {
   inspectProviderSetup,
 } from "~/setup/providers";
 import { inspectSkillsSetup, installMarblesSkill } from "~/setup/skills";
+import type { StarterKind } from "~/setup/starters";
 import type {
   InspectSetupOptions,
   McpMutationResult,
@@ -15,6 +16,7 @@ import type {
 } from "~/setup/types";
 import { inspectWorkspaceSetup, scaffoldWorkspace } from "~/setup/workspace";
 import { workspaceAt } from "~/state/workspace";
+import type { SetupDraft } from "~/workspace/templates";
 
 export async function inspectSetup(
   options: InspectSetupOptions
@@ -58,25 +60,6 @@ export async function inspectSetup(
     state: options.state,
     workspace,
   };
-}
-
-export function needsAutoSetup(snapshot: SetupSnapshot): boolean {
-  const { providers, settingsProblem, workspace } = snapshot;
-  const failedSettingsWithoutOffers =
-    settingsProblem !== undefined &&
-    workspace.recorded &&
-    !providers.hasUnreviewedDetected;
-  const needsProviderSetup =
-    !(
-      failedSettingsWithoutOffers ||
-      providers.hasActiveProvider ||
-      providers.configured
-    ) &&
-    (!providers.setupComplete || providers.hasUnreviewedDetected);
-  const needsWorkspaceSetup =
-    !workspace.hasSource &&
-    (!workspace.recorded || workspace.recordedConfig !== null);
-  return needsProviderSetup || needsWorkspaceSetup;
 }
 
 export function recordProviderSetupDismissed(
@@ -125,6 +108,18 @@ function installNonInteractiveMcp(
   return { mcp: installMcpTarget({ ...base, targetId: "local" }) };
 }
 
+function defaultStarter(
+  snapshot: SetupSnapshot,
+  draft: SetupDraft | undefined
+): StarterKind {
+  const { providers } = snapshot;
+  const reachable =
+    providers.hasActiveProvider ||
+    providers.configured ||
+    providers.detected.some((entry) => entry.taken === undefined);
+  return draft !== undefined || reachable ? "agent" : "inventory";
+}
+
 export async function runNonInteractiveSetup(
   options: NonInteractiveSetupOptions
 ): Promise<NonInteractiveSetupResult> {
@@ -143,6 +138,7 @@ export async function runNonInteractiveSetup(
         configPath: initial.workspace.configPath,
         ...(options.draft === undefined ? {} : { draft: options.draft }),
         skipIfExists: true,
+        starter: defaultStarter(initial, options.draft),
       });
 
   const postScaffold = workspace.created

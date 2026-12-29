@@ -15,7 +15,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import {
   inspectSetup,
-  needsAutoSetup,
   recordProviderSetupDismissed,
   runNonInteractiveSetup,
 } from "~/setup/index";
@@ -25,6 +24,7 @@ import {
   McpConfigError,
   removeMcpTarget,
 } from "~/setup/mcp";
+import { needsAutoSetup } from "~/setup/needs";
 import {
   applyDetectedProviders,
   configureSetupProvider,

@@ -83,16 +83,7 @@ vi.mock("~/tui/app", () => ({
         return Promise.resolve();
       },
       onboard: () => Promise.resolve(true),
-      reviewProviders: async (
-        _root: string,
-        review: { offered: readonly unknown[] },
-        proceed: (accept: boolean) => Promise<void>
-      ) => {
-        captured.providerReviews?.push(review.offered.length > 0);
-        await proceed(false);
-        return true;
-      },
-      setupHub: (options: {
+      onboardWizard: (options: {
         readonly initialSnapshot: {
           readonly providers: { readonly detected: readonly unknown[] };
         };
@@ -101,6 +92,15 @@ vi.mock("~/tui/app", () => ({
           options.initialSnapshot.providers.detected.length > 0
         );
         return Promise.resolve({ completed: true });
+      },
+      reviewProviders: async (
+        _root: string,
+        review: { offered: readonly unknown[] },
+        proceed: (accept: boolean) => Promise<void>
+      ) => {
+        captured.providerReviews?.push(review.offered.length > 0);
+        await proceed(false);
+        return true;
       },
       update: (snapshot: DashboardSnapshot) => {
         captured.updates.push(snapshot);

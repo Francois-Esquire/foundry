@@ -35,7 +35,7 @@ interface Size {
   readonly width: number;
 }
 
-function blockMouse(event: MouseEvent) {
+export function blockMouse(event: MouseEvent) {
   event.preventDefault();
   event.stopPropagation();
 }

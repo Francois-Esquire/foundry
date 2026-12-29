@@ -1,4 +1,5 @@
 import { relative } from "node:path";
+import { type StarterKind, starterFor } from "~/setup/starters";
 import type {
   WorkspaceScaffoldResult,
   WorkspaceSetupState,
@@ -45,12 +46,16 @@ export interface ScaffoldWorkspaceOptions {
   readonly configPath: string;
   readonly draft?: SetupDraft;
   readonly skipIfExists?: boolean;
+  readonly starter?: StarterKind;
 }
 
 export async function scaffoldWorkspace(
   options: ScaffoldWorkspaceOptions
 ): Promise<WorkspaceScaffoldResult> {
-  const draft = options.draft ?? DEFAULT_DRAFT;
+  const { draft, source } = starterFor(
+    options.starter ?? "agent",
+    options.draft ?? DEFAULT_DRAFT
+  );
   const existing = sourceFiles(options.configPath);
   if (options.skipIfExists && existing !== undefined && existing.length > 0) {
     return {
@@ -59,7 +64,7 @@ export async function scaffoldWorkspace(
     };
   }
   try {
-    const file = await createStarter(options.configPath, draft);
+    const file = await createStarter(options.configPath, draft, source);
     return {
       created: true,
       file,

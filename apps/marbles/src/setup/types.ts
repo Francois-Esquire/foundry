@@ -3,6 +3,8 @@ import type { SetupDraft } from "~/workspace/templates";
 
 export type SetupScope = "global" | "local";
 
+export type SetupSection = "providers" | "workspace" | "mcp" | "skills";
+
 export function toProviderScope(scope: SetupScope): ProviderScope {
   return scope === "global" ? "machine" : "workspace";
 }

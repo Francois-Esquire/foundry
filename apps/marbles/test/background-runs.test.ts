@@ -858,3 +858,34 @@ it("does not pair a running status with endedAt when a workflow settles mid-list
     await jobs.close();
   }
 });
+
+it("opens a read-only dispatch with the read-only profile, and others with the workspace's", async () => {
+  const engine = testEngine();
+  engines.push(engine);
+  const sessions = vi.spyOn(engine.agents, "session");
+  const jobs = new BackgroundRuns(engine, new Catalog());
+  await engine.start();
+  for (const readOnly of [true, undefined] as const) {
+    const started = await jobs.start({
+      prompt: "Look around",
+      ...(readOnly === undefined ? {} : { readOnly }),
+      timeoutMs: 1000,
+    });
+    await vi.waitFor(async () =>
+      expect((await jobs.get(started.runId)).status).toBe("completed")
+    );
+  }
+  const [readOnlyProfile, defaultProfile] = sessions.mock.calls.map(
+    ([, options]) => options?.profile
+  );
+  expect(readOnlyProfile, "read-only").toEqual({
+    preset: "read-only",
+    unresolved: "deny",
+  });
+  expect(defaultProfile, "workspace default").not.toEqual(readOnlyProfile);
+  expect(
+    (await engine.runs()).map((record) => record.input),
+    "kept for a reopen"
+  ).toContainEqual(expect.objectContaining({ readOnly: true }));
+  await jobs.close();
+});

@@ -86,9 +86,9 @@ async function removeEmptyCreatedDirs(
 
 export async function createStarter(
   path: string,
-  draft: SetupDraft
+  draft: SetupDraft,
+  source = renderModule(draft)
 ): Promise<string> {
-  const source = renderModule(draft);
   const directorySource = !isModulePath(path);
   const file = directorySource ? join(path, starterFileName(draft.name)) : path;
   const createdDir = await mkdir(dirname(file), { recursive: true });

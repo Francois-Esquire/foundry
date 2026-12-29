@@ -10,12 +10,9 @@ import { isActive } from "~/model/run-status";
 import type { ProviderSettingSnapshot, SettingsChange } from "~/model/settings";
 import { reconnectProcess } from "~/process/access";
 import { connect, type MarblesClient } from "~/process/client";
-import {
-  inspectSetup,
-  needsAutoSetup,
-  recordProviderSetupDismissed,
-} from "~/setup/index";
+import { inspectSetup, recordProviderSetupDismissed } from "~/setup/index";
 import { installMcpTarget, removeMcpTarget } from "~/setup/mcp";
+import { needsAutoSetup } from "~/setup/needs";
 import { applyDetectedProviders, toggleSetupProvider } from "~/setup/providers";
 import { installMarblesSkill } from "~/setup/skills";
 import type { SetupSnapshot } from "~/setup/types";
@@ -25,6 +22,8 @@ import { openDashboard } from "~/tui/app";
 import type { HostedWorkspace } from "~/tui/state/use-dashboard";
 import { applyTheme } from "~/tui/theme";
 import type { SetupHubActions } from "~/tui/views/setup";
+import { startFirstRun } from "~/wizard/onboarding";
+import { envSecrets, redact } from "~/wizard/redact";
 import { Diagnostics } from "~/workspace/diagnostics";
 import { findWorkspace } from "~/workspace/open";
 import {
@@ -58,9 +57,10 @@ function setupHubActionsFor(
     };
   };
   return {
-    async applyDetectedProviders(scope) {
+    async applyDetectedProviders(scope, ids) {
       const { providerWorkspace } = currentWorkspace();
       const result = await applyDetectedProviders({
+        ...(ids === undefined ? {} : { ids }),
         scope,
         state: args.state,
         workspace: providerWorkspace,
@@ -97,11 +97,12 @@ function setupHubActionsFor(
       const { root } = currentWorkspace();
       return Promise.resolve(removeMcpTarget({ root, targetId }).message);
     },
-    async scaffoldWorkspace(draft) {
+    async scaffoldWorkspace(draft, starter) {
       const { configPath } = currentWorkspace();
       const result = await scaffoldWorkspace({
         configPath,
         draft,
+        ...(starter === undefined ? {} : { starter }),
       });
       return result.message;
     },
@@ -144,7 +145,10 @@ export async function runSetupHub(args: GlobalFlags): Promise<void> {
   } catch (error) {
     process.exitCode = 1;
     if (!controller.signal.aborted) {
-      await terminal.failure(error);
+      await terminal.failure(error, {
+        setup: snapshot,
+        workspace: snapshot.workspace.root,
+      });
     }
   } finally {
     stop();
@@ -174,7 +178,10 @@ export async function runInteractive(args: GlobalFlags): Promise<void> {
   } catch (error) {
     process.exitCode = 1;
     if (!controller.signal.aborted) {
-      await terminal.failure(error);
+      await terminal.failure(error, {
+        setup: snapshot,
+        workspace: snapshot.workspace.root,
+      });
     }
   } finally {
     stop();
@@ -272,15 +279,15 @@ async function runAutoSetup(
 ): Promise<{
   readonly aborted: boolean;
   readonly draft?: SetupDraft;
+  readonly firstRun?: string;
   readonly snapshot: SetupSnapshot;
 }> {
   if (!needsAutoSetup(initialSetup)) {
     return { aborted: false, snapshot: initialSetup };
   }
-  const result = await terminal.setupHub({
+  const result = await terminal.onboardWizard({
     actions: setupHubActionsFor(args, controller.signal),
     initialSnapshot: initialSetup,
-    mode: "onboarding",
   });
   if (!result.completed || controller.signal.aborted) {
     return { aborted: true, snapshot: initialSetup };
@@ -310,8 +317,27 @@ async function runAutoSetup(
     ...(result.createdDraft === undefined
       ? {}
       : { draft: result.createdDraft }),
+    ...(result.firstRun === undefined ? {} : { firstRun: result.firstRun }),
     snapshot: after,
   };
+}
+
+async function handOffFirstRun(
+  connection: WorkspaceConnection,
+  name: string,
+  local: LocalState,
+  refresh: () => Promise<void>
+): Promise<void> {
+  const handoff = await startFirstRun(connection, name);
+  if (handoff.error === undefined) {
+    local.report(`[wizard] started ${name} · run ${handoff.runId ?? ""}`);
+  } else {
+    local.report(
+      `[wizard] could not start ${name}: ${redact(handoff.error, envSecrets())}`,
+      "warn"
+    );
+  }
+  await refresh().catch(() => undefined);
 }
 
 async function runRemote(
@@ -353,6 +379,14 @@ async function runRemote(
     await session.refresh();
     if (!(await terminal.entry)) {
       return;
+    }
+    if (autoSetup.firstRun !== undefined) {
+      await handOffFirstRun(
+        client.workspace(attached),
+        autoSetup.firstRun,
+        local,
+        session.refresh
+      );
     }
     const aborted = new Promise<"quit">((resolve) =>
       controller.signal.addEventListener("abort", () => resolve("quit"), {
