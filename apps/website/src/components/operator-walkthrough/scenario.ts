@@ -68,6 +68,7 @@ const keys = {
   choose: { key: "1-2", label: "answer" },
   open: { key: "Enter", label: "open run" },
   search: { key: "Ctrl+K", label: "search" },
+  send: { key: "Enter", label: "send" },
 } as const;
 
 const places = {
@@ -155,9 +156,9 @@ const beats: readonly Beat[] = [
     title: "Step into the run",
   },
   {
-    body: "Press `i` to jump to the approval in the Feed. Choose approve or reject and add a note if you like. The note travels with the answer, and `sign-off` returns both as the run’s result.",
+    body: "Press `i` to jump to the approval in the Feed. Press `1` or `2` to choose approve or reject, add an optional note, then press Enter to send. The note travels with the answer, and `sign-off` returns both as the run’s result.",
     code: { start: "return answer;" },
-    keys: ["choose", "cancel"],
+    keys: ["choose", "send", "cancel"],
     lines: [
       { text: "Publish these release notes?", tone: "attention" },
       { text: "## What changed", tone: "calm" },
