@@ -1,72 +1,28 @@
-import { execFile } from "node:child_process";
-import { existsSync, lstatSync, readFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+} from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve as resolvePath } from "node:path";
-import type {
-  SetupCommandResult,
-  SetupCommandRunner,
-  SetupScope,
-  SkillInstallResult,
-  SkillsSetupState,
-} from "~/setup/types";
+import { dirname, join, relative, sep } from "node:path";
+import {
+  getBundledVersion,
+  MissingKnowledgeError,
+  resolveBundledSkillDir,
+  resolvePackageRoot,
+} from "~/knowledge";
+import type { SkillInstallResult, SkillsSetupState } from "~/setup/types";
 import { isRecord } from "~/state/json";
 
-const SKILLS_COMMAND = "npx";
-const SKILLS_BASE_ARGS = [
-  "--yes",
-  "skills",
-  "add",
-  "Francois-Esquire/foundry",
-  "--skill",
-  "marbles",
-] as const;
+export type SkillTarget = "agents" | "claude";
 
-export function skillInstallArgs(scope: SetupScope): readonly string[] {
-  return scope === "global"
-    ? [...SKILLS_BASE_ARGS, "-g", "-y"]
-    : [...SKILLS_BASE_ARGS, "-y"];
-}
+export const SKILL_TARGETS: readonly SkillTarget[] = ["agents", "claude"];
 
-function defaultCommandRunner(
-  command: string,
-  args: readonly string[],
-  options: { readonly cwd: string; readonly signal?: AbortSignal }
-): Promise<SetupCommandResult> {
-  if (options.signal?.aborted) {
-    return Promise.resolve({
-      code: 130,
-      stderr: "Skill installation aborted.",
-      stdout: "",
-    });
-  }
-  return new Promise((resolve) => {
-    execFile(
-      command,
-      [...args],
-      {
-        cwd: options.cwd,
-        encoding: "utf8",
-        ...(options.signal === undefined ? {} : { signal: options.signal }),
-        timeout: 120_000,
-      },
-      (error, stdout, stderr) => {
-        if (error === null) {
-          resolve({ code: 0, stderr: stderr ?? "", stdout: stdout ?? "" });
-          return;
-        }
-        const exitCode =
-          typeof (error as { code?: unknown }).code === "number"
-            ? (error as { code: number }).code
-            : 1;
-        resolve({
-          code: exitCode,
-          stderr: stderr || error.message,
-          stdout: stdout ?? "",
-        });
-      }
-    );
-  });
-}
+const INSTALL_COMMAND = ["marbles", "skill", "install"] as const;
 
 function hasMarblesSkillInLockfile(lockPath: string): boolean {
   const stat = lstatSync(lockPath, { throwIfNoEntry: false });
@@ -92,10 +48,14 @@ export interface InspectSkillsOptions {
   readonly root: string;
 }
 
+function homeOf(homeDir: string | undefined): string {
+  return homeDir ?? process.env.HOME ?? homedir();
+}
+
 export function inspectSkillsSetup(
   options: InspectSkillsOptions
 ): SkillsSetupState {
-  const home = options.homeDir ?? process.env.HOME ?? homedir();
+  const home = homeOf(options.homeDir);
   const localCandidates = [
     join(options.root, ".agents", "skills", "marbles"),
     join(options.root, ".claude", "skills", "marbles"),
@@ -116,7 +76,7 @@ export function inspectSkillsSetup(
   const globalInstalled = globalPaths.length > 0;
 
   return {
-    command: [SKILLS_COMMAND, ...SKILLS_BASE_ARGS],
+    command: INSTALL_COMMAND,
     global: {
       installed: globalInstalled,
       paths: globalPaths,
@@ -131,68 +91,102 @@ export function inspectSkillsSetup(
   };
 }
 
-export interface InstallMarblesSkillOptions {
+interface InstallSkillOptions {
   readonly homeDir?: string;
-  readonly root: string;
-  readonly runner?: SetupCommandRunner;
-  readonly scope: SetupScope;
+  readonly packageRoot?: string;
   readonly signal?: AbortSignal;
+  readonly targets?: readonly SkillTarget[];
 }
 
-function findSkillsBinInAncestors(startDir: string): string | undefined {
-  let current = resolvePath(startDir);
-  for (;;) {
-    const binDir = join(current, "node_modules", ".bin");
-    for (const candidate of ["skills", "skills.cmd", "skills.ps1"]) {
-      const fullPath = join(binDir, candidate);
-      if (existsSync(fullPath)) {
-        return fullPath;
-      }
+export type InstallMarblesSkillOptions = InstallSkillOptions &
+  (
+    | { readonly root: string; readonly scope: "local" }
+    | { readonly root?: string; readonly scope: "global" }
+  );
+
+function inside(path: string, root: string): boolean {
+  return path === root || path.startsWith(`${root}${sep}`);
+}
+
+function escapingPath(base: string, destination: string): string | undefined {
+  const root = realpathSync(base);
+  let current = base;
+  for (const part of relative(base, destination).split(sep)) {
+    current = join(current, part);
+    if (lstatSync(current, { throwIfNoEntry: false }) === undefined) {
+      return;
     }
-    const parent = dirname(current);
-    if (parent === current) {
-      return undefined;
+    if (!(existsSync(current) && inside(realpathSync(current), root))) {
+      return current;
     }
-    current = parent;
   }
 }
 
-export async function installMarblesSkill(
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function installBundledSkill(
   options: InstallMarblesSkillOptions
-): Promise<SkillInstallResult> {
-  const args = skillInstallArgs(options.scope);
-  const cwd =
-    options.scope === "global"
-      ? (options.homeDir ?? process.env.HOME ?? homedir())
-      : options.root;
-  const shadowedBin = findSkillsBinInAncestors(cwd);
-  if (shadowedBin !== undefined) {
-    const message = `Refusing to run npx skills in ${cwd} because ${shadowedBin} would shadow the npm package.`;
-    return {
-      args,
-      command: SKILLS_COMMAND,
-      installed: false,
-      message,
-      scope: options.scope,
-      stderr: message,
-      stdout: "",
-    };
-  }
-  const runner = options.runner ?? defaultCommandRunner;
-  const result = await runner(SKILLS_COMMAND, args, {
-    cwd,
-    ...(options.signal === undefined ? {} : { signal: options.signal }),
-  });
-  const installed = result.code === 0;
-  return {
+): SkillInstallResult {
+  const targets = options.targets ?? SKILL_TARGETS;
+  const args = [
+    ...INSTALL_COMMAND.slice(1),
+    `--${options.scope}`,
+    "--target",
+    targets.length < SKILL_TARGETS.length ? targets.join(",") : "all",
+  ];
+  const result = (installed: boolean, detail: string): SkillInstallResult => ({
     args,
-    command: SKILLS_COMMAND,
+    command: INSTALL_COMMAND[0],
     installed,
     message: installed
-      ? `Installed marbles skill (${options.scope}).`
-      : `Failed to install marbles skill (${options.scope}): ${result.stderr.trim() || `exit code ${String(result.code)}`}`,
+      ? detail
+      : `Failed to install marbles skill (${options.scope}): ${detail}`,
     scope: options.scope,
-    stderr: result.stderr,
-    stdout: result.stdout,
-  };
+    stderr: installed ? "" : detail,
+    stdout: "",
+  });
+  const packageRoot = options.packageRoot ?? resolvePackageRoot();
+  const source = resolveBundledSkillDir(packageRoot);
+  if (source === undefined) {
+    return result(false, new MissingKnowledgeError(packageRoot).message);
+  }
+  if (options.signal?.aborted) {
+    return result(false, "Skill installation aborted.");
+  }
+  const base =
+    options.scope === "global" ? homeOf(options.homeDir) : options.root;
+  const paths = targets.map((target) =>
+    join(base, `.${target}`, "skills", "marbles")
+  );
+  try {
+    const escaping = paths
+      .map((path) => escapingPath(base, path))
+      .find((path) => path !== undefined);
+    if (escaping !== undefined) {
+      return result(
+        false,
+        `Refusing to install through ${escaping}, which leads outside ${base}.`
+      );
+    }
+    for (const path of paths) {
+      mkdirSync(dirname(path), { recursive: true });
+      rmSync(path, { force: true, recursive: true });
+      cpSync(source, path, { recursive: true });
+    }
+  } catch (error) {
+    return result(false, messageOf(error));
+  }
+  const success = result(
+    true,
+    `Installed marbles skill ${getBundledVersion(packageRoot)} (${options.scope}) into ${paths.join(", ")}.`
+  );
+  return { ...success, stdout: `${paths.join("\n")}\n` };
+}
+
+export function installMarblesSkill(
+  options: InstallMarblesSkillOptions
+): Promise<SkillInstallResult> {
+  return Promise.resolve(installBundledSkill(options));
 }

@@ -477,7 +477,7 @@ async function runSetupSkills(ctx: CliContext, args: SetupArgs): Promise<void> {
   }
   if (!args.yes) {
     const confirmed = await askYes(
-      `Install the marbles skill (${scope}) using npx skills? [Y/n] `
+      `Install the marbles skill (${scope})? [Y/n] `
     );
     if (!confirmed) {
       ctx.io.print("Skipped skill installation.");
@@ -626,7 +626,7 @@ export const setupCommand = defineCommand({
     },
     {
       command: "setup skills [--local | --global] [--yes]",
-      summary: "install the marbles skill via npx skills",
+      summary: "install the marbles skill bundled with this version",
     },
   ],
 });

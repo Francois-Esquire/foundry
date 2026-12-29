@@ -77,11 +77,13 @@
     "dist/**/*.d.ts",
     "dist/migrations/**",
     "CHANGELOG.md",
-    "LICENSE.vendors"
+    "LICENSE.vendors",
+    "llms.txt",
+    "skills/marbles/**/*.md"
   ],
   "scripts": {
-    "build": "rm -rf dist && bun run db:generate && tsdown",
-    "clean": "rm -rf dist .cache .turbo coverage src/database/migrations/bundled.ts",
+    "build": "rm -rf dist && bun run db:generate && tsdown && bun scripts/prepare-distribution.ts",
+    "clean": "rm -rf dist .cache .turbo coverage src/database/migrations/bundled.ts llms.txt skills",
     "db:check": "bun drizzle.generate.ts --check",
     "db:generate": "bun drizzle.generate.ts",
     "db:release": "bun drizzle.generate.ts --write --release",

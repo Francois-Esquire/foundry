@@ -8,9 +8,19 @@ description: Write, structure, extend, review, or debug TypeScript workspace aut
 Marbles runs TypeScript workspace automations stored under `.foundry/marbles/`
 using the portable authoring API from `@foundry.sh/marbles`.
 
-Read `references/api.md` when you need exact signatures, context properties,
-provider wiring, or CLI commands. Read `references/patterns.md` when composing
-multi-step handoffs, approvals, sessions, sandboxes, or task/observer loops.
+This file covers when and how to author. Open a reference only when the task
+needs it:
+
+| Read | When you need |
+| --- | --- |
+| `references/api.md` | Exact signatures, context properties, provider wiring, or CLI commands |
+| `references/patterns.md` | Worked handoffs, approvals, sessions, sandboxes, and task/observer loops |
+
+When the package is installed, `marbles docs` lists the same references and
+`marbles docs <topic>` prints one (`marbles docs api`, `marbles docs patterns`).
+The copy inside `node_modules/@foundry.sh/marbles` matches the installed
+version; prefer it to documentation online, and check `marbles --version`
+against this skill's `metadata.version` when they may differ.
 
 ## The mental model
 
@@ -209,6 +219,21 @@ Understanding *why* these rules exist helps you avoid load errors and replay bug
   working directory (including inside a `worktree.create` body); `mount: myWorkspace`
   mounts a declared `workspace(...)`. Use `sandbox({ files: { ... } })` for a
   mountless scratch container under `/workspace`.
+
+## Operating rules
+
+- **A person answers approvals.** Never answer a run's `run.ask.approval` or
+  `run.ask.question` for the user; surface it and wait.
+- **Keep secrets out of source.** Name a provider key by its environment
+  variable (`apiKey: "MY_KEY"`); never write the key into `.foundry/marbles/`.
+- **Install the skill only when asked.** `marbles skill install` copies the
+  skill that ships with the installed package into `.agents/skills/marbles`
+  and `.claude/skills/marbles` without network access; `--global` installs
+  under the home directory and `--target agents|claude|all` picks the folders.
+  Reinstall after upgrading the package so the skill matches it.
+- **Never edit installed copies.** Files under
+  `node_modules/@foundry.sh/marbles` and an installed skill are replaced on the
+  next install.
 
 ## Complete example
 
