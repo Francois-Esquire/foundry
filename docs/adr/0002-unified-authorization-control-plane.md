@@ -42,6 +42,8 @@ Phase 1 introduces `@foundry/authorization` and its full conformance, security, 
 - `@foundry/workflows` approval gates and `@foundry/models` / host facades in `apps/marbles` and `apps/works`.
 - Deprecation and removal of the legacy `@foundry/lib/authorization` prototype once all callers migrate.
 
+**Status update:** `@foundry/agents`, `@foundry/modules`, `apps/marbles`, and `apps/works` have migrated onto `@foundry/authorization`, and the legacy `@foundry/lib/authorization` prototype has been removed. `@foundry/workflows` approval gates remain independent of `@foundry/authorization`.
+
 ## Consequences
 
 - One authority model and store contract covers interactive approvals, multi-approver quorums, delegated attenuation, one-shot execution, and live revocation across browsers, serverless runtimes, and local SQLite hosts.

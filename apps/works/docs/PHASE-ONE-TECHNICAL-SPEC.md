@@ -1,6 +1,6 @@
 # Works phase-one technical specification
 
-Status: reflects current `main` for all landed control-plane, authorization, execution, sandbox, authoring, and shell subsystems, and defines the target seams for the three deferred phase-one surfaces (live approvals, `DesktopBridge`, and the redesigned Artifacts / Editor binding layer).
+Status: reflects current `main` for all landed control-plane, authorization, live approvals, `DesktopBridge`, Artifacts / Editor binding, AI/Agents, ecosystem, daemon, execution, sandbox, authoring, and shell subsystems.
 
 - Domain glossary: [CONTEXT.md](CONTEXT.md)
 - Requirements & status matrix: [PHASE-ONE.md](PHASE-ONE.md)
@@ -16,29 +16,33 @@ Renderer (React + TanStack Query + oRPC over MessagePort)
    ├── Preload (contextBridge window controls + MessagePort forwarding)
    │
    ▼
-Electron Shell (apps/works/src/main/index.ts)
-   │  window lifecycle, safeStorage vault, nativeTheme, module-app: protocol
+Electron Shell (apps/works/src/main/index.ts)  /  Headless Daemon (src/main/daemon.ts)
+   │  window lifecycle, safeStorage vault, DesktopBridge (electron-bridge.ts), module-app: protocol
    │
    ▼  composeWorks(options)
 Headless Control Plane (apps/works/src/main/works.ts)
-   ├── @foundry/authorization   SqliteAuthorizationStore (Grants, Restrictions, Permits)
+   ├── @foundry/authorization   SqliteAuthorizationStore (Grants, Restrictions, Permits, Approvals)
    ├── @foundry/modules         SqliteModuleStore, Manifests, Gateway, Platform
-   ├── @foundry/artifacts       JsonArtifactStore + file-backed blobs
+   ├── @foundry/artifacts       JsonArtifactStore + file-backed blobs + WorksArtifacts / EditorBindings
    ├── @foundry/sandbox         Driver seam + Containers + Microsandbox provider
+   ├── AI & Ecosystem           ModuleAi, ModuleAgents, ModuleMcpHub, WorksMcpServer, ModuleBus, SecretProxy
    └── @foundry.sh/marbles/lib  Required Engine (SQLite Queue, Sessions, ExecutionRuns)
 ```
 
 | Subsystem | Owning module / seam | Responsibility |
 | --- | --- | --- |
-| Control plane | [`apps/works/src/main/works.ts`](../src/main/works.ts) | `composeWorks` wires all services, registers four-stage `TeardownStages` shutdown, and exposes `rpc`, `authorization`, and `close()`. |
-| Authorization | [`apps/works/src/main/authorization.ts`](../src/main/authorization.ts) | Opens `authorization.sqlite` via `SqliteAuthorizationStore` (`@foundry/authorization/store/sqlite`) and constructs the unified `Authorization` hub. |
+| Control plane & daemon | [`apps/works/src/main/works.ts`](../src/main/works.ts), [`daemon.ts`](../src/main/daemon.ts) | `composeWorks` wires all services, registers four-stage `TeardownStages` shutdown, and exposes `rpc`, `authorization`, `delegation`, `mcp`, `mcpServer`, `moduleBus`, and `close()`. `startWorksDaemon` hosts the same control plane headlessly. |
+| Authorization & live approvals | [`apps/works/src/main/authorization.ts`](../src/main/authorization.ts), [`gateway/approvals.ts`](../src/main/gateway/approvals.ts) | Opens `authorization.sqlite` via `SqliteAuthorizationStore` (`@foundry/authorization/store/sqlite`), constructs the unified `Authorization` hub, and drives interactive pending-grant approval flows (`ModuleApprovals`). |
+| Desktop bridge | [`apps/works/src/main/desktop/bridge.ts`](../src/main/desktop/bridge.ts), [`electron-bridge.ts`](../src/main/desktop/electron-bridge.ts) | Isolates desktop theme, notifications, native open/save dialogs, and clipboard behind `DesktopBridge`, with `createUnavailableDesktopBridge()` for headless/test runs. |
+| File Artifacts & Editors | [`apps/works/src/main/artifacts/service.ts`](../src/main/artifacts/service.ts), [`bindings.ts`](../src/main/artifacts/bindings.ts), [`resolver.ts`](../src/main/artifacts/resolver.ts) | Manages user `File Artifact`s, discovers `editors[]` registrations, stores editor preferences, issues opaque runtime-scoped `EditorBindings`, and serves `works.editors.binding` and `works.artifacts.*`. |
+| AI, Agents & Ecosystem | [`apps/works/src/main/ai/`](../src/main/ai/service.ts), [`ecosystem/`](../src/main/ecosystem/mcp-hub.ts), [`gateway/`](../src/main/gateway/ai.ts) | Provides host-side model generation/streaming (`ModuleAi`), bounded agent runs (`ModuleAgents`, `ModuleTokenBudget`), delegated grants, MCP hub/server, `ModuleBus`, and `SecretProxy`. |
 | Execution engine | [`apps/works/src/main/execution/engine.ts`](../src/main/execution/engine.ts) | Starts the required Marbles `Engine`, configures named `Concurrency pool`s, adapts Works tasks (`WORKS_TASKS`), and owns clean engine disposal. |
 | Engine persistence | [`apps/works/src/main/execution/store.ts`](../src/main/execution/store.ts) | Opens `engine.sqlite` combining `SqliteSessionStore` (`@foundry/agents`), `makeSqliteQueueStore` (`@foundry/queue`), and Works execution/observation/gap tables. |
 | Module persistence | [`apps/works/src/main/modules/artifact-store.ts`](../src/main/modules/artifact-store.ts), [`local-library.ts`](../src/main/modules/local-library.ts) | Pairs `SqliteModuleStore` (sharing `authorization.sqlite`) with `JsonArtifactStore` + `blobFiles` and per-Module `{source,artifact,data}` directories. |
 | Sandbox coordination | [`apps/works/src/main/modules/sandboxes/coordinator.ts`](../src/main/modules/sandboxes/coordinator.ts), [`capacity.ts`](../src/main/modules/sandboxes/capacity.ts) | Owns one authoring/build `Container` per Module over `@foundry/sandbox`, governed by `ModulePower` and shared `SandboxCapacity`. |
 | Released runtime & proxy | [`apps/works/src/main/modules/runtime/runtime.ts`](../src/main/modules/runtime/runtime.ts), [`proxy.ts`](../src/main/modules/runtime/proxy.ts) | Runs released `Program`s via `@foundry/modules/platform`, enforces mount restrictions and HTTPS network allowlists, and proxies Views over `module-app:`. |
 | Authoring & reconciliation | [`apps/works/src/main/modules/authoring/service.ts`](../src/main/modules/authoring/service.ts), [`apps/works/src/app/modules/proposal.ts`](../src/app/modules/proposal.ts) | Runs agent turns in the Module sandbox, persists proposals/transcripts, and performs pure synchronous 3-way `Draft` reconciliation in the renderer. |
-| RPC & shell | [`apps/works/src/main/api/router/index.ts`](../src/main/api/router/index.ts), [`apps/works/src/app/layout/shell.tsx`](../src/app/layout/shell.tsx) | Typed oRPC router over `MessagePort` (`access`, `audit`, `authoring`, `moduleSettings`, `modules`, `power`, `runtime`, `theme`, `vault`) and frameless React UI. |
+| RPC & shell | [`apps/works/src/main/api/router/index.ts`](../src/main/api/router/index.ts), [`apps/works/src/app/layout/shell.tsx`](../src/app/layout/shell.tsx) | Typed oRPC router over `MessagePort` (`access`, `approvals`, `artifacts`, `audit`, `authoring`, `moduleSettings`, `modules`, `power`, `runtime`, `theme`, `vault`) and frameless React UI (`approvals/`, `artifacts/`, `pages/`). |
 
 Startup failure at any stage unwinds already-opened resources through `shutdownInStages` and fails Works startup cleanly rather than falling back to an unmonitored mode.
 
@@ -157,9 +161,9 @@ Effective numeric settings resolve from `MODULE_SETTING_HOST_POLICY` ([`packages
 | `queues.workflows.concurrency` | 1 | 4 | runs | `module/<id>/workflows` pool |
 | `audit.retentionDays` | 30 | 30 | days | Terminal run retention window |
 | `audit.maxTerminalEntries` | 10,000 | 10,000 | entries | Terminal run count ceiling |
-| `artifacts.maxFileBytes` | 16 MiB | 16 MiB | bytes | Reserved for File Artifact provider |
-| `artifacts.chunkBytes` | 256 KiB | 256 KiB | bytes | Reserved for File Artifact transfers |
-| `explorer.pageSize` | 100 | 100 | entries | Reserved for Artifact enumeration |
+| `artifacts.maxFileBytes` | 16 MiB | 16 MiB | bytes | File Artifact save/create admission |
+| `artifacts.chunkBytes` | 256 KiB | 256 KiB | bytes | File Artifact chunked reads |
+| `explorer.pageSize` | 100 | 100 | entries | Artifact enumeration page size |
 
 `sandbox.idlePolicy` (`keep-on` while Module power is on) and authority keys (`network`, `artifacts.access`, `host.operations`) are rejected as numeric settings; authority is always managed as Grants and Restrictions in Access.
 
@@ -175,10 +179,20 @@ In accordance with [ADR-0002](../../../docs/adr/0002-unified-authorization-contr
 
 | Capability / Grant | Mode | Scope & behavior |
 | --- | --- | --- |
-| `works.system.theme` | stream | Read-only `{ mode, effective, revision }` snapshots from `systemTheme`. |
+| `works.desktop.theme` (`works.system.theme` legacy alias) | stream | Read-only `{ mode, effective, revision }` snapshots from `DesktopBridge.theme` / `systemTheme`. |
+| `works.desktop.notify` | unary | Rate-limited native desktop notifications attributed to the calling Module. |
+| `works.desktop.dialog.{open,save}` | unary | Bounded native file dialogs without exposing host paths: `open` returns basenames and base64 bytes, and `save` takes `contentBase64` and returns `{ bytesWritten, canceled, saved, name? }`. |
+| `works.desktop.clipboard.{read,write}` | unary | Separately gated, byte-bounded plain-text desktop clipboard access. |
+| `works.editors.binding` | unary | Resolves the host-issued opaque `Editor binding` (`artifactId`, `contentId`, `entry`, `mode`). |
+| `works.artifacts.{read,save,watch,create,list}` | unary / stream | Chunked `File Artifact` reads, digest-fenced idempotent saves with receipts, live watches, creation, and type-scoped listing (excluding `Module Artifact`s). |
+| `works.ai.{generate,stream}` | unary / stream | Host-side model generation and streaming using vault credentials under `ModuleTokenBudget`. |
+| `works.agents.{run,stream,cancel}` | unary / stream | Bounded multi-step agent runs with explicit capability constraints and cancellation. |
 | `works.execution.start` | unary | Starts an approved `Registered workflow` (`workflows: ["id@version"]` constraint) with idempotent `request` key on `module/<id>/workflows`. Landed workflows: `works.examples.ticker@1`, `works.text.summarize@1`. |
 | `works.execution.watch` | stream | Streams snapshot and updates for an execution owned by the calling runtime. |
 | `works.execution.cancel` | unary | Cancels an execution owned by the calling runtime. |
+| `works.mcp.{tools.list,tools.call,resources.read}` | unary | Host-mediated MCP tool and resource access via `ModuleMcpHub`. |
+| `works.modules.call` | unary | Authorized inter-module invocation via `ModuleBus`. |
+| `works.secrets.fetch` | unary | Host-mediated HTTP requests injecting vault secrets via `SecretProxy` without exposing secret values to guests. |
 | `network` (Grant) | sandbox allowlist | TLS/HTTPS destination allowlist enforced by the sandbox driver at Program start. |
 
 ### `module-app:` proxy and reactive theme relay
@@ -190,28 +204,32 @@ Views load inside sandboxed iframes on a random `module-app:` origin with no pre
 - Under `/_module/`: `GET` with `Accept: text/event-stream` opens a runtime-bound streaming lifetime (used by `/_module/theme` and future event relays) that aborts immediately when the request or Program endpoint stops; other `GET`/`HEAD`/`POST` requests use a 10 s timeout and 2 MiB POST body cap.
 - Outside `/_module/`: only `GET`/`HEAD` of declared View paths or static assets are admitted.
 
-## 7. Deferred phase-one design seams
+## 7. Landed integration seams (approvals, desktop, artifacts, AI, and ecosystem)
 
-Three phase-one surfaces are intentionally deferred for clean design on top of the landed control plane:
+The integration seams originally deferred from the initial harness have landed on `main` over `composeWorks`:
 
 ### Live approvals
 
-- **Goal**: Surface pending authority decisions cleanly in the UI without ad-hoc per-service approval brokers.
-- **Target seam**: Persist pending approval requests as `pending` `Grant` nodes in `@foundry/authorization` and park waiting execution work on `@foundry/queue` `Suspension`s where durable pauses are needed, sharing one review/approve/deny path across authoring and runtime capabilities.
+- Implemented in [`gateway/approvals.ts`](../src/main/gateway/approvals.ts) (`ModuleApprovals`), exposed via the oRPC `approvals` router (`src/main/api/router/approvals.ts`), and rendered in `src/app/approvals/` (`approval-dock.tsx`, `approval-card.tsx`, `approval-prompt.tsx`).
+- Pending capability requests create `pending` `Grant` nodes in `@foundry/authorization` and await user approve/deny decisions interactively rather than using ad-hoc per-service brokers.
 
 ### `DesktopBridge`
 
-- **Goal**: Make Electron integration an explicit, narrow adapter consumed by `apps/works/src/main/index.ts` rather than scattering Electron imports across window, quit, vault, theme, and protocol modules.
-- **Target seam**: Define a small `DesktopBridge` interface covering native theme observation, window chrome and unsaved-change confirmation dialogs, encrypted secret storage, and `module-app:` protocol registration so the entire shell composition can be exercised with in-memory adapters outside Electron.
+- Defined in [`desktop/bridge.ts`](../src/main/desktop/bridge.ts) with the Electron implementation in [`desktop/electron-bridge.ts`](../src/main/desktop/electron-bridge.ts) and Gateway capability providers in [`gateway/desktop.ts`](../src/main/gateway/desktop.ts).
+- Covers native theme observation (`works.desktop.theme`, plus legacy `works.system.theme`), notifications (`works.desktop.notify`), bounded open/save file dialogs (`works.desktop.dialog.{open,save}`), and separately gated clipboard read/write (`works.desktop.clipboard.{read,write}`), falling back cleanly to `createUnavailableDesktopBridge()` in headless daemon and test runs.
 
-### Redesigned Artifacts, Explorer, and Editor binding layer
+### Artifacts, Explorer, Editor bindings, and workspace `modules/`
 
-- **Goal**: Give user-created `File Artifact`s and loadable editor Modules a clean, durable, authorization-governed contract before building **Docs/Markdown** ([PHASE-THREE.md](PHASE-THREE.md)).
-- **Target seams**:
-  - **Shell & explorer**: Restore **Artifacts** to the top rail band with a typed grid/resolver over `@foundry/artifacts`, filtering out `Module Artifact`s by default while preserving explicit Module resolution and multi-file entry selection.
-  - **Editor registration & host-owned bindings**: Consume `editors[]` declarations from `foundry.module-manifest/1` and issue opaque runtime-scoped `Editor binding`s (`works.editors.binding`) that pin Artifact, Content, entry path, and `read | write` mode—never trusting guest URLs or arguments for access.
-  - **Core Artifact capabilities**: Register `works.artifacts.{read,list,watch,save,create}` governed by `@foundry/authorization` Grants (binding-only baseline, opt-in scoped Grants for broader enumeration/observation) over `@foundry/artifacts` + `@foundry/workspaces`, using fenced in-place working `Content` saves with `SourceEvidence`-style origin attribution and recoverable human/agent conflicts.
-  - **Core `modules/` convention**: Establish repository-level loadable core Module projects packaged through the standard `@foundry/modules` import flow rather than special-case shell screens.
+- **Shell & explorer**: **Artifacts** sits in the top rail band (`/artifacts`, `/artifacts/:artifactId`, `src/app/artifacts/`), filtering out `Module Artifact`s by default and resolving preferred editors via `EditorResolver` and `openSqliteEditorPreferenceStore`.
+- **Editor registration & host-owned bindings**: `discoverEditors` reads `editors[]` from `foundry.module-manifest/1`, and `EditorBindings` issues opaque runtime-scoped bindings resolved through `works.editors.binding`, pinning Artifact, Content, entry path, and `read | write` mode on the host.
+- **Core Artifact capabilities**: [`artifacts/gateway/contract.ts`](../src/main/artifacts/gateway/contract.ts) and [`artifacts/gateway/providers.ts`](../src/main/artifacts/gateway/providers.ts) implement `works.artifacts.{read,list,watch,save,create}` with chunked reads, digest-fenced idempotent saves, SQLite receipt tracking (`receipts.ts`), evidence recovery (`recoverArtifactEvidence`), and authorization constraints that exclude `Module Artifact`s.
+- **Workspace `modules/` convention**: Loadable core Modules live under `modules/` ([`@foundry/agentic-kit`](../../../modules/agentic-kit/README.md), [`@foundry/documents`](../../../modules/documents/README.md), and [`@foundry/sheets`](../../../modules/sheets/README.md)) and package through `@foundry/modules`.
+
+### AI, Agents, ecosystem services, and headless daemon
+
+- `src/main/ai/` (`ModuleAi`, `ModuleAgents`, `ModuleTokenBudget`, `delegation.ts`) and `src/main/gateway/{ai,agents,delegation}.ts` expose host-mediated `works.ai.{generate,stream}` and `works.agents.{run,stream,cancel}` with delegated grants and token caps.
+- `src/main/ecosystem/` (`ModuleMcpHub`, `WorksMcpServer`, `ModuleBus`, `SecretProxy`) and `src/main/gateway/{mcp,module-bus,secrets}.ts` expose `works.mcp.*`, `works.modules.call`, and `works.secrets.fetch`.
+- [`daemon.ts`](../src/main/daemon.ts) (`startWorksDaemon`) runs `composeWorks` headlessly without Electron.
 
 ## 8. Verification strategy
 

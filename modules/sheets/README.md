@@ -6,7 +6,8 @@ numbers, text, booleans and formulas. Formulas can refer to other sheets
 recalculates the cells that depend on it.
 
 This is the first iteration. It edits, calculates, saves and reopens
-workbooks, and does little else.
+workbooks, and supports scoped agentic edits built on
+[`@foundry/agentic-kit`](../agentic-kit/README.md).
 
 ## Working on it
 
@@ -29,10 +30,11 @@ and React editor UI interactions in happy-dom.
 
 | Context | Kind | Where | Relationship |
 | --- | --- | --- | --- |
-| Workbook | Core | `src/workbook/` | Owns contents, rules and the file format. |
+| Workbook | Core | `src/workbook/` | Owns contents, rules, workbook operations and the file format. |
 | Formula calculation | Generic | `src/calculation/` | The Workbook defines `FormulaEngine`; HyperFormula is adapted to it. |
 | Editing | Supporting | `src/editor/`, `src/draft.ts` | Uses the Workbook; owns the Draft, saving and conflicts. |
-| Works Artifacts | Upstream | `src/editor/artifact-host.ts`, `src/program.ts` | Sheets conforms to Works' protocol behind one adapter. |
+| Agentic commands | Supporting | `src/agentic/` | Connects `EditorSession` and `Workbook` operations to `@foundry/agentic-kit` (`CommandStore`, `AgenticPlane`) for scoped prompts, formula error audits, and reviewable cell/sheet proposals. |
+| Works Artifacts | Upstream | `src/editor/artifact-host.ts`, `src/program.ts` | Sheets conforms to Works' protocol behind one adapter and `@foundry/agentic-kit/program`. |
 
 The Workbook is where Sheets has its own rules, so it gets the deepest
 model. Calculation is a commodity: Sheets specifies what it needs and
@@ -80,8 +82,13 @@ Scores out of 5, each against the code as it stands.
   own view state only: the chosen sheet, the selected cell and text being
   typed. `SheetEditor` holds typed text with the cell it was typed for,
   so it outlives the contents field.
-- `view.tsx` builds one session for the page, renders the editor and
-  starts the session. Leaving the page ends it.
+- `src/agentic/` (`sheet-commands.ts`, `prompts.ts`, `audit.ts`,
+  `proposal-view.tsx`) bridges `EditorSession` to `@foundry/agentic-kit`:
+  selection- and sheet-scoped prompts, workbook formula error auditing,
+  validated operation scripts, and reviewable proposal previews.
+- `view.tsx` builds one session for the page, renders the editor (with
+  `@foundry/agentic-kit/ui`'s `AgenticPlane`) and starts the session. Leaving
+  the page ends it.
 
 ### The formula engine specification
 
@@ -297,8 +304,7 @@ So `dist/sheets.module.json` and its `outputs/view.js` combine MIT code
 with GPL-3.0-only code, and anyone who distributes them must meet the
 GPLv3's terms for that combination. The package declares
 `MIT AND GPL-3.0-only` for that reason. Works itself does not depend on
-Sheets at runtime: `apps/works` lists it only as a dev dependency for its
-tests.
+Sheets at runtime or in its package manifest.
 
 Before shipping Sheets outside this repository, someone has to decide
 whether GPLv3 distribution is acceptable or buy a proprietary key. Without

@@ -1,10 +1,10 @@
 # Fonts
 
 The website and Spyglass share the [system serif stack](book.css) and static Inter.
-Works and Blume use variable Inter and [IBM Plex Mono Regular](ibm-plex/README.md).
-Blume also uses Inter italic for notes and additional weights and styles for code.
+Works and the documentation site (`apps/documentation`, built with Blume) use variable Inter and [IBM Plex Mono Regular](ibm-plex/README.md).
+The documentation site also uses Inter italic for notes and additional weights and styles for code.
 
-These Latin WOFF2 files are the original Google Fonts responses used by Blume. Each link identifies the upstream version.
+These Latin WOFF2 files are the original Google Fonts responses used by the documentation site (`apps/documentation`, built with Blume). Each link identifies the upstream version.
 
 - [ibm-plex-mono-regular-italic.woff2](https://fonts.gstatic.com/s/ibmplexmono/v23/-F6pfjptAgt5VM-kVkqdyU8n1ioa1XdgregdFA.woff2)
 - [ibm-plex-mono-medium-italic.woff2](https://fonts.gstatic.com/s/ibmplexmono/v23/-F6sfjptAgt5VM-kVkqdyU8n1ioSJlR1gMoQPttozw.woff2)

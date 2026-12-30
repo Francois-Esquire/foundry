@@ -55,8 +55,9 @@ you distribute the font.
 
 Add the original here and an explicit matching export in [package.json](package.json).
 `assetsIn` selects the exports in the requested folder and preserves nested paths.
-Blume stages all standalone Marbles examples and Prompts screenshots from this
-package. Use `<include>/_shared/marbles/pre-push.ts</include>` in a guide.
+The documentation site (`apps/documentation`, built with Blume) stages all
+standalone Marbles examples and Prompts screenshots from this package. Use
+`<include>/_shared/marbles/pre-push.ts</include>` in a guide.
 Keep each multi-file example together so its relative imports work after copying.
 
 Run `bun run test --filter=@foundry/assets` and `bun run test:boundaries`

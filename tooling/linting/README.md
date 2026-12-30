@@ -25,14 +25,21 @@ says which nodes hold a prompt.
 
 | Node | Read as |
 | --- | --- |
+| `` prompt`…` ``, `` x.prompt`…` ``, `x.prompt("…")` | Foundry (portable message) |
+| `` prompt.skill`…` ``, `prompt.skill("…")`, `` x.prompt.skill`…` ``, `x.prompt.skill("…")` | Foundry (portable skill template, with frontmatter) |
+| `` x.antigravity`…` ``, `x.antigravity("…")` | Antigravity |
 | `` x.claude`…` ``, `x.claude("…")` | Claude Code |
 | `` x.codex`…` ``, `x.codex("…")` | Codex |
+| `` x.grok`…` ``, `x.grok("…")` | Grok (Cursor) |
+| `` x.hermes`…` ``, `x.hermes("…")` | Hermes |
+| `` x.opencode`…` ``, `x.opencode("…")` | OpenCode |
 | `` x.pi`…` ``, `x.pi("…")` | Pi |
 
-Any object works before the member, so `mine.claude` from `assemble` is
+Any object works before a dialect member, so `mine.claude` from `assemble` is
 checked too. A call counts when its one argument is a string literal or a
 template literal without substitutions. A `${}` inside a tagged template is
-a hole: nothing is reported across it.
+a hole: nothing is reported across it. `prompt.skill` automatically uses the
+`template` surface with frontmatter skipping regardless of `surface` settings.
 
 One rule per diagnostic code, named after the code, so each has its own
 severity.
@@ -55,7 +62,7 @@ Shared by every prompts rule under `settings.foundry.prompts`. All optional.
 {
   "foundry": {
     "prompts": {
-      "dialects": { "house": "claude" }, // extra member names, each a stock dialect
+      "dialects": { "house": "claude" }, // extra member names, each a stock dialect (`antigravity`, `claude`, `codex`, `grok`, `hermes`, `opencode`, `pi`)
       "skills": ["code-review", ".claude/skills"], // names, or directories to list
       "agents": [".claude/agents"],
       "surface": "message" // or "template"
@@ -142,8 +149,10 @@ What Biome cannot do shapes what it checks:
 - **Two checks only.** `template-only` and `consumed-by-harness` need no
   list of names. The other two would need names baked into the file at
   generation time, so they are left to ESLint and Oxlint.
-- **No settings.** Only the stock member names are read, always as a
-  message. There is no `dialects`, `skills`, `agents`, or `surface`.
+- **No settings.** Only the seven stock dialect member names (`antigravity`,
+  `claude`, `codex`, `grok`, `hermes`, `opencode`, `pi`) are read, always as a
+  message. There is no `dialects`, `skills`, `agents`, or `surface` (and
+  `prompt` / `prompt.skill` are checked by ESLint and Oxlint).
 - **The whole prompt is underlined.** A GritQL regex matches a node's
   whole text, so the finding spans the tagged template or the argument,
   and there is one per prompt, not one per reference. The rule name is at
@@ -156,9 +165,9 @@ What Biome cannot do shapes what it checks:
   ([biome#3718](https://github.com/biomejs/biome/issues/3718)), so
   `SKILL.md` and agent files wait for that parser in every host.
 
-This repository runs the rules on itself through `biome.jsonc`; the
-extension's fixtures are excluded, since they hold every notation on
-purpose.
+This repository runs the rules on itself through `biome.jsonc`;
+`tooling/vscode-extension/fixtures/**` and `packages/prompts/src/test/**` are
+excluded, since they hold every notation on purpose.
 
 ## Develop
 

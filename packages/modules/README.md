@@ -89,8 +89,9 @@ capabilities it does not provide or whose constraints its provider denies; a req
 one blocks the start, an optional one does not. A required, available capability
 without a matching Grant also blocks (`ungranted-capability`). It separately returns
 capabilities that still need Grants, matched by the digest each provider resolves from
-the raw requested constraints, the same digest invocation admission compares. The
-registry keeps the exact approved Grant set for each Installation.
+the raw requested constraints, the same digest invocation admission compares. Approved
+Grants are persisted in `@foundry/authorization` (accessed via `modules.authorization`),
+not inside `module_installations`.
 
 `@foundry/modules` lists what a version asks for and matches Grants:
 `moduleAccessRequests` (each capability request with its availability and
@@ -141,7 +142,8 @@ and provider implementations. See [Storage](#storage) for where Module records l
 records: one Module per Artifact and one Artifact per Module, retained manifests owned
 by the Module that retained them, unique Installation ids, an Installation selecting a
 version of a registered Module, the generation compare-and-set, status and start-budget
-transitions, one Grant per capability, and the refusal to delete a Module an
+transitions, one Grant per capability (persisted in `@foundry/authorization` via
+`modules.authorization`), and the refusal to delete a Module an
 Installation still selects. Each command reads the fields it takes from its input once,
 by name, wherever they live (an own property or a getter on a prototype, so a class
 instance is honoured), copies them before its first await, and then runs one
@@ -151,7 +153,13 @@ one pass that reads each of its properties once. Lists come
 back in id order (UTF-16 code units), paged by id; the registry reads every matching
 record and sorts it, which suits a local library.
 
-`new Modules({ store, artifactOfContent })`: `artifactOfContent(contentId)`
+`new Modules({ store, authorization, authorizationStore, artifactOfContent })`:
+Grants are stored in `@foundry/authorization` and exposed on `modules.authorization`.
+Pass an existing `authorization` instance or an `authorizationStore` in
+`ModulesOptions`; when neither is supplied, `Modules` calls
+`store.openAuthorizationStore()` if the `ModuleStore` provides one (e.g.
+`SqliteModuleStore` sharing the host's SQLite database), or falls back to a
+`MemoryAuthorizationStore`. `artifactOfContent(contentId)`
 answers which Artifact a Content belongs to, or `null` when there is none, as
 `async (id) => (await artifacts.getContent(id))?.artifactId ?? null` does. With it, an
 Installation can be created at, or moved to, only a version whose Content exists and
@@ -170,10 +178,12 @@ view is `"host"`, and so is the registry a transaction hands its work, and a
 cancels Invocations once a revoke commits and a rollback could then restore the Grant.
 
 `ModuleStore` from `@foundry/modules/store` is the seam: reads plus one atomic
-`commit(write)` and an optional `transaction(work)`. It enforces nothing. A write puts
-and deletes Modules, retained manifests (`StoredManifest`) and Installations with their
-whole Grant set (`StoredInstallation`), deletes before puts; the record schemas are in
-`@foundry/modules`. A store takes a write by reading each property the write
+`commit(write)`, optional `transaction(work)`, and optional `openAuthorizationStore()`.
+It enforces nothing. A write puts and deletes Modules, retained manifests
+(`StoredManifest`), and Installations (`StoredInstallation`), deletes before puts;
+the record schemas are in `@foundry/modules`. Grants are not stored in
+`StoredInstallation` or `module_installations` — they live in `@foundry/authorization`.
+A store takes a write by reading each property the write
 names once, by name, when `commit` is called, captures each record field by field into
 plain objects, and copies the capture; both stores share that capture
 (`store/captured`). It refuses, with a `TypeError` naming the property and before
@@ -234,53 +244,16 @@ rejects with that error, or an aggregate of them). Transactions do not nest:
 `transaction` on the registry `work` was handed rejects at once with a
 `ReentrantCallError`. Over a store without `transaction`, `work` runs alone among the
 registry's commands, each command lands as it commits and stays if `work` throws, and so
-its effects run either way. On SQLite the transaction begins `BEGIN IMMEDIATE` (Drizzle's libSQL driver begins
-every transaction so), so it holds the write lock from its first statement and a write
-from another connection waits for that connection's busy timeout or fails with
-`SQLITE_BUSY`; it never lands in between.
+its effects run either way.
 
-Each store and each registry takes one call at a time, so a call to it from inside its
-own transaction's `work` (or from `onCommit`) could only wait for itself. It is refused
-at once with a `ReentrantCallError` from `@foundry/lib/turns` that says to use the view,
-the registry passed to `work`, or the transaction passed to `onCommit`. A caller that is
-merely concurrent still waits its turn. The two are told apart by asynchronous context
-(`AsyncLocalStorage`), which detects re-entry by ancestry, not wait cycles: a
-transaction that awaits a continuation registered outside it, which then calls the
-outer store, still deadlocks, as do two stores each taken inside the other's work.
-
-Host requirement: the store's queue covers only its own instance. Within one process,
-the host must serialize writes per database file across every client and store on it.
-A second libSQL client in the same process does not wait usefully: libSQL waits out its
-busy timeout synchronously, holding up the thread the first client needs to commit, so
-it blocks for the whole timeout and then fails with `SQLITE_BUSY`. Do not open the same
-file with a second SQLite library in the process either. Connection settings such as
-WAL and the busy timeout are the host's.
-
-A defect of `@libsql/client` 0.18.0, which the store cannot work around: a client whose
-`BEGIN` fails with `SQLITE_BUSY` keeps the failed statement open, and its next
-transaction fails at `COMMIT` with "SQL statements in progress". In rollback-journal
-mode the file can stay blocked even for a fresh client. The store cannot reset a client
-it was handed, so a host should use WAL mode and replace its client after a
-`SQLITE_BUSY`.
-
-A storage limit of the SQLite store, not a rule of the package: SQLite does not give
-back every value as it was bound. So `commit` refuses, before writing anything and
-through a transaction's view as well, a write that puts any of these, with a
-`RangeError` naming the field (such as `putInstallations[0].installation.containerId`):
-
-- U+0000 or text that is not well-formed UTF-16 in a plain text column (an id, a
-  Content or Artifact id, a container id, a status). libSQL cuts text at a NUL, and a
-  lone surrogate is bound changed. A read, filter or delete by such a key finds
-  nothing, and the constructor refuses such a `scope`. Manifests and Grants are JSON,
-  which escapes both, so they keep them.
-- NaN, an infinity, `-0`, a non-number, or a number beyond `Number.MAX_SAFE_INTEGER` in an integer
-  column (`createdAt`, `updatedAt`, `leaseExpiresAt`, `generation`, `startAttempts`).
-- In a JSON value (a manifest, a Grant): NaN, an infinity or `-0`, `undefined` as a
-  property or array item, a hole, anything but a plain object or array (a `Date`, a
-  `Map`), or a value that contains itself.
-
-Best-effort reentrancy detection uses `@foundry/lib/async-scope` (backed by
-`AsyncLocalStorage` on Node/Bun, and a no-op fallback in Web-standard runtimes).
+For shared SQLite/libSQL concurrency (`BEGIN IMMEDIATE`), host
+write-serialization, `@libsql/client` `0.18.0` `SQLITE_BUSY` handling,
+value-storability limits, and `Turns` reentrancy behavior, see
+[SQLite and libSQL store notes](../lib/README.md#sqlite-and-libsql-store-notes).
+In `SqliteModuleStore`, those storability checks apply to plain-text keys and
+fields (`id`, `artifactId`, `contentId`, `containerId`, `status`), integer
+columns (`createdAt`, `updatedAt`, `leaseExpiresAt`, `generation`,
+`startAttempts`), and JSON retained manifests (`module_manifests.manifest`).
 
 ## Compose a Module platform
 
@@ -354,7 +327,7 @@ That order needs the Artifact step to commit when it returns, so each of these
 operations must own its Artifact commit. Called inside a caller's Artifact transaction
 (which `Artifacts.transaction` would join, committing the Artifact only with the
 caller's), it is refused before anything is written, Installations included, with a
-`ModuleCrossStoreError`. The manager offers no way to ask whether a transaction is open,
+`ModuleCrossStoreError`. `Artifacts` offers no way to ask whether a transaction is open,
 so the operation asks by effect: it runs an empty Artifact transaction whose
 `afterCommit` marks that it ran, which happens before the call returns only for a
 transaction of its own. Against a store that writes on every commit (the JSON store),
@@ -428,7 +401,7 @@ in this package format without resolving the disagreement.
 Import creates the Module Artifact when absent, reuses an identical tagged Content
 version, or explicitly revises frozen Content and freezes the successor. Ready Content
 keeps its identity on replacement. Ownership is checked before anything lands, and
-the Artifact commits before the registry (see "Compose a Module system" for the order
+the Artifact commits before the registry (see [Compose a Module platform](#compose-a-module-platform) for the order
 and its recovery), so a registration that fails after the Content landed leaves the
 Content, and a retry registers it.
 
@@ -454,9 +427,9 @@ Saves compare the Content ID and `updatedAt` captured when the workspace opened.
 consume that saved Content and refuse concurrent source changes. Editing and
 building use saved Artifact source exclusively.
 
-A host composes the Module system with its own registry, container registry, filesystem
+A host composes the Module platform with its own registry, container registry, filesystem
 adapters, transport, and providers. Workspace upgrades, compilation, activation
-approvals, and URL projections stay in the host. The Module system can install an
+approvals, and URL projections stay in the host. The Module platform can install an
 imported version without a compiler, development workspace, or agent runtime.
 
 Run checks from the repository root:
@@ -465,7 +438,7 @@ Run checks from the repository root:
 bun run --cwd=packages/modules test
 bun run --cwd=packages/modules typecheck
 bun run --cwd=packages/modules build
-./node_modules/.bin/biome check packages/modules
+bun run check packages/modules
 ```
 
 `bun run --cwd=packages/modules emit-sdk` rewrites checked-in generated SDK output in

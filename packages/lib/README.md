@@ -30,7 +30,7 @@ Import shared helpers directly from their owning module:
 - `@foundry/lib/time`: epoch-millisecond `Timestamp` and `Clock` types (`systemClock`, `isTimestamp`, `assertTimestamp`, `toTimestamp`, `toIsoString`, `toDate`).
 - `@foundry/lib/turns`: `Turns` single-lane async queue and `ReentrantCallError`, with best-effort reentrancy detection via `@foundry/lib/async-scope`.
 
-These modules have no third-party dependencies or filesystem I/O, except the SQLite helpers which require the optional `drizzle-orm` peer. Storage contracts and structural validation live in `@foundry/core/storage`.
+The portable top-level modules have no third-party dependencies or filesystem I/O. `./sqlite` requires the optional `drizzle-orm` peer dependency, `./node/*` performs OS, filesystem, and process I/O, and `./testing` requires `@libsql/client`, `drizzle-orm`, and `vitest` in the consuming package. Storage contracts and structural validation live in `@foundry/core/storage`.
 
 Tests live in `src/test/`, with reusable fixtures in `src/test/helpers/`.
 Run `bun run --cwd packages/lib test`, `typecheck`, or `build` from the repo root.
@@ -45,3 +45,60 @@ Node/Bun-only adapters live under `./node/*`; `@foundry/lib/async-scope` uses
 conditional `"node"` / `"bun"` vs. `"default"` exports. Types resolve from
 `dist/`, not `src/`. Rebuild this package before a consumer typechecks against
 a changed public API.
+
+## SQLite and libSQL store notes
+
+All Foundry domain SQLite stores (`SqliteSessionStore`, `SqliteArtifactStore`,
+`SqliteModuleStore`, `SqliteContainerStore`, `SqliteWorkspaceStore`, and the
+rest) share these concurrency, driver, and storability contracts over
+`@foundry/lib/sqlite` and `@foundry/lib/turns`:
+
+- **Concurrency & `BEGIN IMMEDIATE`.** Each store serializes its own calls in
+  process through `Turns` (`@foundry/lib/turns`), so calls made while a
+  `transaction(work)` runs wait their turn. Across connections, Drizzle's
+  libSQL driver begins every transaction with `BEGIN IMMEDIATE` (and offers no
+  deferred read-only transaction through the database type the stores accept),
+  taking SQLite's write lock at the first statement. Writes from another
+  process wait out their busy timeout or fail with `SQLITE_BUSY` and never
+  interleave between a transaction's reads and its commit.
+- **Host serialization requirement.** A store's `Turns` queue covers only its
+  own instance. Within one process, the host must serialize writes per database
+  file across every client and store sharing it (including per-scope stores). A
+  second libSQL client in the same process waits out its busy timeout
+  synchronously, blocking the thread the first client needs to commit until it
+  fails with `SQLITE_BUSY` (and on `:memory:` databases it opens a separate,
+  empty database). Do not open the same file concurrently with a second SQLite
+  library (`bun:sqlite` or `node:sqlite` beside libSQL), since SQLite's file
+  locks are per-process and the two libraries do not see each other's locks.
+  Connection settings such as WAL mode and busy timeout are owned by the host.
+- **`@libsql/client` `0.18.0` `SQLITE_BUSY` defect.** When a client's `BEGIN`
+  fails with `SQLITE_BUSY`, the failed statement remains open on that
+  connection and subsequent transactions fail at `COMMIT` with `"SQL statements
+  in progress"`. In rollback-journal mode the file can remain blocked even for
+  a fresh client; in WAL mode only the failed client is affected and a fresh
+  client works. Because a store cannot reset a client it was handed, hosts
+  should enable WAL mode and replace a client after `SQLITE_BUSY`.
+- **Value-storability limits.** Before executing any statement (directly or
+  through a transaction view), SQLite stores reject values that SQLite/libSQL
+  or JSON would not round-trip intact, throwing a `RangeError` naming the
+  offending field:
+  - *Plain-text columns*: `U+0000` (libSQL truncates at the first NUL) and
+    ill-formed UTF-16 / lone surrogates (bound as `U+FFFD` on Node and dropped
+    on Bun). Reads or deletes by such keys find nothing, and store constructors
+    reject such `scope` values. JSON columns escape both, so strings inside
+    JSON preserve them.
+  - *Integer columns*: `NaN`, `±Infinity`, `-0`, non-numbers, or integers
+    outside `±Number.MAX_SAFE_INTEGER`.
+  - *JSON columns*: `NaN`, `±Infinity`, `-0`, `undefined`, array holes,
+    `bigint`, functions, symbols, cycles, or non-plain objects (`Date`, `Map`,
+    class instances).
+- **Batching & `Turns` reentrancy.** Multi-row commits are batched under
+  SQLite's bound-parameter limit (`SQLITE_MAX_PARAMETERS`, `32,766`) within one
+  transaction. Calling an outer store from inside its own `transaction(work)` or
+  `onCommit` hook rejects immediately with `ReentrantCallError`
+  (`@foundry/lib/turns`), directing the caller to use the transaction view or
+  hook `transaction` instead. Reentrancy detection uses
+  `@foundry/lib/async-scope` (`AsyncLocalStorage` on Node/Bun; a no-op
+  pass-through on Web-standard runtimes), which catches direct ancestry
+  re-entry on Node/Bun but cannot detect wait cycles across two stores or
+  continuations registered outside the transaction.

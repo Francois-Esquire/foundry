@@ -91,15 +91,18 @@ cancelled (aborting its `signal`), and wakes `awaitJob` callers.
 | `./store` | `QueueStore` tag and `QueueWrite` |
 | `./store/memory` | `MemoryQueueStore`, the default store |
 | `./store/sqlite` | `SqliteQueueStore({ database, scope, onCommit? })` on Drizzle |
-| `./store/tables` | Drizzle tables `queue_jobs`, `queue_runs`, `queue_suspensions`, `queue_pools`, `queue_watermarks` |
+| `./store/tables` | Drizzle tables `queue_jobs`, `queue_runs`, `queue_run_entries` (`queueRunEntries`), `queue_suspensions`, `queue_pools`, `queue_watermarks` |
 | `./client` | `createQueueClient()`, a Promise wrapper for plain TypeScript callers; its `register` takes a handler that returns an outcome, a promise of one, or an Effect, and its `saveCheckpoint` can be awaited or yielded |
 | `./node` | `nodeQueueOptions()`, `nodeQueueLayer()`, and `createNodeQueueClient()` with Node/Bun OS process identity (`thisProcess()`) and liveness (`isGone`) defaults |
 | `./testing` | Vitest test helpers (`describeQueueStore`, `memoryStore`, `withQueue`, `run`, and SQLite test helpers) |
 
 The SQLite store's `onCommit(transaction, write)` runs inside the commit's
 transaction and receives the events it records, so an outbox writes them in
-the same transaction. A commit writes and deletes in batches, so one commit
-may hold more records than a statement can bind.
+the same transaction. Durable per-run `RunEntry` records (written via
+`write.runEntries` and stored in `queue_run_entries`) commit atomically in the
+same transaction and are deleted when their job is removed. A commit writes and
+deletes in batches, so one commit may hold more records than a statement can
+bind.
 
 Every write names the revision it expects each run and suspension it
 changes to hold. A store checks them, and that no other job holds a written

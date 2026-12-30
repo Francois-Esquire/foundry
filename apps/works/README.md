@@ -7,22 +7,29 @@ to the React renderer, which owns the layout, theme, and routes.
 
 ## Layout
 
-| Path               | Role                                                                  |
-| ------------------ | --------------------------------------------------------------------- |
-| `src/main/`        | Electron app lifecycle, window controls, router transport, vault, and module library |
-| `src/main/api/` | `index.ts` exposes the API; context and transport stay here, and `router/index.ts` composes the routes |
+| Path | Role |
+| --- | --- |
+| `src/main/` | Electron app lifecycle (`index.ts`), headless control plane (`works.ts`), headless daemon (`daemon.ts`), authorization, execution engine, window controls, and vault |
+| `src/main/api/` | `index.ts` exposes the API; context and transport stay here, and `router/index.ts` composes the oRPC routes (`access`, `approvals`, `artifacts`, `audit`, `authoring`, `moduleSettings`, `modules`, `power`, `runtime`, `theme`, `vault`) |
+| `src/main/artifacts/` | File Artifact store/service, editor discovery and preferences, `EditorResolver`, runtime-scoped `EditorBindings`, and `works.editors.binding` / `works.artifacts.*` Gateway capabilities |
+| `src/main/ai/` | Host-side model generation/streaming (`ModuleAi`), agent runs (`ModuleAgents`), token budgets (`ModuleTokenBudget`), delegation, and request cancellation |
+| `src/main/desktop/` | Narrow `DesktopBridge` interface (`bridge.ts`) and Electron implementation (`electron-bridge.ts`) for theme, notifications, native file dialogs, and clipboard |
+| `src/main/ecosystem/` | `ModuleMcpHub`, `WorksMcpServer`, `ModuleBus`, and `SecretProxy` for MCP tools/resources, inter-module calls, and host-mediated secret fetches |
+| `src/main/gateway/` | Gateway capability providers (`ai`, `agents`, `approvals`, `authority`, `delegation`, `desktop`, `mcp`, `module-bus`, `provider-kit`, `secrets`) |
 | `src/main/modules/` | SQLite-backed module registry (`SqliteModuleStore`), artifact content, builds, authoring chat, access, settings, and runtime |
-| `src/preload.ts`   | Exposes `window.worksWindow` through `contextBridge` and forwards the RPC port to main |
-| `src/shared/`      | Types, channel names, and the vault registry both processes use       |
-| `src/app/`         | Renderer: `index.tsx`, `routes.tsx`, `layout/`, `components/`, `theme/`, `pages/` |
-| `src/app/styles/`  | Design tokens, typography, and palette imported by `globals.css`      |
-| `test/`            | Vitest suites: `main/` and `shared/` run in Node, `app/` in happy-dom |
+| `src/preload.ts` | Exposes `window.worksWindow` through `contextBridge` and forwards the RPC port to main |
+| `src/shared/` | Types, channel names, and the vault registry both processes use |
+| `src/app/` | Renderer: `index.tsx`, `routes.tsx`, `approvals/`, `artifacts/`, `layout/`, `components/`, `modules/`, `theme/`, `pages/` |
+| `src/app/styles/` | Design tokens, typography, and palette imported by `globals.css` |
+| `test/` | Vitest suites: `main/` and `shared/` run in Node, `app/` in happy-dom |
 
 Routes are hash-based because the packaged renderer is a `file://` document.
-`/` opens apps, `/modules` manages the library, and `/modules/:moduleId` manages
-one module through Source, Changes, and Releases. `/m/:moduleId` runs the
-micro-app with minimal shell chrome. Sidebar module entries open app routes.
-`/settings` holds provider and integration credentials.
+`/` opens Home, `/artifacts` and `/artifacts/:artifactId` browse and open user
+`File Artifact`s in registered editor Modules, `/modules` manages the library
+and auditing views, and `/modules/:moduleId` manages one module through Source,
+Changes, and Releases. `/m/:moduleId` runs a micro-app with minimal shell
+chrome. Sidebar module entries open app routes. `/settings` holds provider and
+integration credentials.
 
 Source uses `@pierre/trees` for folder navigation and `@pierre/diffs` for code
 editing and reviewing the draft against saved source. Drafts survive navigation
@@ -99,13 +106,18 @@ output-only releases remain runnable with an empty-source state.
 `src/main/modules/runtime/` composes the shared Module platform, supervisor,
 checkouts, installation files, transport, and container runtime. App launches
 and management previews share the same session controller and persistent module
-data. Host capabilities (`works.execution.start`, `works.execution.watch`,
-`works.execution.cancel`, `works.system.theme`, and approved HTTPS `network`
-destinations) are governed by the unified `@foundry/authorization` hub:
-requests require explicit user approval, live `Permit` handles abort in-flight
-invocations and workflows when grants are revoked or `deny` restrictions are
-added, and module-scoped restrictions can be created or lifted from the
-Access & settings tab.
+data. Host capabilities — including `works.desktop.theme` (with
+`works.system.theme` kept as a legacy alias), `works.desktop.{notify,dialog.open,dialog.save,clipboard.read,clipboard.write}`,
+`works.editors.binding`, `works.artifacts.{read,list,watch,save,create}`,
+`works.ai.{generate,stream}`, `works.agents.{run,stream,cancel}`,
+`works.execution.{start,watch,cancel}`, `works.mcp.{tools.list,tools.call,resources.read}`,
+`works.modules.call`, `works.secrets.fetch`, and approved HTTPS `network`
+destinations — are governed by the unified `@foundry/authorization` hub:
+requests support live interactive approval via `ModuleApprovals` and the
+renderer approval dock, live `Permit` handles abort in-flight invocations and
+workflows when grants are revoked or `deny` restrictions are added, and
+module-scoped restrictions can be created or lifted from the Access & settings
+tab.
 
 Views use a random `module-app:` origin with a sandboxed iframe and no preload
 bridge. The protocol proxies declared views, assets, and the Module GraphQL
@@ -177,7 +189,7 @@ IBM Plex Mono supplies code and other monospace text.
 ## Documentation
 
 - [Works context](docs/CONTEXT.md): domain glossary and links to canonical Foundry context glossaries
-- [Phase one](docs/PHASE-ONE.md): micro-app harness scope, landed `main` status, and deferred phase-one surfaces
-- [Phase-one technical specification](docs/PHASE-ONE-TECHNICAL-SPEC.md): control-plane architecture, persistence layout, execution pools, authorization, and target seams
+- [Phase one](docs/PHASE-ONE.md): micro-app harness scope, landed `main` capabilities (including live approvals, `DesktopBridge`, Artifacts / Editor bindings, AI/Agents, and ecosystem services), and known follow-ups
+- [Phase-one technical specification](docs/PHASE-ONE-TECHNICAL-SPEC.md): control-plane architecture, persistence layout, execution pools, authorization, and landed Gateway capabilities
 - [Phase two](docs/PHASE-TWO.md): local-first collaborative workspaces, organization catalogs, RBAC, and bounded autoscaling
-- [Phase three](docs/PHASE-THREE.md): Module library direction starting with Docs/Markdown
+- [Phase three](docs/PHASE-THREE.md): Module library direction and v1 workspace modules (`@foundry/agentic-kit`, `@foundry/documents`, `@foundry/sheets`)

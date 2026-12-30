@@ -257,7 +257,7 @@ multi-writer isolation across separate `Tasks` instances requires a store with
 | `@foundry/tasks/store`         | `TaskStore` and the write and snapshot types.             |
 | `@foundry/tasks/store/memory`  | `MemoryTaskStore` (the default `Tasks` uses) and `scopedTaskStore(store, scope, options?)`. |
 | `@foundry/tasks/store/sqlite`  | `SqliteTaskStore`, over a host's Drizzle database.        |
-| `@foundry/tasks/store/tables`  | The Drizzle tables it uses: `tasks`, `taskDependencies`, `taskTables`. |
+| `@foundry/tasks/store/tables`  | The Drizzle tables it uses: `tasks`, `taskDependencies`, `taskMetadata`, `taskTables`. |
 | `@foundry/tasks/testing`       | Test helpers, including `describeTaskStore`, the suite every store passes. |
 
 ## Scripts

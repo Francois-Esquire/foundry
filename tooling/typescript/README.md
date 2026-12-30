@@ -13,7 +13,7 @@ Default strict preset for source-only packages, applications, examples, and tool
 - Targets `ES2022` with `"lib": ["ES2022"]`, `"module": "Preserve"`, and `"moduleResolution": "Bundler"`.
 - Enables strict checking: `"strict": true`, `"noUncheckedIndexedAccess": true`, `"checkJs": true`, `"allowJs": true`, `"isolatedModules": true`, `"moduleDetection": "force"`, `"resolveJsonModule": true`, `"esModuleInterop": true`, `"skipLibCheck": true`.
 - Configured for typechecking without emit (`"noEmit": true`) and incremental builds stored at `${configDir}/.cache/tsbuildinfo.json` (`"disableSourceOfProjectReferenceRedirect": true`).
-- Excludes `${configDir}/node_modules`, `${configDir}/build`, and `${configDir}/dist`.
+- Excludes `${configDir}/.cache`, `${configDir}/.turbo`, `${configDir}/node_modules`, `${configDir}/build`, `${configDir}/dist`, and `${configDir}/coverage`.
 
 ### `@foundry/tsconfig/compiled-package.json` ([`compiled-package.json`](./compiled-package.json))
 

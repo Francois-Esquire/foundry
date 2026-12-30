@@ -79,7 +79,7 @@ pure helpers `nextDue`, `dueOccurrences`, `validateCadence`, and
 | `./store/memory` | `MemoryScheduleStore` |
 | `./store/sqlite` | `SqliteScheduleStore({ database, scope, onCommit? })` on Drizzle |
 | `./store/tables` | Drizzle tables `scheduling_schedules`, `scheduling_cursors`, `scheduling_occurrences` |
-| `./queue` | `QueueDispatchLayer`, the adapter onto `@foundry/queue` and the only module that imports it |
+| `./queue` | `QueueDispatchLayer`, `queueDispatchOver`, `statelessQueueDispatch`, and `QueueDispatchPort` — the adapter onto `@foundry/queue` and the only module that imports it |
 | `./client` | `createSchedulerClient({ dispatch })`, a Promise wrapper |
 | `./node` | `nodeSchedulerOptions()`, `nodeSchedulerLayer()`, and `createNodeSchedulerClient()` with Node/Bun OS process identity (`thisProcess()`) and liveness (`isGone`) defaults |
 | `./testing` | Vitest test helpers (store conformance suite, `FakeDispatch`, scheduler harnesses, and SQLite test helpers) |

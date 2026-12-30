@@ -13,14 +13,14 @@ Every package under `packages/*` belongs to exactly one tier:
 
 - **Primitives**: `core`, `lib`
 - **Tools / Engines**: `assets`, `prompts`, `usage`, `models`
-- **Domains**: `workspaces`, `artifacts`, `tasks`, `modules`, `agents`, `sandbox`, `workflows`, `queue`, `scheduling`
+- **Domains**: `authorization` (added in [ADR-0002](./0002-unified-authorization-control-plane.md)), `workspaces`, `artifacts`, `tasks`, `modules`, `agents`, `sandbox`, `workflows`, `queue`, `scheduling`
 
 Dependency direction is strictly acyclic across tiers (`Primitives` ← `Tools / Engines` ← `Domains`). **Tools / Engines** must never depend on **Domains**. Whenever a tool and a domain share a contract—such as the reference protocol shared by `prompts`, `agents`, and `models`—that contract moves down into `@foundry/core` (for example `@foundry/core/agents`) so each **module** preserves **locality** and avoids upward coupling.
 
 ## 2. Naming standard
 
 - **Domain entry points**: Primary concrete domain **modules** use plural domain nouns: `Workspaces`, `Artifacts`, `Tasks`, `Modules`, `Sessions`, and `Containers` (alongside the portable `Sandbox` interface in `@foundry/sandbox`).
-- **Documented exemptions**: Collective, Effect, or DSL nouns keep their natural singular names: `Queue`, `Scheduler`, `Workflow`, `Step`.
+- **Documented exemptions**: Collective, Effect, or DSL nouns keep their natural singular names: `Authorization` (added in [ADR-0002](./0002-unified-authorization-control-plane.md)), `Queue`, `Scheduler`, `Workflow`, `Step`.
 - **No `*Manager` or `*System` in `packages/*`**: Both suffixes obscure **depth** and encourage shallow pass-through wrappers. `*Manager` is reserved exclusively for host facades under `apps/*/src/lib/managers/`.
 - **`*FileSystem` is allowed**: `*System` is rejected, but `*FileSystem` (`WorkspaceFileSystem`, `ArtifactFileSystem`, `nodeFileSystem`) names a platform concept and is the one permitted suffix.
 - **In-memory adapters**: Name in-memory **adapters** `Memory<Name>` (stores `Memory<Domain>Store`, Promise/plain factories `createMemory<Name>`, Effect-returning factories `makeMemory<Name>`); the `InMemory` prefix is not used for exports in `packages/*`. Similarly, SQLite store factories use `createSqlite<Name>` (or `Sqlite<Domain>Store` classes) for Promise/plain APIs and `makeSqlite<Name>` for Effect-returning factories (`queue`, `scheduling`).

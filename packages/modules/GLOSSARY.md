@@ -26,7 +26,7 @@ is a wire obligation, not domain vocabulary.
 
 | Term                | Meaning here                                                                                     | Consequence                                                                                       |
 | ------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
-| Installation        | Durable selection and lifecycle record for one Module                                            | It owns its selected `contentId`, enabled flag, status, start attempts, generation, and Grants    |
+| Installation        | Durable selection and lifecycle record for one Module                                            | It owns its selected `contentId`, enabled flag, status, start attempts, and generation; its Grants are stored in `@foundry/authorization` |
 | Enabled             | The user's decision that an Installation should run                                              | Only creation, a user start, and a user stop write it; hosts and recovery never do                |
 | Installation status | What the runtime is doing: `idle`, `starting`, `active`, `detached`, `stopping`, or `failed`     | Each status fixes which ownership fields are set; it never records the user's decision            |
 | Owned status        | `starting`, `active`, or `stopping`: one holder is responsible for the runtime                   | Only its holder settles it; a host that finds the holder dead takes it over as `stopping`         |
@@ -50,7 +50,7 @@ may start it", which no status says on its own. See the lifecycle table in
 | Capability alias    | Installation-local name used by the Program to invoke a requested Capability                | The owner-namespaced Capability name                               |
 | Capability catalog  | Immutable portable description of host registrations at one generation                      | Provider implementations or Installation Grants                    |
 | Capability provider | Host registration plus constraint resolution and effect implementation                      | The portable catalog descriptor exposed to Programs                |
-| Grant               | Stored approval for one capability, version, and constraints digest on an Installation      | A Manifest request or provider registration                        |
+| Grant               | Approval for one capability, version, and constraints digest on an Installation, persisted in `@foundry/authorization` | A Manifest request or provider registration |
 | Network Grant       | Grant named `network`, version 1, whose digest is that of the strict Manifest's normalized destinations; it becomes the Program's sandbox allowlist at start | A Capability; network is not invoked through the Gateway |
 | Constraints digest  | Content-derived identity used to match resolved host policy to a Grant                      | The constraints object itself                                      |
 | Module Gateway      | Host-owned framed connection and session boundary for development catalogs or runtime calls | A transport, provider, or lifecycle supervisor                     |

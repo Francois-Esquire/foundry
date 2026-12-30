@@ -10,6 +10,6 @@ License: SIL Open Font License 1.1, preserved verbatim in LICENSE.txt.
 | --- | --- | --- |
 | ibm-plex-mono-regular.woff2 | packages/plex-mono/fonts/complete/woff2/IBMPlexMono-Regular.woff2 | 400 |
 
-Works and the documentation use this file for code. Blume also loads the
+Works and the documentation site (`apps/documentation`, built with Blume) use this file for code. The documentation site also loads the
 Latin medium, semibold and italic faces from Google Fonts.
 Both builds include the license notice.

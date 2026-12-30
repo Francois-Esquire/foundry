@@ -73,9 +73,12 @@ const remaining = await usage.share("anthropic"); // 0.47 of the weekly window l
 - `usage.use(provider)` registers a provider so `initialize` knows it. The
   Web-standard root entry (`@foundry/usage`) exports `createUsage`,
   `billingAccount`, `meteredAccount`, and types with zero provider-specific
-  code and zero import-time side effects. Opt-in provider adapters live at
-  `@foundry/usage/providers/anthropic` (`anthropic`, `createAnthropic`) and
-  `@foundry/usage/providers/openai` (`openai`, `createOpenAI`).
+  code and zero import-time side effects. Opt-in built-in provider adapters
+  live at `@foundry/usage/providers/anthropic` (`anthropic`, `createAnthropic`),
+  `@foundry/usage/providers/antigravity` (`antigravity`, `createAntigravity`),
+  `@foundry/usage/providers/cursor` (`cursor`, `createCursor`),
+  `@foundry/usage/providers/openai` (`openai`, `createOpenAI`), and
+  `@foundry/usage/providers/opencode` (`createOpencode`).
 
 A workflow step that waits out a weekly window:
 
@@ -364,7 +367,7 @@ export const acme = defineProvider({
 const feed = createModelsDevFeed();
 const usage = createUsage({ catalog: feed.current });
 usage.use(acme); // so `usage.initialize()` asks for its default account
-usage.add(acme({ name: "work", configDir: "/home/me/.acme-work" }));
+usage.add(acme({ name: "work", configDir: join(homedir(), ".acme-work") }));
 ```
 
 A `Reading` may also carry `details` and, for a credential that never has
@@ -386,8 +389,8 @@ adds `headroom`, `resetsIn` and `exhausted`.
 For consumption, the kit has `consumptionOf(works, since, price, basis)`,
 which groups `Work` (one response: `at`, `model`, `quantities`, `session`,
 `standardSpeed`) per session and model, pricing each piece on its own;
-`listPrices(vendor)`, list prices from models.dev once a host has loaded
-it; and
+`listPrices(vendor, catalog)`, list prices from models.dev once a host has
+loaded a catalog; and
 `quantities(counts)`, which drops zero counts.
 
 What only one provider reports goes in `details`, translated, never the raw
@@ -408,7 +411,7 @@ declare module "@foundry/usage" {
 Each is an anti-corruption layer in its own folder under `src/providers/`,
 built with the kit. Each login reads only its own directory: Claude Code
 starts with `CLAUDE_CONFIG_DIR` set to `configDir`, and Codex with
-`CODEX_HOME` set to `home`. The one exception is `~/.claude` itself: Claude
+`CODEX_HOME` set to `configDir`. The one exception is `~/.claude` itself: Claude
 Code keeps that login's account file at `~/.claude.json`, and with
 `CLAUDE_CONFIG_DIR=~/.claude` it looks inside the directory and reads as
 signed out, so for it `CLAUDE_CONFIG_DIR` is left unset. An inherited
@@ -420,10 +423,13 @@ never stands in for a login. An API key has no limits to read, so it is
 file each time it starts, keeping a few rotating backups under
 `<configDir>/backups/`; this package writes nothing itself.
 
-| Provider | Options | Default account | Looks signed in, or used, when |
-|---|---|---|---|
-| `anthropic` | `{ configDir?, env?, binPath?, catalog? }` | `CLAUDE_CONFIG_DIR`, else `~/.claude` | `.credentials.json` is in it, or its account file is there (`~/.claude.json` for `~/.claude`, `<dir>/.claude.json` otherwise), or its `projects` history is |
-| `openai` | `{ configDir?, env?, binPath?, catalog? }` | `CODEX_HOME`, else `~/.codex` | `auth.json` or its `sessions` history is in it |
+| Provider | Subpath | Options | Default account | Looks signed in, or used, when |
+|---|---|---|---|---|
+| `anthropic` | `@foundry/usage/providers/anthropic` | `{ auth?, binPath?, catalog?, configDir?, env? }` | `CLAUDE_CONFIG_DIR`, else `~/.claude` | `.credentials.json` is in it, or its account file is there (`~/.claude.json` for `~/.claude`, `<dir>/.claude.json` otherwise), or its `projects` history is |
+| `antigravity` | `@foundry/usage/providers/antigravity` | `{ auth?, authMethod?, binPath?, configDir?, env? }` | `GEMINI_HOME`, else `~/.gemini` | `antigravity-acp` or `antigravity-cli` directory is in it |
+| `cursor` | `@foundry/usage/providers/cursor` | `{ apiEndpoint?, apiKey?, authToken?, env? }` | `CURSOR_AUTH_TOKEN`, `CURSOR_API_KEY`, or `GROK_BUILD_API_KEY` | Any of those environment tokens/keys is set |
+| `openai` | `@foundry/usage/providers/openai` | `{ auth?, binPath?, catalog?, configDir?, env? }` | `CODEX_HOME`, else `~/.codex` | `auth.json` or its `sessions` history is in it |
+| `opencode` | `@foundry/usage/providers/opencode` | `{ auth?, binPath?, configDir?, dataDir?, env? }` | `XDG_DATA_HOME`, else `~/.local/share` | `opencode/auth.json` or `opencode/opencode.db` is in it |
 
 ### Anthropic
 
@@ -471,8 +477,8 @@ path.
 The `codex` entry of `rateLimitsByLimitId` wins over the older
 `rateLimits`, and a snapshot for any other limit id is not read.
 
-Consumption comes from the rollouts under `<home>/sessions/` and
-`<home>/archived_sessions/`. Each `token_count` event carries the request's
+Consumption comes from the rollouts under `<configDir>/sessions/` and
+`<configDir>/archived_sessions/`. Each `token_count` event carries the request's
 own usage (`last_token_usage`) and the session's running total; the model
 is the last `turn_context`'s. A request counts once: a running total equal
 to the one before is a re-emission, a request with no input or output marks

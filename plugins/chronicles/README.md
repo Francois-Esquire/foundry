@@ -10,10 +10,10 @@ Broad initiative → Charter → Orders
 Requirements → Modeling → Architecture → Specification → Planning → Implementation
 ```
 
-- **Standalone skills live in [`../../skills/`](../../skills/README.md)** and have zero
+- **Standalone skills live in [Foundry's `skills/` directory](https://github.com/Francois-Esquire/foundry/blob/main/skills/README.md)** and have zero
   dependency on Chronicles. Install any of them individually with `npx skills add`.
 - **Chronicles-only skills (`core`, `charter`) live here** in `plugins/chronicles/skills/`
-  and orchestrate the standalone skills (materialized from `../../skills/` via
+  and orchestrate the standalone skills (materialized from Foundry's `skills/` directory via
   `bun run plugins:sync` so cached plugin installs stay self-contained), dedicated phase
   agents, read-only status scripts, and a canonical `docs/chronicles/<effort>/chronicles.md`
   continuity record.
@@ -66,21 +66,21 @@ npx skills add Francois-Esquire/foundry --skill architecture
 | [`core`](skills/core/SKILL.md) | Effort orientation, phase routing, handoffs, and `chronicles.md` continuity |
 | [`charter`](skills/charter/SKILL.md) | Product-altitude direction (`product.md`, `charter.md`, `vision-*.md`, `roadmap.md`) and bounded Orders |
 
-### Composed standalone skills (synced from [`../../skills/`](../../skills/README.md))
+### Composed standalone skills (synced from [Foundry's `skills/` directory](https://github.com/Francois-Esquire/foundry/blob/main/skills/README.md))
 
 | Skill | Output | Role |
 | --- | --- | --- |
-| [`requirements`](../../skills/requirements/SKILL.md) | `requirements.md` | Natural-language intent, constraints, success, and open questions |
-| [`modeling`](../../skills/modeling/SKILL.md) | `model.md` | Technology-neutral ontology, boundaries, behavior, rules, and events |
-| [`architecture`](../../skills/architecture/SKILL.md) | `architecture.md`, `structures.md` | Technical ownership, modules, seams, tables, types, and use cases |
-| [`specification`](../../skills/specification/SKILL.md) | `specification.md`, `spec-NN-*.md` | Caller-first public contracts and observable acceptance |
-| [`plan`](../../skills/plan/SKILL.md) | `plan.md`, `step-NN-*.md` | Workspace-grounded sequential Steps, Tasks, and exit gates |
-| [`implementation`](../../skills/implementation/SKILL.md) | Code + validation report | One accepted work unit implemented in vertical behavior slices |
-| [`research`](../../skills/research/SKILL.md) | `research.md` | Bounded factual/empirical investigation |
-| [`prototype`](../../skills/prototype/SKILL.md) | `prototype.md` + spike | Cheapest tangible construction to test a bounded uncertainty |
-| [`audit`](../../skills/audit/SKILL.md) | `audit.md` / `suggestions.md` / `corrections.md` | Independent adversarial review (human-invoked during orchestrated runs) |
-| [`visualization`](../../skills/visualization/SKILL.md) | `index.html` or Markdown | Navigable visual rendering of established material |
-| [`documentation`](../../skills/documentation/SKILL.md) | `README.md`, glossary, architecture guide | Evidence-led codebase documentation (human-invoked during orchestrated runs) |
+| [`requirements`](skills/requirements/SKILL.md) | `requirements.md` | Natural-language intent, constraints, success, and open questions |
+| [`modeling`](skills/modeling/SKILL.md) | `model.md` | Technology-neutral ontology, boundaries, behavior, rules, and events |
+| [`architecture`](skills/architecture/SKILL.md) | `architecture.md`, `structures.md` | Technical ownership, modules, seams, tables, types, and use cases |
+| [`specification`](skills/specification/SKILL.md) | `specification.md`, `spec-NN-*.md` | Caller-first public contracts and observable acceptance |
+| [`plan`](skills/plan/SKILL.md) | `plan.md`, `step-NN-*.md` | Workspace-grounded sequential Steps, Tasks, and exit gates |
+| [`implementation`](skills/implementation/SKILL.md) | Code + validation report | One accepted work unit implemented in vertical behavior slices |
+| [`research`](skills/research/SKILL.md) | `research.md` | Bounded factual/empirical investigation |
+| [`prototype`](skills/prototype/SKILL.md) | `prototype.md` + spike | Cheapest tangible construction to test a bounded uncertainty |
+| [`audit`](skills/audit/SKILL.md) | `audit.md` / `suggestions.md` / `corrections.md` | Independent adversarial review (human-invoked during orchestrated runs) |
+| [`visualization`](skills/visualization/SKILL.md) | `index.html` or Markdown | Navigable visual rendering of established material |
+| [`documentation`](skills/documentation/SKILL.md) | `README.md`, glossary, architecture guide | Evidence-led codebase documentation (human-invoked during orchestrated runs) |
 
 ### Agents
 

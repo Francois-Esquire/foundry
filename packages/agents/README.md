@@ -317,8 +317,8 @@ that is not (anything but plain objects whose own properties are all
 enumerable, arrays without holes, text, finite numbers other than `-0`,
 booleans and `null`) is refused whole with a `TypeError` naming it, through
 a transaction's view too. `ownedEvents` in `@foundry/lib/plain-json` is that rule, for a store outside
-this package; it is the rule the workflows and artifacts stores
-take their events by. The type is `SessionChangeEvent`, exported from
+this package; it is the rule other domain stores (such as `@foundry/artifacts`,
+`@foundry/sandbox`, and `@foundry/workspaces`) take their events by. The type is `SessionChangeEvent`, exported from
 `@foundry/agents/session`. Every event has `type`, `id` (unique to it, made
 once per call, before its transaction, so work a store runs again keeps it), `at` (an ISO time, the
 stamp of the record it changed) and `sessionId`:
@@ -498,96 +498,30 @@ in order, with its `events`. It does not learn which put filed a record and whic
 what a replaced record held, or which session a moved message left; the store
 has written by the time the hook runs.
 
-Two `Sessions` over one `SqliteSessionStore` are kept apart. In this process
-the store's calls take turns, so one made while a transaction runs waits for
-it. Across connections, each transaction takes SQLite's write lock at its
-first statement: Drizzle's libSQL driver begins every transaction with
-`BEGIN IMMEDIATE`. A write from another process then waits for as long as
-its connection's busy timeout allows, or fails with `SQLITE_BUSY`. It never
-lands between a transaction's reads and its commit.
+Two `Sessions` over one `SqliteSessionStore` are kept apart. For shared
+SQLite/libSQL concurrency, host write-serialization, `@libsql/client` `0.18.0`
+`SQLITE_BUSY` handling, value-storability rules, parameter batching, and
+`Turns` reentrancy behavior, see
+[SQLite and libSQL store notes](../lib/README.md#sqlite-and-libsql-store-notes).
 
-Host requirement: the store's queue covers only its own instance. Within
-one process, the host must serialize writes per database file across every
-client and store on it, a store per scope included (Marbles does). A second
-libSQL client in the same process does not wait usefully: libSQL waits out
-its busy timeout synchronously, holding up the thread the first client needs
-to commit, so it blocks for the whole timeout and then fails with
-`SQLITE_BUSY`. On a `:memory:` database a second store's call during a
-transaction fails outright, as libSQL gives it a new, empty connection. Do
-not open the same file with a second SQLite library in the process either
-(`bun:sqlite` or `node:sqlite` beside libSQL): SQLite's file locks are per
-process, so the two libraries do not see each other's locks. Connection
-settings such as WAL and the busy timeout are the host's.
+Session-store-specific SQLite rules and limits:
 
-A defect of `@libsql/client` 0.18.0, which the store cannot work around: a
-client whose `BEGIN` fails with `SQLITE_BUSY` keeps the failed statement
-open, and its next transaction fails at `COMMIT` with "SQL statements in
-progress". In rollback-journal mode the file can stay blocked even for a
-fresh client; in WAL mode a fresh client works. The store cannot reset a
-client it was handed. So a host should put the database in WAL mode, and
-replace its client after a `SQLITE_BUSY`.
-
-Storage limits of the SQLite store, not rules of the package. `commit`
-refuses, before writing anything and through a transaction's view as well,
-a write holding a value SQLite or JSON would not give back as it was. It
-rejects with a `RangeError` naming the field, such as `putMessages[0].role`
-or `putMessages[2].parts[1].output.items[3]`:
-
-- Text holding U+0000 (libSQL reads it back cut at the NUL) or not
-  well-formed UTF-16 (a lone surrogate is bound as U+FFFD on Node and as
-  nothing on Bun) in a plain-text column: an id, a session id, a role, a
-  status, a title, a parent link. JSON escapes both, so `parts` and
-  `metadata` keep them. A read by such a key finds nothing, as no row can
-  hold one, and the constructor refuses such a `scope`.
-- An integer field (`createdAt`, `updatedAt`, `recursionDepth`) that is NaN,
-  an infinity, `-0`, or beyond `Number.MAX_SAFE_INTEGER` either way.
-- A `parentSessionId` or `parentMessageId` left out. The record tells a
-  field left out from `null`, and one nullable column cannot; `Sessions`
-  always writes `null` for a root session. An importer that moves records
-  from another store into this one must write `null` for a left-out link:
-  Marbles' JSON session store accepts the left-out form, and its tests
-  write such a record (`apps/marbles/test/sessions.test.ts`).
-- A property holding `undefined`, at the top of a record or inside `parts`
-  or `metadata`; a field a record requires left out; a field it does not
-  have, which no column would keep.
-- A role, a message status or a session status outside its enum.
-- In `parts` or `metadata`: NaN, an infinity, `-0`, `undefined` or a hole
-  in an array, a `bigint`, a function, a symbol, a value that contains
-  itself, or an object that is not plain (a `Date`, a `Map`, a class
-  instance). JSON would change each of these, or refuse it.
-- Parts or metadata that are not a message, by the shape check `Sessions`
-  uses: every part and capability variant, every required field, every
-  field's type and enum, every count's bounds.
-
-`Sessions` never hands a store any of these but the text and integer cases:
-it writes messages in their JSON form. These refusals are the last line of
-defence against a caller that writes past it.
-
-The store binds each message's `parts` and `metadata` as one JSON text value
-each. SQLite documents a default `SQLITE_MAX_LENGTH` of 1,000,000,000 bytes
-for one value; the host's build may set another. Before that, the runtime
-limits the length of the JSON text: Node 26 to 536,870,888 UTF-16 code units,
-Bun 1.3 to 2,147,483,647. The tests keep a message of 32 MiB of text and
-thousands of parts whole; they do not reach either limit. A statement that
-fails rolls the whole commit back, as the tests show for a failure injected
-mid-commit. A commit of many messages is batched under SQLite's limit of
-32,766 bound parameters per statement, inside its one transaction.
-
-`listMessages` reads and parses a session's whole history, as the memory and
-JSON stores do, and `Sessions` reads it whole for each
-turn. A long session costs a read of every message it holds. The follow-up
-is a bounded read of the active history (the latest summary and what it did
-not fold), added to `SessionStore` and every implementation together.
-
-Each store takes one call at a time, so a call to the store itself from
-inside its own transaction's `work`, or from `onCommit`, could only wait for
-itself. It is refused at once with a `ReentrantCallError` from
-`@foundry/lib/turns` that says to use the view, or the transaction, instead.
-`Turns` tells the two apart by asynchronous context
-(`AsyncLocalStorage`), so it does not detect wait cycles: a transaction that
-awaits a continuation registered outside it while that continuation calls
-the outer store, or two stores each called inside the other's transaction,
-still deadlock.
+- `parentSessionId` and `parentMessageId` must be `null` rather than omitted
+  (`undefined`), since one nullable column cannot distinguish omitted from
+  `null`; `Sessions` always writes `null` for a root session, so importers from
+  stores that allow omitted links must normalize them to `null`.
+- Plain-text columns (`id`, `sessionId`, `role`, `status`, `title`, parent
+  links), integer columns (`createdAt`, `updatedAt`, `recursionDepth`), and
+  JSON columns (`parts`, `metadata`) follow the shared storability checks;
+  writes also validate enum values, forbid unknown or `undefined` properties,
+  and run the same `Sessions` message shape check on `parts` and `metadata`.
+- Each message's `parts` and `metadata` are bound as one JSON text value each
+  (subject to SQLite's `SQLITE_MAX_LENGTH` and the JS runtime's max string
+  length; tests verify 32 MiB messages and thousands of parts).
+- `listMessages` reads and parses a session's whole history, as the memory
+  store does, and `Sessions` reads it whole for each turn. A bounded active
+  history read (latest summary plus subsequent messages) is planned across all
+  `SessionStore` implementations together.
 
 ### Events
 
@@ -655,10 +589,10 @@ const harness = new AgentHarness({ agentId: "coder", authorization, model });
 ```
 
 `AgentHarness` defaults to an empty, fail-closed `Authorization` instance with
-no grants. Tool calls pass through one `ToolCheckpoint` (`authorization.check()`
-→ optional `approvalHook` → `authorization.authorize()`), keyed by a stable
-`invocationId`, wiring `permit.signal` into the tool's `abortSignal` and
-releasing the permit in `finally`.
+no grants. Every tool call passes through the harness permission check
+(`authorization.check()` → optional `approvalHook` → `authorization.authorize()`),
+keyed by a stable `invocationId`, wiring `permit.signal` into the tool's
+`abortSignal` and releasing the permit in `finally`.
 
 `explainCapability` is the human framing an approval dialog shows;
 `describeCapability` is the flat line an audit log wants. This entry is

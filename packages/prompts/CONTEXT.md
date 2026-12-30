@@ -32,8 +32,10 @@ The grammar one harness reads and writes a prompt with, plus its built-ins
 and fallback rendering rules. `foundry` is the base authoring dialect (`$skill`,
 `@file`, `@"agent (agent)"`, `/command`, `$ARGUMENTS`, `${VAR}`, `` !`cmd` ``)
 that `prompt` parses directly; `direct` is the prose dialect for API models
-without harness notation. Stock harness dialects (`claude-code`, `codex`, `pi`)
-live at opt-in provider subpaths. A value; it reads no text on its own.
+without harness notation. Stock harness dialects (`antigravity`, `claude-code`,
+`codex`, `grok`, `hermes`, `opencode`, `pi`) live at opt-in `./providers/*`
+subpaths (aggregated by `./providers`, with TextMate grammars at `./grammar`).
+A value; it reads no text on its own.
 _Avoid_: syntax, language, flavor, mode
 
 **Notation**:
