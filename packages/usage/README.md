@@ -367,7 +367,7 @@ export const acme = defineProvider({
 const feed = createModelsDevFeed();
 const usage = createUsage({ catalog: feed.current });
 usage.use(acme); // so `usage.initialize()` asks for its default account
-usage.add(acme({ name: "work", configDir: "~/.acme-work" }));
+usage.add(acme({ name: "work", configDir: join(homedir(), ".acme-work") }));
 ```
 
 A `Reading` may also carry `details` and, for a credential that never has

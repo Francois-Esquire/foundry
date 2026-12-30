@@ -61,7 +61,7 @@ const signOff = step("sign-off", async ({ draft: notes }: { draft: string }) => 
     body: notes,
     title: "Publish these release notes?",
   });
-  if (answer.choice === "approve") {
+  if (answer.approved) {
     await feed.post({ caption: notes, title: "Release notes approved" });
   }
   return answer;

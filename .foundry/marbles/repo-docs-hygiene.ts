@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   agent,
   artifact,
@@ -391,7 +392,7 @@ export const scanRepoDocs = step("scan-repo-docs")
   )
   .config({ pool: "checks", profile: "read-only" })
   .do(async () => {
-    const root = process.cwd();
+    const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
     const locked = loadSyncLocked(root);
     const docs = collectDocs(root, locked);
     const findings: HygieneFinding[] = [];
@@ -401,11 +402,20 @@ export const scanRepoDocs = step("scan-repo-docs")
     scanPackageExports(root, findings);
 
     const head = (
-      await run.exec(["git", "rev-parse", "--short", "HEAD"])
+      await run.exec(["git", "-C", root, "rev-parse", "--short", "HEAD"])
     ).stdout.trim();
     const recentOut = (
       await run.exec(
-        ["git", "log", "-n", "20", "--name-only", "--pretty=format:"],
+        [
+          "git",
+          "-C",
+          root,
+          "log",
+          "-n",
+          "20",
+          "--name-only",
+          "--pretty=format:",
+        ],
         {
           throwOnError: false,
         }
@@ -480,9 +490,10 @@ const reportRepoDocsHygiene = step("report-repo-docs-hygiene")
       head: string;
       scannedCount: number;
     }) => {
-      const prevText = await repoDocsReport
-        .latest()
-        ?.text("repo-docs-hygiene.json");
+      const latest = await repoDocsReport.latest();
+      const prevText = latest
+        ? await latest.text("repo-docs-hygiene.json")
+        : undefined;
       const prevKeys = new Set<string>();
       if (prevText) {
         const parsed = reportSchema.safeParse(JSON.parse(prevText));
@@ -541,6 +552,14 @@ const reportRepoDocsHygiene = step("report-repo-docs-hygiene")
           await tasks.update(open.id, { description: summary, title });
         } else {
           await tasks.create({ description: summary, tags: [TAG], title });
+        }
+      } else {
+        for (const open of existing.items) {
+          await tasks.update(open.id, {
+            description: summary,
+            status: "completed",
+            title: "Repo docs hygiene: all actionable findings resolved",
+          });
         }
       }
       return report;

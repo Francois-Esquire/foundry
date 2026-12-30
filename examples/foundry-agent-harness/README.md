@@ -89,8 +89,10 @@ and `tool-call.tsx` are adapted to be stateless and controlled by props. Root
   `@foundry.sh/marbles/providers/claude-code` for another provider (such as
   `codex`, `opencode`, or `pi`) and update `PROVIDER`, `MODELS`, and provider
   `settings` in [`src/harness.ts`](./src/harness.ts).
-- **Persist state:** Pass a `state` directory to `Engine` for durable runs,
-  triggers, and tasks, and configure persistent session and artifact stores. See
+- **Persist state:** Pass persistent SQLite stores to `Engine` for runs,
+  triggers, workspace records, sessions, and artifacts—or host the engine via
+  `Marbles` from `@foundry.sh/marbles/sdk`, which wires durable SQLite stores
+  from a `state` directory. See
   [Embedding the engine](../../apps/documentation/marbles/reference/embedding/engine.md).
 - **Adjust tool permissions:** Edit `WORKER_ALLOWED_TOOLS` and the
   `authority.approvalHook` / `profile` configuration in

@@ -181,7 +181,7 @@ In accordance with [ADR-0002](../../../docs/adr/0002-unified-authorization-contr
 | --- | --- | --- |
 | `works.desktop.theme` (`works.system.theme` legacy alias) | stream | Read-only `{ mode, effective, revision }` snapshots from `DesktopBridge.theme` / `systemTheme`. |
 | `works.desktop.notify` | unary | Rate-limited native desktop notifications attributed to the calling Module. |
-| `works.desktop.dialog.{open,save}` | unary | Bounded native open/save dialogs returning basenames and base64 bytes without exposing host paths. |
+| `works.desktop.dialog.{open,save}` | unary | Bounded native file dialogs without exposing host paths: `open` returns basenames and base64 bytes, and `save` takes `contentBase64` and returns `{ bytesWritten, canceled, saved, name? }`. |
 | `works.desktop.clipboard.{read,write}` | unary | Separately gated, byte-bounded plain-text desktop clipboard access. |
 | `works.editors.binding` | unary | Resolves the host-issued opaque `Editor binding` (`artifactId`, `contentId`, `entry`, `mode`). |
 | `works.artifacts.{read,save,watch,create,list}` | unary / stream | Chunked `File Artifact` reads, digest-fenced idempotent saves with receipts, live watches, creation, and type-scoped listing (excluding `Module Artifact`s). |
