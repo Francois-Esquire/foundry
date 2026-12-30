@@ -10,9 +10,10 @@ whether a single run succeeded. You need to know which workflow runs most
 often, which one takes the longest, what each workflow and agent costs, and how
 much subscription headroom remains before a limit hits.
 
-The terminal UI splits this into two complementary views: **workspace
-economics** on the Dashboard (`Shift+D` and `u`), and **provider accounts and
-pricing** in the Usage view (`Shift+U`).
+The terminal UI splits this into two complementary places: **workspace
+economics** on the Dashboard (`Shift+D` and `u`), and the **Usage**
+destination (`Shift+U`), whose pages run from spend to provider accounts and
+pricing.
 
 ## Workflow counts, reliability, and rankings (`Shift+D`)
 
@@ -44,9 +45,12 @@ Press `u` on the Dashboard view to open the full **Usage breakdown** drawer
   had an unreadable record, the drawer prints explicit warnings rather than
   silently hiding missing spend.
 
-## Provider accounts, limits, and model prices (`Shift+U`)
+## Usage pages, provider limits, and model prices (`Shift+U`)
 
-Press `Shift+U` to open the dedicated **Usage** view. It has two tabs, switched
+Press `Shift+U` to open **Usage**, per-run token history grouped by workflow
+and agent. `Tab` walks its related pages in order: **Cost drivers** (ranked
+USD spend), **Run spend** (per run), **Project mix** (runs in the snapshot),
+then **Provider accounts & limits**. That last page has two tabs, switched
 with `Tab`, `[`, or `]`:
 
 - **Accounts & Limits.** Lists every signed-in subscription account (registered

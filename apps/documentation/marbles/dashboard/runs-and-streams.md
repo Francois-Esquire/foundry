@@ -5,10 +5,12 @@ sidebar:
   label: Runs, threads & streams
 ---
 
-Press `Enter` on any run or step in the Dashboard (or on a run log line in
-Diagnostics, or an item in Latest) to open the **Run Inspector**. Use `←`/`→`
-in the run list to collapse or expand nested workflow and step branches, and
-follow the inspector breadcrumbs to move up and down a workflow tree.
+Open **Runs** (`3`) to see runs that need you first: a run waiting on an
+approval or answer, then failures, live work, the queue, and history. Press
+`Enter` on any run or step there, on a Dashboard activity, on a run log line in
+Diagnostics, or on a run in Command K to open the **Run Inspector**. Follow
+the inspector breadcrumbs to move up and down a workflow tree, and `b` to
+return from a step to its run.
 
 ## Inspector tabs
 
@@ -72,6 +74,15 @@ inspector without killing the daemon:
 | `k` | Cancel the run. |
 | `i` | Jump straight to the Feed approval or question this step is waiting on. |
 | `d` | Open Diagnostics filtered for logs. |
+
+## Ask the Wizard about a failed or blocked run
+
+On a failed run, or one waiting on an approval, a question, or a pause, press
+`Shift+W` to open the [Marbles Wizard](/marbles/dashboard#the-marbles-wizard)
+with that run. It shows the failed step, its error, and recent logs, says
+what it infers from them, and proposes a next step, such as running the
+workflow again or asking an agent for a read-only second opinion. Nothing
+runs until you approve it with `y`. `Esc` returns to the same run.
 
 ## Tie the stream and events back to your code
 

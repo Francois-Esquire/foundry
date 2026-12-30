@@ -81,8 +81,8 @@ export function diagnoseBlocked(run: WizardRun): Diagnosis {
     return {
       inferred: [`The run is waiting for ${what}; nothing is broken.`],
       proposals: [
-        manual("feed:answer", "Answer it in the Feed", [
-          `Open the Feed and reply to the ${run.attention} from \`${run.name}\`.`,
+        manual("feed:answer", "Answer it in Activity", [
+          `Open Activity (Shift+F), or press i on the run, and reply to the ${run.attention} from \`${run.name}\`.`,
         ]),
       ],
     };

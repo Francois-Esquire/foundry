@@ -51,7 +51,7 @@ interface Frame {
 
 function pageFocused(room: RoomModel, ui: DashboardHandle): boolean {
   return !(
-    ui.quit.quitting ||
+    ui.paused ||
     ui.state.prompt ||
     ui.state.help ||
     ui.state.searching ||
@@ -329,7 +329,7 @@ export function Menu({ room, ui, width, height }: Frame) {
     <CommandMenu
       {...room.menu}
       empty={room.unavailable ? "Search incomplete" : "No matches"}
-      focused={!ui.quit.quitting}
+      focused={!ui.paused}
       height={height}
       limited={room.searchLimited}
       onQuery={ui.changeQuery}

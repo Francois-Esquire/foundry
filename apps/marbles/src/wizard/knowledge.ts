@@ -1,4 +1,4 @@
-export interface KnowledgeDocument {
+interface KnowledgeDocument {
   readonly path: string;
   readonly text: string;
 }

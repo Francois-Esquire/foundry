@@ -760,6 +760,13 @@ describe("the Wizard on a failed run", () => {
                 name: "Notify",
                 status: "complete",
               },
+              {
+                children: [],
+                error: "Disk full",
+                id: "publish",
+                name: "Publish report",
+                status: "failed",
+              },
             ],
           }
         : run
@@ -778,7 +785,6 @@ describe("the Wizard on a failed run", () => {
       [
         "wizard",
         {
-          error: "Connection refused",
           runId: "run-103",
           stepId: "request",
           trigger: "run-failure",
@@ -788,11 +794,14 @@ describe("the Wizard on a failed run", () => {
     ]);
   });
 
-  it("names the failing step when a healthy sibling is selected", () => {
+  it.each([
+    ["notify", "request"],
+    ["publish", "publish"],
+  ])("asks about the failed step when %s is selected", (selected, asked) => {
     const { press } = context({
       events: [
         {
-          selection: { id: "run-103", kind: "run", stepId: "notify" },
+          selection: { id: "run-103", kind: "run", stepId: selected },
           type: "inspect",
         },
       ],
@@ -800,13 +809,7 @@ describe("the Wizard on a failed run", () => {
       wizard: true,
     });
     expect(press(key("w", { shift: true }))).toEqual([
-      [
-        "wizard",
-        expect.objectContaining({
-          error: "Connection refused",
-          stepId: "request",
-        }),
-      ],
+      ["wizard", expect.objectContaining({ stepId: asked })],
     ]);
   });
 

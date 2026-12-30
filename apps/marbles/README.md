@@ -40,6 +40,12 @@ Authenticate the corresponding CLI
 and put it on `PATH`. Marbles detects installed CLIs (and the Claude Agent SDK for Claude Code) during
 provider setup; after adding one, restart Marbles to review the newly detected provider.
 
+Each package carries the docs and the agent skill for its own version.
+`marbles docs` lists them and `marbles docs <topic>` prints one, offline.
+`marbles skill install` copies the skill into `.agents/skills/marbles` and
+`.claude/skills/marbles` in your workspace (`--global` for your home
+directory).
+
 The [installation guide](https://francois-esquire.github.io/foundry/marbles/get-started/installation)
 covers editor types and optional capabilities. Features added after a
 release may need an archive built from a checkout; contributors can
@@ -367,8 +373,10 @@ lists every workspace the process hosts (`w` moves between them) and can
 answer questions; a run that asks waits on the Feed for one. Source edits bring up the next
 engine generation on their own.
 
-The interactive dashboard opens in Control Room. Press `Ctrl+K` (or `⌘K`
-when your terminal forwards it) to find a page, run, step, or resource.
+The interactive dashboard opens in Control Room. Its header names five
+destinations: Dashboard, Runs, Library, Usage and Diagnostics. Press `Ctrl+K`
+(or `⌘K` when your terminal forwards it) to find a page, run, step, or
+resource. Before you type, Command K lists the runs that need you first.
 Use `Space` to preview a match, `Enter` to open it, and `Esc` to go back.
 Use `w` to pick a workspace or Global. Global shows work across the process.
 Switch to the owning workspace to control a run. Usage and inventory stay
@@ -380,7 +388,14 @@ terminal it swaps the two lists. Use `←` and `→` to filter Activity. Press
 open its linked run. Pending approvals appear first. When you return to
 Activity, new posts since the previous visit are marked for that visit.
 The terminal tracks this per scope for the current session.
-Work includes queued and finished runs. Its Horizon page lists triggers.
+Runs puts the runs that need you first, then failures, live work, the
+queue and finished runs. Horizon lists upcoming triggers.
+
+The Marbles Wizard explains what Marbles sees and proposes a next step.
+Open it with Ask the Wizard in Command K, or `Shift+W` from help or on a
+failed or blocked run, where it starts with that run. It separates what it
+observed from what it infers, and changes nothing until you approve with
+`y`. `Esc` returns to where you were.
 
 Open a run and select a step with `↑`, `↓`, and `Enter`. Indentation shows
 parentage. Bars share a time axis and appear only for measured intervals.

@@ -60,7 +60,7 @@ export function ConfigErrorView({
       title="Marbles could not load"
     >
       {guided ? (
-        <WizardView context={context} onClose={dismiss} secrets={known} />
+        <WizardView context={context} onClose={dismiss} secrets={secrets} />
       ) : (
         <Text>{shown}</Text>
       )}
