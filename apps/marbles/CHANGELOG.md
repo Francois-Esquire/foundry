@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.0.10](https://github.com/Francois-Esquire/foundry/compare/marbles-v0.0.9...marbles-v0.0.10) (2026-12-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* **marbles,queue:** `@foundry/queue` no longer writes a new run for a retry. `listRuns({ jobId })` returns one run whose `attempt` counts its attempts, and a retried attempt's failure is only in the `run.failed` or `run.interrupted` event.
+* **marbles:** normalize delivery storage and replace process claims with expiring leases ([#349](https://github.com/Francois-Esquire/foundry/issues/349))
+* **marbles:** cut Marbles' own tables from 18 to 10 ([#348](https://github.com/Francois-Esquire/foundry/issues/348))
+
+### Features
+
+* **marbles,queue:** add run retry, stable run ids, and the Node SDK entry ([#344](https://github.com/Francois-Esquire/foundry/issues/344)) ([f1fb77e](https://github.com/Francois-Esquire/foundry/commit/f1fb77e85bfc18dabfd00686872772d61cf8aa00))
+* **marbles:** add deterministic-first Marbles Wizard for onboarding and diagnosis ([#354](https://github.com/Francois-Esquire/foundry/issues/354)) ([54e3d83](https://github.com/Francois-Esquire/foundry/commit/54e3d83b14d41179e739196ce64e16ec741e4466))
+* **marbles:** bundle curated agent skill, offline docs/skill CLI, and local skill install ([#355](https://github.com/Francois-Esquire/foundry/issues/355)) ([cb11217](https://github.com/Francois-Esquire/foundry/commit/cb112170b968c3f9cd30e65e838cf267b7533179))
+* **marbles:** refine TUI navigation, attention-first Runs, and Command K ([#352](https://github.com/Francois-Esquire/foundry/issues/352)) ([7ecf888](https://github.com/Francois-Esquire/foundry/commit/7ecf888dcd62c1d48fa64df99a8ad22ab854055c))
+* **marbles:** wire Wizard overlay into Control Room, share ~/knowledge reader, and sync docs ([#357](https://github.com/Francois-Esquire/foundry/issues/357)) ([439eb33](https://github.com/Francois-Esquire/foundry/commit/439eb33e6a5158b6f5d24e0be02a985706146acd))
+
+
+### Bug Fixes
+
+* **marbles:** stop a concurrent daemon upgrade from hanging or failing ([#351](https://github.com/Francois-Esquire/foundry/issues/351)) ([262a56d](https://github.com/Francois-Esquire/foundry/commit/262a56dff02d8dab6e7745ac7da4e6268114924b))
+
+
+### Code Refactoring
+
+* **marbles:** cut Marbles' own tables from 18 to 10 ([#348](https://github.com/Francois-Esquire/foundry/issues/348)) ([1e18fec](https://github.com/Francois-Esquire/foundry/commit/1e18fec779d232da27a6212e752ac8f93f1d3ff7))
+* **marbles:** normalize delivery storage and replace process claims with expiring leases ([#349](https://github.com/Francois-Esquire/foundry/issues/349)) ([57301a3](https://github.com/Francois-Esquire/foundry/commit/57301a3333ba06bf5ffb2768ade02df1c1e0e1fb))
+
 ## [0.0.9](https://github.com/Francois-Esquire/foundry/compare/marbles-v0.0.8...marbles-v0.0.9) (2026-12-20)
 
 
