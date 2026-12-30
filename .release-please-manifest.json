@@ -1,5 +1,5 @@
 {
-  "apps/marbles": "0.0.9",
+  "apps/marbles": "0.0.10",
   "apps/spyglass": "0.0.4",
   "tooling/vscode-extension": "0.0.1"
 }
