@@ -1,0 +1,92 @@
+import {
+  agent,
+  artifact,
+  feed,
+  monitor,
+  run,
+  step,
+  workspace,
+} from "@foundry.sh/marbles";
+import { z } from "zod";
+
+const label = z.enum(["bug", "feature", "question"]);
+const suite = z.array(
+  z.object({ expected: label, id: z.string(), message: z.string() })
+);
+const answer = z.object({ label });
+
+const brief =
+  "Sort one message from an issue tracker as bug, feature or question. Read only the message you are given. Do not use tools.";
+
+const baseline = agent({ name: "sorter", prompt: brief });
+
+const candidate = agent({
+  name: "sorter-next",
+  prompt: `${brief} A message saying something used to work is a bug, even when it is phrased as a question.`,
+});
+
+const evidence = artifact({ name: "Same cases", type: "application/json" });
+
+interface Row {
+  baseline: string;
+  candidate: string;
+  expected: string;
+  id: string;
+}
+
+const sort = (sorter: typeof baseline, message: string) =>
+  sorter.generate(message, { output: answer }).then(
+    ({ output }) => output.label,
+    (error: unknown) => {
+      if (run.signal?.aborted) {
+        throw error;
+      }
+      return `failed: ${String(error)}`;
+    }
+  );
+
+export const sameCases = step("same-cases").do(async () => {
+  const text = await workspace.readText("evals/cases.json");
+  if (!text) {
+    throw new Error("Write a few cases to evals/cases.json first.");
+  }
+  const rows: Row[] = [];
+  for (const { expected, id, message } of suite.parse(JSON.parse(text))) {
+    const [first, second] = await Promise.all([
+      sort(baseline, message),
+      sort(candidate, message),
+    ]);
+    rows.push({ baseline: first, candidate: second, expected, id });
+  }
+
+  const right = (side: "baseline" | "candidate") =>
+    rows.filter((row) => row[side] === row.expected).length;
+  const score = { baseline: right("baseline"), candidate: right("candidate") };
+  const worse = rows
+    .filter(
+      (row) => row.baseline === row.expected && row.candidate !== row.expected
+    )
+    .map((row) => row.id);
+
+  const version = await evidence.write({
+    "cases.json": text,
+    "prompts.json": JSON.stringify(
+      { baseline: baseline.prompt, candidate: candidate.prompt },
+      null,
+      2
+    ),
+    "results.json": JSON.stringify(rows, null, 2),
+  });
+  await feed.post({
+    artifact: version,
+    caption:
+      worse.length > 0 ? `Worse on ${worse.join(", ")}.` : "No case got worse.",
+    title: `Baseline ${score.baseline} of ${rows.length}, candidate ${score.candidate} of ${rows.length}`,
+  });
+  return { ...score, version: version.id, worse };
+});
+
+export const casesChanged = monitor("evals/cases.json")
+  .name("cases-changed")
+  .every("1m")
+  .do(sameCases);

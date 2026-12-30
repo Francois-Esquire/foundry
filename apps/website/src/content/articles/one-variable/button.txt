@@ -1,0 +1,132 @@
+import {
+  agent,
+  artifact,
+  feed,
+  run,
+  step,
+  workflow,
+} from "@foundry.sh/marbles";
+import { z } from "zod";
+
+const brief =
+  "A pay button on a white checkout card. It is the only action on the card, so a person should find it before anything else. The label needs a contrast of at least 4.5:1 against the button.";
+
+const color = z.string().regex(/^#[0-9a-f]{6}$/i);
+const tokens = z.object({ background: color, border: color, text: color });
+type Tokens = z.infer<typeof tokens>;
+
+const change = z.object({
+  reason: z.string().min(20),
+  token: tokens.keyof(),
+  value: color,
+});
+
+const start: Tokens = {
+  background: "#e9e5dc",
+  border: "#c9c2b4",
+  text: "#5c5c5c",
+};
+
+const drafts = artifact({ name: "Pay button drafts", type: "image/svg+xml" });
+const accepted = artifact({ name: "Pay button", type: "application/json" });
+
+const readAccepted = async () => {
+  const saved = await (await accepted.latest())?.text("tokens.json");
+  return saved ? tokens.parse(JSON.parse(saved)) : start;
+};
+
+const channel = (hex: string, at: number) => {
+  const value = Number.parseInt(hex.slice(at, at + 2), 16) / 255;
+  return value <= 0.040_45 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+};
+
+const luminance = (hex: string) =>
+  0.2126 * channel(hex, 1) +
+  0.7152 * channel(hex, 3) +
+  0.0722 * channel(hex, 5);
+
+const contrast = ({ background, text }: Tokens) => {
+  const [a, b] = [luminance(background), luminance(text)];
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+};
+
+const render = ({ background, border, text }: Tokens) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="96"><rect width="240" height="96" fill="#ffffff"/><rect x="40" y="24" width="160" height="48" rx="8" fill="${background}" stroke="${border}" stroke-width="2"/><text x="120" y="53" fill="${text}" font-family="sans-serif" font-size="16" text-anchor="middle">Pay now</text></svg>`;
+
+const draft = step("button-draft")
+  .input(change)
+  .do(async ({ reason, token, value }) => {
+    const before = await readAccepted();
+    const after: Tokens = { ...before, [token]: value };
+    const ratio = contrast(after);
+    if (ratio < 4.5) {
+      throw new Error(`The label contrast is ${ratio.toFixed(2)}:1.`);
+    }
+    const version = await drafts.write({
+      "after.svg": render(after),
+      "before.svg": render(before),
+      "change.json": JSON.stringify({ ratio, reason, token, value }, null, 2),
+    });
+    await feed.post({
+      artifact: version,
+      caption: reason,
+      title: `Draft ${version.id.slice(0, 8)}: ${token} ${value}`,
+    });
+    return { after, before, version: version.id };
+  });
+
+const critique = z.object({
+  finding: z.string(),
+  quote: z.string().min(10),
+  verdict: z.enum(["keep", "revise"]),
+});
+
+const critic = agent({
+  name: "design-critic",
+  prompt:
+    "Judge one change to a button against its brief. Quote the sentence of the brief the change affects most, say what changed for the person using it in one sentence, and say whether to keep it or revise it. Do not propose other changes or edit files.",
+});
+
+const drafted = z.object({
+  after: tokens,
+  before: tokens,
+  version: z.string(),
+});
+
+const review = step("button-review")
+  .input(drafted.extend({ reason: z.string() }))
+  .do(async ({ reason, ...shown }) => {
+    const { output } = await critic.generate(
+      `Brief: ${brief}\n\nReason for the change: ${reason}\n\nBefore:\n${render(shown.before)}\n\nAfter:\n${render(shown.after)}`,
+      { output: critique }
+    );
+    if (!brief.includes(output.quote)) {
+      throw new Error("The quoted sentence is not in the brief.");
+    }
+    return { ...shown, ...output };
+  });
+
+const decide = step("button-decide")
+  .input(drafted.extend({ ...critique.shape, ...change.shape }))
+  .do(async ({ after, before, finding, token, value, verdict, version }) => {
+    const answer = await run.ask.approval({
+      body: `The critic says ${verdict}. ${finding}`,
+      title: `Accept draft ${version.slice(0, 8)}, ${token} ${value}?`,
+    });
+    if (!answer.approved) {
+      return { accepted: false, note: answer.note ?? "" };
+    }
+    const current = await readAccepted();
+    if (JSON.stringify(current) !== JSON.stringify(before)) {
+      throw new Error("The accepted button moved after this draft.");
+    }
+    await accepted.write({ "tokens.json": JSON.stringify(after, null, 2) });
+    return { accepted: true, note: answer.note ?? "" };
+  });
+
+export const oneVariable = workflow("one-variable")
+  .config({ pool: "button" })
+  .input(change)
+  .next(draft)
+  .next(review)
+  .next(decide);

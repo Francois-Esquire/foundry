@@ -29,7 +29,7 @@ const words = [
 <Guide>
   <section id="the-practice" class="margin-index">
     <h2>The practice</h2>
-    <p>Each note carries one engineering habit that keeps the work good. Read these twelve on their own and you have the whole argument.</p>
+    <p>Each note carries one engineering habit that keeps the work good. Read them on their own and you have the whole argument.</p>
     <ol>
       {notes.map(note=>(
         <li><a href={`${noteUrl(note)}#the-practice`}>
@@ -40,6 +40,7 @@ const words = [
     </ol>
   </section>
   <h2 id="ranch-words">Ranch words</h2>
+  <p>The twelve handbook notes use these words for Marbles parts. Other work leaves them out.</p>
   <dl class="topics">
     {words.map(([word, meaning])=>(
       <div>

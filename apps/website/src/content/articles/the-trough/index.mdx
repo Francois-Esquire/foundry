@@ -78,7 +78,7 @@ marbles trigger headroom
 
 You get the provider the ranch would use now, or `null`. A `null` on a machine with a working provider means there is no usage reading for it, and the note in the margin applies.
 
-Then open `change.ts` and use `routedBuilder` in place of `builder`. A failed build leaves its task active, so it counts against the limit on work in flight. When the trough is empty the ranch stops starting things, which is the behavior you want from it.
+Then open `change.ts` and use `routedBuilder` in place of `builder`. When the trough is empty, a build fails before any model is called, and `onFailure` from the herd sends the task back as a failed attempt. After the third it waits for you tagged `needs-owner`, still counted as work in flight, so an empty trough soon stops the ranch from starting anything new.
 
 <Practice title="Spend model calls last.">
   Order the work by cost. Schema checks and plain code come first, since they are free and exact. Tools that already know the answer come next. A model goes last, on the part that needs judgment, and only after everything cheaper has passed.

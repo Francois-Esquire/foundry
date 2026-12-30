@@ -1,0 +1,27 @@
+import { agent, feed, run, step, workflow } from "@foundry.sh/marbles";
+
+const writer = agent({
+  name: "notes-writer",
+  prompt: "Draft release notes from `git log -20`. Do not edit files.",
+});
+
+const tests = step("tests").exec("bun run test");
+
+const draft = step("draft").do(
+  async () => (await writer.generate("Draft the notes.")).text
+);
+
+export const releaseNotes = workflow("release-notes")
+  .parallel({ draft, tests })
+  .next(
+    step("sign-off", async ({ draft: notes }) => {
+      const answer = await run.ask.approval({
+        body: notes,
+        title: "Publish these release notes?",
+      });
+      if (answer.approved) {
+        await feed.post({ caption: notes, title: "Release notes" });
+      }
+      return answer;
+    })
+  );

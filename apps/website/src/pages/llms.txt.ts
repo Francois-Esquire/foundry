@@ -1,6 +1,11 @@
 import type { APIRoute } from "astro";
 import { allLibraries } from "../libraries";
-import { headline, noteUrl, publishedNotes } from "../notes";
+import {
+  fieldNotesDescription,
+  headline,
+  noteUrl,
+  publishedNotes,
+} from "../notes";
 import { site } from "../site";
 
 const TRAILING_SLASH = /\/$/;
@@ -30,7 +35,7 @@ Write workflows in \`.foundry/marbles/\` with \`@foundry.sh/marbles\`. The CLI r
 ## Website Pages
 
 - [Home](${origin}/): Foundry's open-source tools.
-- [Field Notes](${origin}/field-notes/): A handbook for running coding agents on your own machine without lowering your standards.
+- [Field Notes](${origin}/field-notes/): ${fieldNotesDescription}
 ${(await publishedNotes()).map((note) => `  - [${headline(note)}](${origin}${noteUrl(note)}): ${note.data.description}`).join("\n")}
 - [Prompts](${origin}/prompts/): Write one portable prompt and compare how harnesses read skills, files, and agents.
 - [Marbles](${origin}/marbles/): Durable TypeScript workflows, ambient runtime, terminal dashboard, sandboxed work, approvals, and MCP.

@@ -71,7 +71,7 @@
   color: var(--muted);
   letter-spacing: 0;
 }
-.tui-views code {
+.entries code {
   color: var(--ink);
 }
 .step-copy code {
@@ -156,17 +156,17 @@
   font: italic clamp(23px, 2.1vw, 32px) / 1.22 var(--book);
   letter-spacing: -0.02em;
 }
-.tui-views {
+.entries {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 28px 6%;
   margin: 0;
 }
-.tui-views > div {
+.entries > div {
   padding-top: 16px;
   border-top: 1px solid #1c1a1726;
 }
-.tui-views dt {
+.entries dt {
   display: flex;
   gap: 10px;
   align-items: baseline;
@@ -175,14 +175,17 @@
   color: var(--ink);
   letter-spacing: -0.02em;
 }
-.tui-views kbd {
+.product-page kbd {
   padding: 2px 7px;
   font: 12px / 1.4 var(--mono);
   color: var(--muted);
   border: 1px solid #1c1a172e;
   border-radius: 5px;
 }
-.tui-views dd {
+.entries dt a {
+  color: inherit;
+}
+.entries dd {
   margin: 10px 0 0;
   font-size: clamp(15px, 1.1vw, 17px);
   line-height: 1.58;
@@ -253,7 +256,7 @@
     gap: 6px;
     font-size: 14px;
   }
-  .tui-views {
+  .entries {
     grid-template-columns: minmax(0, 1fr);
     gap: 20px;
   }

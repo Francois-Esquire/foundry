@@ -8,19 +8,20 @@ import {
   chapterName,
   headline,
   type Note,
+  neighborsOf,
   noteUrl,
   numberOf,
   publishedNotes,
-  stageNames,
+  stages,
 } from "../../notes";
 import { libraries } from "../../site";
 import "../../styles/notes.css";
 
 export async function getStaticPaths() {
   const notes = await publishedNotes();
-  return notes.map((entry, i) => ({
+  return notes.map((entry) => ({
     params: { slug: entry.id },
-    props: { next: notes[i + 1], note: entry, previous: notes[i - 1] },
+    props: { note: entry, ...neighborsOf(notes, entry) },
   }));
 }
 interface Props {
@@ -42,7 +43,7 @@ const sections = [
     <header class:list={["cover",{"panoramic":panorama}]}>
       <div class="wrap">
         <div>
-          <a class="back text-link" href={`/field-notes/#${stage.toLowerCase()}`}><Arrow /> Field Notes <span class="folio"> / {numberOf(note)} · {stageNames[stage]}</span></a>
+          <a class="back text-link" href={`/field-notes/#${stage.toLowerCase()}`}><Arrow /> Field Notes <span class="folio"> / {numberOf(note)} · {stages[stage].name}</span></a>
           <h1>{title} {subtitle && <em>{subtitle}</em>}</h1>
           <p class="deck">{description}</p>
         </div>

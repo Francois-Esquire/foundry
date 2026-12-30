@@ -15,7 +15,7 @@ const articles = defineCollection({
     practice: z.string().min(1),
     published: z.coerce.date(),
     shortTitle: z.string().optional(),
-    stage: z.enum(["Machine", "Change", "Herd"]),
+    stage: z.enum(["Machine", "Change", "Herd", "Elsewhere"]),
     subtitle: z.string().optional(),
     title: z.string(),
     topics: z.array(z.string().min(1)).min(1),
