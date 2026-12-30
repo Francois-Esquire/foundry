@@ -17,6 +17,7 @@ Create `examples/<name>/` with a `package.json`, a `tsconfig.json`, and a
 Keep it to the code the example is about.
 
 An example with a terminal UI uses OpenTUI and takes its components from
-[TermCN](https://www.termcn.dev) through the shadcn CLI. Biome and Knip skip
-`src/components/ui`, `src/hooks`, and `src/lib/terminal-themes` in every
-example, since that code is copied in.
+[TermCN](https://www.termcn.dev) through the shadcn CLI. Since that code is
+copied in, `biome.jsonc` skips `src/components/ui`, `src/hooks/use-theme.ts`,
+and `src/lib/terminal-themes` in every example, and `knip.json` ignores
+`src/components/ui` and `src/hooks/use-theme.ts`.

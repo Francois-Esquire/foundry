@@ -36,15 +36,18 @@ removing one, inspect the build and run
 `bun run test:package` from this directory; the package test installs the
 tarball in an isolated consumer and exercises the CLI.
 
-The Claude Agent SDK (`@anthropic-ai/claude-agent-sdk` and `@anthropic-ai/sdk`)
-is an optional peer dependency, with development dependencies for builds and
-tests. Never put optional SDKs in `optionalDependencies`: package managers
-install those by default. Users enabling Claude Code install the Agent SDK
-alongside Marbles; Codex and Pi talk directly to their CLIs on `PATH` with no
-extra npm packages. Discovery checks `@anthropic-ai/claude-agent-sdk` resolution
-and `claude` on `PATH` before offering Claude Code, and checks the CLI binary
-directly for Codex and Pi; execution loads `@anthropic-ai/claude-agent-sdk` on
-demand.
+The Claude Agent SDK (`@anthropic-ai/claude-agent-sdk` and `@anthropic-ai/sdk`),
+the Cursor SDK (`@cursor/sdk`), and `microsandbox` are optional peer
+dependencies, with development dependencies where needed for builds and tests.
+Never put optional SDKs in `optionalDependencies`: package managers install
+those by default. Users enabling Claude Code or Cursor install their respective
+SDKs alongside Marbles, and users enabling Microsandbox sandboxes install
+`microsandbox`; CLI-backed providers such as Codex, Pi, Antigravity, Hermes,
+and OpenCode talk directly to their CLIs on `PATH` with no extra npm packages.
+Discovery checks `@anthropic-ai/claude-agent-sdk` resolution and `claude` on
+`PATH` before offering Claude Code, `@cursor/sdk` resolution for Cursor, and
+checks CLI binaries directly for CLI-backed providers; execution loads optional
+peer SDKs on demand.
 `@modelcontextprotocol/sdk` is bundled into `dist/vendor-node.js` for
 `marbles mcp` (STDIO MCP server) and declared in `devDependencies`; users
 installing `@anthropic-ai/claude-agent-sdk` satisfy its MCP peer separately.
@@ -83,14 +86,15 @@ Source responsibilities and dependency boundaries:
   module global holds either. The workspace's tasks reach it through
   `records` (`lib/events/records.ts`): the host hands in the database's
   (`database/tasks.ts`), and without one the `lib/` class keeps them in
-  memory, whatever `state` is. The Node class the package publishes on
-  `@foundry.sh/marbles/engine` is `entries/engine.ts`, a tier above `lib/`,
+  memory, whatever `state` is. The internal Node engine wrapper is
+  `entries/engine.ts`, a tier above `lib/`,
   `host/`, `state/`, and `database/`: it wires Node defaults (filesystem
   workspaces, command runner, skills loader, `FileRunOutputSink`,
   `NODE_OWNER_LIVENESS`) and, given `state`
   (`Engine.persistence`, the one rule for where any engine persists), keeps every store it is
   not handed in the database, over one handle
-  (`withWorkspaceDatabase` in `database/managed.ts`). Each manager has the plain operation as a
+  (`withWorkspaceDatabase` in `database/managed.ts`). Public Node hosts consume
+  it through `@foundry.sh/marbles/sdk` (`entries/sdk.ts`). Each manager has the plain operation as a
   method, usable on the engine directly, and `scoped(frame)` for the view a
   step body gets, which adds replay, cancellation, and cleanup on top; new
   manager behavior goes in the plain method. `lib/managers/runs.ts` is
@@ -146,7 +150,7 @@ Source responsibilities and dependency boundaries:
   pause is a suspension named by how many of its step's pauses were
   answered before it; the prompt it is resumed with is that suspension's
   resolution, handed to the step's next session turn once (the count
-  taken is kept in the run's ledger). `lib/engine/queued.ts` is an
+  taken is kept in the run's ledger). `src/lib/runs/queued.ts` is an
   engine's workflow Runs while it runs: the queue, the Feed router, the
   followed runs and their listing, built once the engine's run store is
   open; `lib/engine/definitions.ts` is what the engine can run and how each
@@ -183,9 +187,9 @@ Source responsibilities and dependency boundaries:
   repeats only its orphaned children and container rows, through
   `clearLeftovers`, before the Runs); each part's rule is its own package's or module's, and it
   only orders the calls (orphaned children, container rows, Runs,
-  harness activities, artifact files), and keeps what each step did for
-  `marbles status` (`RecoveryReport`, in `marbles_recoveries` through
-  `database/recoveries.ts`). Every process owner Marbles records for a Run, an
+  harness activities, artifact files), and logs the resulting `RecoveryReport`
+  through the engine's `print` channel rather than persisting it to a table.
+  Every process owner Marbles records for a Run, an
   Execution Run, a container row, a lock or a background child is a
   `ProcessIdentity` (`@foundry/lib/process-identity`, pid and start time),
   judged gone only by `isGone`; workspace delivery ownership instead uses an
@@ -197,7 +201,7 @@ Source responsibilities and dependency boundaries:
   environment its commands inherit. Every place the engine calls code an
   author wrote runs it as that context (`withinContext`, which leaves a
   run scope inherited from another engine's run): a step's whole
-  execution, schemas and body (`lib/definitions/tree.ts`, `materialize`), its retry
+  execution, schemas and body (`src/lib/runs/tree.ts`, `materialize`), its retry
   decision, a launch's input schema (`factoryFor`),
   a host task's body (`lib/runs/index.ts`), each observer (`Delivery`), every
   session the agents manager opens, whichever entry opens it
@@ -217,14 +221,19 @@ Source responsibilities and dependency boundaries:
   `leaseTtlMs` and `claimTtlMs`, and injectable host adapters on `EngineOptions`.
 - `src/host/` holds Node/OS runtime adapters that implement the host seams in
   `src/lib/`: `async-context.ts` (`installNodeContextRuntime`), `command.ts`,
-  `environment.ts`, `feed-media.ts`, `liveness.ts` (`NODE_OWNER_LIVENESS`),
-  `mounts.ts`, `skills.ts`, `which.ts`, `workspaces.ts`, and
-  `guest/{credentials,drivers,prepare}.ts`.
+  `cow-mounts.ts`, `environment.ts`, `feed-media.ts`, `liveness.ts`
+  (`NODE_OWNER_LIVENESS`), `media.ts`, `mounts.ts`, `prompt-sources.ts`,
+  `skills.ts`, `usage-access.ts`, `which.ts`, `workspaces.ts`,
+  `local/{antigravity,cursor,cursor-worker,drivers,hermes,opencode}.ts`, and
+  `guest/{antigravity,credentials,cursor,drivers,hermes,opencode,prepare}.ts`.
 - `src/state/` holds file-backed state helpers: `json.ts`, `locks.ts`,
-  `output.ts` (`FileRunOutputSink`), and `workspace.ts`.
-- `src/providers/` holds the built-in provider plugins (`claude-code.ts`,
-  `codex.ts`, `gateway.ts`, `pi.ts`, `vercel.ts`, none importing another),
-  shared CLI helpers (`cli.ts`), and the default plugin list (`defaults.ts`).
+  `output.ts` (`FileRunOutputSink`), `settings.ts`, and `workspace.ts`.
+- `src/providers/` holds the built-in provider plugins (`antigravity.ts`,
+  `claude-code.ts`, `codex.ts`, `cursor.ts`, `gateway.ts`, `hermes.ts`,
+  `opencode.ts`, `pi.ts`, `vercel.ts`, none importing another), shared CLI and
+  credential helpers (`cli.ts`, `credential.ts`, `installed.ts`), and the
+  default plugin list (`defaults.ts`, exporting `DEFAULT_PROVIDERS`:
+  `claudeCode`, `codex`, `pi`, `antigravity`, `hermes`, `cursor`, `opencode`).
   A workspace's plugins are the defaults and what its source passes to
   `defineProvider`, collected in its catalog; `createEngine` merges them.
 - `src/database/` is the Marbles database: one SQLite file at the state
@@ -507,23 +516,25 @@ Source responsibilities and dependency boundaries:
   flags, and uniform middleware; `command.ts`, the typed `defineCommand()`
   contract; `context.ts`, the shared `CliContext` with `output()` for text vs.
   JSON rendering; `errors.ts`, `UsageError` and actionable error classification;
-  `commands/*.ts`, one self-contained module per command — no command is the
-  dashboard, `start` ensures the background daemon is running and hosts this
-  workspace, `stop [--workspace]` stops the daemon or unhosts this workspace,
-  `trigger <name>` runs one thing now and waits (or queues it with `--async`
-  and `--key`), `watch <runId>` follows a run's output, `mcp` serves a global
-  stdio MCP server across workspaces, `settings` reads/writes `settings.json`
-  (including `theme`), `docs [topic]` prints the docs bundled with this
-  version and `skill [show|path|install]` describes, locates or installs the
-  bundled agent skill (`--local`, `--global`, `--target`), all offline,
-  and the resource nouns (`workspaces`, `tasks`, `runs`,
-  `sessions`, `artifacts`, `sandboxes`) provide uniform `list`/`get` with
-  `--workspace <id|dir>` / `--all` scoping (plus `tasks create`/`update`);
-  `settings.ts`, the settings file `marbles settings` reads and writes;
-  `watch.ts`, `marbles watch`, which waits out a run still in its queue before
-  it follows the run's output; `format/{status,tasks,resources}.ts` for
-  formatting; and `resource-runner.ts`, the workspace-scoped resource listing
-  and get helpers), `src/tui/` (the OpenTUI dashboard and
+  `commands/*.ts`, one self-contained module per command — `dashboard` (also
+  the default when invoked with no command) opens the Control Room TUI, `setup`
+  runs interactive setup, `list` lists workspace definitions and triggers,
+  `providers` manages configured provider instances, `start` ensures the
+  background daemon is running and hosts this workspace, `stop [--workspace]`
+  stops the daemon or unhosts this workspace, `trigger <name>` runs one thing
+  now and waits (or queues it with `--async` and `--key`), `watch <runId>`
+  follows a run's output, `mcp` serves a global stdio MCP server across
+  workspaces, `settings` reads/writes `settings.json` (including `theme`),
+  `docs [topic]` prints the docs bundled with this version and
+  `skill [show|path|install]` describes, locates or installs the bundled agent
+  skill (`--local`, `--global`, `--target`), all offline, and the resource nouns
+  (`workspaces`, `tasks`, `runs`, `sessions`, `artifacts`, `sandboxes`) provide
+  uniform `list`/`get` with `--workspace <id|dir>` / `--all` scoping (plus
+  `tasks create`/`update`); `src/cli/settings.ts` re-exports the settings
+  persistence helpers from `src/state/settings.ts`; `watch.ts`, `marbles watch`,
+  which waits out a run still in its queue before it follows the run's output;
+  `format/{status,tasks,resources}.ts` for formatting; and `resource-runner.ts`,
+  the workspace-scoped resource listing and get helpers), `src/tui/` (the OpenTUI dashboard and
   interactive status UI, lazy-imported by `src/cli/` only on a TTY:
   `interactive.ts` and `app.tsx`, the dashboard and its renderer; `views/`,
   the screens; `state/`, their models, reducers and hooks; `hooks/`, the shared
@@ -574,33 +585,32 @@ task commands). `model/errors.ts` defines `RunNotFoundError` (former
 typed `DaemonCommandError` codes in `process/contract.ts`).
 
 The `@foundry.sh/marbles` surface is what authoring modules depend on; new
-portable engine API goes on `@foundry.sh/marbles/lib`, not there, and Node-only
-host helpers go on `@foundry.sh/marbles/engine`. Those entries export `Engine`,
-types, a few constants, and the package classes the constructor's instances are
-built from; do not add loose functions to them. Public entries:
-`@foundry.sh/marbles` (`authoring/index.ts`, portable),
-`@foundry.sh/marbles/lib` (`lib/index.ts`, portable `platform: "neutral"` entry
-with portable `Engine`, `Memory*` stores, `MemoryRunOutputSink`, and
-`PORTABLE_OWNER_LIVENESS`),
-`@foundry.sh/marbles/engine` (`entries/embedded.ts`, Node entry with the
-Node-default `Engine` from `entries/engine.ts`, `DatabaseProviderStore`,
-`FileRunOutputSink`, `blobFiles`, `JsonArtifactStore`, `directory`, `git`,
-`nodeObserver`, and CLI provider factories; the CLI imports `entries/engine.ts`
-alone so it does not load those provider factories),
-`@foundry.sh/marbles/sdk` (`entries/sdk.ts`, the Node entry for backends:
-the `Marbles` class in `sdk/marbles.ts`, built over `createEngine`, whose
-external mode sets the engine's `ignoreWorkflowRetry`, and `sqliteStore` in
-`sdk/store.ts`; new Node-facing API goes here),
-`@foundry.sh/marbles/statuses` (`lib/executions/statuses.ts`, portable),
-`@foundry.sh/marbles/providers` (`authoring/providers.ts`: `defineProvider`
-and the provider types, portable), one entry per provider,
-`@foundry.sh/marbles/providers/<id>` (`providers/<id>.ts`, one provider
-value each; Claude Code and Codex are the defaults, `providers/defaults.ts`),
-`@foundry.sh/marbles/workspace`
-(`workspace/index.ts`: host one workspace programmatically), and
-`@foundry.sh/marbles/process` (`process/index.ts`: start or join the
-Marbles process). The generation is a build entry (`dist/generation.js`) the
-daemon spawns, never a public import.
+portable engine API goes on `@foundry.sh/marbles/lib`, not there, and new
+Node-facing API goes on `@foundry.sh/marbles/sdk`. Those entries export
+`Engine`, `Marbles`, types, a few constants, and the package classes the
+constructor's instances are built from; do not add loose functions to them.
+Public entries (matching `package.json` `exports`):
+
+- `@foundry.sh/marbles` (`src/authoring/index.ts`, portable)
+- `@foundry.sh/marbles/lib` (`src/entries/lib.ts`, portable `platform: "neutral"`
+  entry re-exporting `src/lib/index.ts` — portable `Engine`, `Memory*` stores,
+  `MemoryRunOutputSink`, `PORTABLE_OWNER_LIVENESS` — alongside `Catalog`,
+  `collectCatalog`, `defineWorkspace`, and `moduleSource`)
+- `@foundry.sh/marbles/sdk` (`src/entries/sdk.ts`, the Node entry for backends:
+  the `Marbles` class in `src/sdk/marbles.ts`, built over `createEngine`, whose
+  external mode sets the engine's `ignoreWorkflowRetry`, and `sqliteStore` in
+  `src/sdk/store.ts`; new Node-facing API goes here)
+- `@foundry.sh/marbles/providers` (`src/authoring/providers.ts`:
+  `defineProvider` and the provider types, portable)
+- `@foundry.sh/marbles/providers/<id>` (`src/providers/<id>.ts`, one provider
+  value each for `antigravity`, `claude-code`, `codex`, `cursor`, `gateway`,
+  `hermes`, `opencode`, `pi`, and `vercel`; `DEFAULT_PROVIDERS` in
+  `src/providers/defaults.ts` includes `claude-code`, `codex`, `pi`,
+  `antigravity`, `hermes`, `cursor`, and `opencode`)
+
+Internal build entries (`dist/cli.js`, `dist/daemon.js`, `dist/generation.js`,
+and `dist/workers/cursor.js`) and `src/entries/engine.ts` are never public
+imports.
 
 The default authoring folder is `.foundry/marbles`; leading-underscore files
 and directories are excluded from discovery but can be imported, and the

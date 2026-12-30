@@ -22,7 +22,7 @@ Module ──backed by──> Module Artifact
           v
         runtime identity (host-bound)
   │                                               │
-  │ Installation owns Grants                      │ connects
+  │ Installation Grants (@foundry/authorization)  │ connects
   v                                               v
 Capability authority <────admitted by──── Module Gateway ────> Provider
 ```
@@ -94,12 +94,15 @@ and creates no version entity of its own.
 
 `Modules` holds every rule of the Module records: Module and Artifact
 identity, retained-manifest ownership, Installation creation, generations,
-transitions, Grant sets, and Module retirement. Each command is one read-modify-write
+transitions, Grant sets (stored in `@foundry/authorization` via
+`modules.authorization`, configured with `ModulesOptions.{authorization, authorizationStore}`
+or `ModuleStore.openAuthorizationStore()`), and Module retirement. Each command is one read-modify-write
 ending in one `commit`, inside the store's `transaction` when the store has one, so
 two registries over one database never interleave. A `ModuleStore` keeps Modules,
-retained manifests and Installations with their Grants, applies one write
-atomically, and enforces nothing. `MemoryModuleStore` is the default;
-`SqliteModuleStore` keeps the same records in the host's SQLite database, in the
+retained manifests, and Installations (`StoredInstallation`), applies one write
+atomically, and enforces nothing; Grants are stored separately in
+`@foundry/authorization`. `MemoryModuleStore` is the default;
+`SqliteModuleStore` keeps the Module records in the host's SQLite database, in the
 tables from `store/tables`, partitioned by an opaque `scope`. `describeModuleStore`
 from `./testing` holds every store to the same behavior, and the registry's rules
 run over each store in the package tests.
@@ -353,7 +356,7 @@ them before this version reads them:
 including `listInstallations` and recovery's scan.
 
 The platform supervisor serializes each Installation's commands, including version
-selection and deletion, on one queue. The composed Module system confirms retained
+selection and deletion, on one queue. The composed Module platform confirms retained
 native resources are stopped before file migration, backup, or restoration.
 
 ## Runtime admission
@@ -440,7 +443,7 @@ The store suite and the registry rules run over the memory store and over SQLite
 Injected-container tests cover spec refresh, selection fences, failed linking and
 retryable cleanup, mount validation, and startup failure. Project tests cover
 concurrent creation/saving, frozen-source revision, pinned Views, paginated deletion,
-and portable/Node source capture. The composed Node system test exercises Gateway
+and portable/Node source capture. The composed Node platform test exercises Gateway
 readiness and supervision over a fake backend without shutting down unrelated VMs.
 
 Access, activation, selected-checkout, publication, build-audit, and proposal tests run

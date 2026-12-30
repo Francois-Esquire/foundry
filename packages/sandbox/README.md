@@ -6,7 +6,7 @@ binds to all of them identically.
 Storage contracts come from the dependency-free `@foundry/core/storage`.
 The virtual sandbox and container expose `files` implementing `Storage`, including strict
 `readDirectory` and atomic `replaceFile`, over the same files used by commands.
-Zod is the only required external runtime dependency. Install `just-bash` for
+`zod` and `ignore` are the required external runtime dependencies. Install `just-bash` for
 `@foundry/sandbox/virtual` and `microsandbox` for `@foundry/sandbox/providers/microsandbox`. The package lists
 these peers as development dependencies to build and test its adapters.
 
@@ -29,8 +29,7 @@ interface Sandbox {
 }
 ```
 
-A container is a `Sandbox` with more on it: `processes`, `ports`, `services`, `shell`, and
-`volumes` when mounts are allowed.
+A container is a `Sandbox` with optional capability facets depending on its driver and spec: `ports?`, `processes?`, `services?`, `shell?`, `storage?`, and `volumes?` (present when mounts are configured).
 
 ## Quick start
 
@@ -56,7 +55,7 @@ package depending on the SDK.
 ### Get a sandbox
 
 ```typescript
-import { createContainers } from "@foundry/sandbox/node";
+import { createContainers } from "@foundry/sandbox";
 import { createMicrosandboxDriver } from "@foundry/sandbox/providers/microsandbox";
 import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
 import { createVirtualSandbox } from "@foundry/sandbox/virtual";
@@ -67,7 +66,6 @@ const containers = createContainers({
   store: new MemoryContainerStore(),
 });
 const c = await containers.start({
-  format: "foundry.sandbox.container/1",
   image: "docker.io/oven/bun:1-slim",
 });
 await c.commands.exec(["npm", "test"]);
@@ -84,7 +82,7 @@ A virtual sandbox is a value; a container is a handle you `close()`.
 src/types, path, errors, sandbox         the Sandbox vocabulary; no runtime imports
   virtual · container             the backends
   tools                                  read/write/edit/grep/glob/cd/bash over a Sandbox
-  testing                                the fake container runtime
+  testing                                the fake drivers (`createFakeDriver`, `createCloudFakeDriver`)
 ```
 
 A backend outside this package builds its `Sandbox` with `sandboxFromAdapter`,
@@ -142,7 +140,7 @@ any part of the command came from a model.
 ```typescript
 normalizeSandboxPath(path, workdir) / normalizeSandboxWorkingDirectory(dir);
 DEFAULT_SANDBOX_WORKING_DIRECTORY;
-SandboxError; // { code: "cancelled" | "invalid-contract" | "invalid-transition" | "provider-failed" }
+SandboxError; // { code: "cancelled" | "conflict" | "invalid_contract" | "invalid_transition" | "not_found" | "provider_failed" | "unsupported" }
 sandboxFromAdapter(adapter); // a Sandbox over a backend's SandboxAdapter
 ```
 
@@ -203,8 +201,9 @@ called, by one rule: each is copied as plain JSON, and a write holding one
 that is not (anything but plain objects whose own properties are all
 enumerable, arrays without holes, text, finite numbers other than `-0`,
 booleans and `null`) is refused whole with a `TypeError` naming it, through
-a transaction's view too. It is the rule the workflows and artifacts stores
-take their events by. The schema is
+a transaction's view too. It is the rule other domain stores (such as
+`@foundry/artifacts`, `@foundry/agents`, and `@foundry/workspaces`) take their
+events by. The schema is
 `sandboxEventSchema` on `@foundry/sandbox`, which also exports the
 type, `SandboxEvent` (re-exported from `@foundry/sandbox/store`). Every event
 has `type`, `id` (unique to it, made once per `Containers` call, before its
@@ -215,6 +214,8 @@ and `containerId`:
 | ------------------- | ---------------------------------------------------------------------------------- |
 | `sandbox.created`   | `start`, in the write that inserts the row                                         |
 | `sandbox.started`   | the write that moves the row into `running`: a first boot, a reopen (after a failure too) or a restart |
+| `sandbox.paused`    | `pause`, in the write that moves the row into `paused`                             |
+| `sandbox.resumed`   | `resume`, in the write that moves a `paused` row back into `running`               |
 | `sandbox.stopped`   | the write that moves the row into `stopped`: its last handle closing, `shutdown`, or `stop` of a row left booted |
 | `sandbox.failed`    | the write that moves the row into `failed`: a boot that does not come up, or a live restart that fails |
 | `sandbox.destroyed` | `delete`, in the write that deletes the row; none if it was already gone           |
@@ -229,23 +230,14 @@ writers' events can commit in the other order from their `at`. It cannot
 establish commit order: a host that needs one orders events by its own
 sequence, assigned in `onCommit`.
 
-Both stores take their calls in turns: a call made while a transaction runs
-waits for it, and a call to the store from inside its own transaction's work
-(or the SQLite store's `onCommit` hook) is refused at once with a
-`ReentrantCallError` that says to use the view, instead of waiting on itself
-forever. `Containers` calls only the view inside a transaction.
-
-`SqliteContainerStore` takes the host's database and never opens one.
-The host composes the table from `./store/tables` into its own schema and
-owns the migrations; `drizzle-orm` is an optional peer dependency, needed
-only on the two SQLite paths. Every row carries a `scope`, an opaque
-partition the host chooses (a workspace id, say), and a store reads and
-writes only its own. The table also has a `position` column: the store
-assigns it when a row is first put, keeps it when the row is put again, and
-lists rows by it.
+`SqliteContainerStore` takes the host's database and never opens one. The host
+composes `sandbox_containers` from `./store/tables` into its own schema and
+owns migrations (`drizzle-orm` is an optional peer dependency, needed only on
+the two SQLite paths). Every row carries a `scope` partition key and a
+`position` column assigned on first put and used to order `list()`.
 
 ```ts
-import { createContainers } from "@foundry/sandbox/node";
+import { createContainers } from "@foundry/sandbox";
 import { SqliteContainerStore } from "@foundry/sandbox/store/sqlite";
 
 const store = new SqliteContainerStore({
@@ -256,59 +248,22 @@ const store = new SqliteContainerStore({
     await transaction.insert(changes).values({ write });
   },
 });
-const containers = createContainers({ instanceLabel, runtime, store });
+const containers = createContainers({ driver, instanceLabel, store });
 ```
 
 Each `commit` is one database transaction, and a throwing `onCommit` rolls
 it back. `onCommit` receives the store's copy of the write, its `events`
 included, and uses the `transaction` it is given. `get` and `list` are
-one query each. `transaction(work)` runs `work` in one database transaction;
-a commit through its view that fails rolls back only itself. Across
-connections, each transaction takes SQLite's write lock at its first
-statement: Drizzle's libSQL driver begins every transaction with
-`BEGIN IMMEDIATE`. A write from another process then waits for as long as its
-connection's busy timeout allows, or fails with `SQLITE_BUSY`. Either way it
-never lands between a transaction's reads and its commit.
+one query each, and `transaction(work)` runs `work` in one database transaction
+(a commit through its view that fails rolls back only itself). For shared
+SQLite/libSQL concurrency (`BEGIN IMMEDIATE`), host write-serialization,
+`@libsql/client` `0.18.0` `SQLITE_BUSY` handling, value-storability limits
+(`id`, `nativeId`, `spec`, `status`, `createdAt`, `updatedAt`), and `Turns`
+reentrancy behavior, see
+[SQLite and libSQL store notes](../lib/README.md#sqlite-and-libsql-store-notes).
 
-Host requirement: the store's queue covers only its own instance. Within
-one process, the host must serialize writes per database file across every
-client and store on it (Marbles does). A second libSQL client in the same
-process does not wait usefully: libSQL waits out its busy timeout
-synchronously, holding up the thread the first client needs to commit, so
-it blocks for the whole timeout and then fails with `SQLITE_BUSY`. Do not
-open the same file with a second SQLite library in the process either
-(`bun:sqlite` or `node:sqlite` beside libSQL): SQLite's file locks are per
-process, so the two libraries do not see each other's locks at all.
-Connection settings such as WAL and the busy timeout are the host's.
-
-A defect of `@libsql/client` 0.18.0, which the store cannot work around: a
-client whose `BEGIN` fails with `SQLITE_BUSY` keeps the failed statement
-open, and its next transaction fails at `COMMIT` with "SQL statements in
-progress". In rollback-journal mode the file can stay blocked even for a
-fresh client; in WAL mode a fresh client works. The store cannot reset a
-client it was handed. So a host should put the database in WAL mode, and
-replace its client after a `SQLITE_BUSY`.
-
-Storage limits of the SQLite store, not rules of the package. `commit`
-refuses, before writing anything and through a transaction's view as well, a
-write SQLite would not give back intact, with a `RangeError` naming the
-field, such as `putContainers[0].spec`:
-
-- Text holding U+0000, or text that is not well-formed UTF-16 (a lone
-  surrogate), in `id`, `nativeId`, `spec`, or `status`. libSQL reads text
-  back cut at its first NUL; a lone surrogate is bound as U+FFFD on Node and
-  as nothing on Bun, so it reads back changed and could match another row's
-  id. A `get` or delete by such an id finds nothing, and the store refuses
-  such a `scope`.
-- A `createdAt` or `updatedAt` that is NaN, an infinity, `-0`, or beyond
-  `±Number.MAX_SAFE_INTEGER`. The schema takes any number; the columns are
-  integers. libSQL refuses to bind NaN and the infinities, `-0` reads back as
-  `0`, and an integer past the safe range is kept as a 64-bit integer that
-  libSQL then refuses to read. Every other number, whole or fractional,
-  reads back exactly. `Containers` writes `Date.now()`, which always fits.
-
-`nativeId` is the one field that may be `undefined`; its column is NULL
-then, and a NULL reads back as `nativeId: undefined`, the key present.
+`nativeId` is the one field that may be `undefined`; its column is `NULL`
+then, and a `NULL` reads back as `nativeId: undefined`, the key present.
 
 ## Sandbox tools
 
@@ -370,14 +325,14 @@ imports the other; both implement the Core contracts.
 ```typescript
 import { directory, Workspaces } from "@foundry/workspaces";
 
-const system = new Workspaces().extend(
+const workspaces = new Workspaces().extend(
   directory({ filesystem: container.files }),
 );
 try {
-  const workspace = await system.load({ path: container.workingDirectory });
+  const workspace = await workspaces.load({ path: container.workingDirectory });
   const files = await workspace.files();
 } finally {
-  await system.closeAll();
+  await workspaces.closeAll();
   await container.close();
 }
 ```
@@ -429,9 +384,9 @@ POSIX status or claim an observed signal.
 
 ### Egress and workspace execution
 
-Guest egress defaults to denied. Constraints
-accept `network: "disabled"`, explicit `"unrestricted"`, or an exact destination
-allowlist:
+Guest egress defaults to `"none"` (offline). `NetworkPolicy` accepts `"none"`,
+`"internet"`, `"open"`, or an exact destination allowlist
+(`{ mode: "allowlist", destinations }`):
 
 ```typescript
 network: {
@@ -440,7 +395,7 @@ network: {
 }
 ```
 
-Ports default to 443. Allowlist mode applies native deny-by-default TCP rules,
+The MicroSandbox driver supports `"none"`, `"allowlist"`, and `"open"`. Ports default to 443. Allowlist mode applies native deny-by-default TCP rules,
 strict hostname authority checks, and native TLS interception with upstream
 certificate verification. The runtime installs its CA into the guest. Listed
 ports require TLS; choose HTTPS destinations. Wildcards and URLs are rejected
@@ -457,15 +412,18 @@ A mount can set `executable: true` for project tools. Other mounts default to
 mounts should stay read-only with execution disabled.
 
 ```typescript
-const containers = createContainers({ runtime, store, instanceLabel });
+const containers = createContainers({ driver, store, instanceLabel, mountTargetRoot });
+containers.capabilities; // DriverCapabilities declared by the backing driver
 await containers.sweep(); // boot: stop VMs with our labels and no row -> names, with .passedOver
 const c = await containers.start(spec); // new row, new VM, a handle
 const c = await containers.open(id); // join a row; restarts its VM if not live here
-await c.commands.exec(["bun", "test"]);
-await c.ports.hostPort(3000); // { host, port } | undefined
-await c.services.start({ id, argv, readiness });
-await c.shell.open();
-await c.volumes?.list(); // only when `Containers` has allowedMountRoots
+await c.commands.exec(["vitest", "run"]);
+await c.ports?.endpoint(3000); // SandboxEndpoint | undefined
+await c.services?.start({ id, argv, readiness });
+await c.shell?.open();
+await c.volumes?.list(); // present when the container spec declares mounts
+await containers.pause(id); // when supported by driver capabilities
+const resumed = await containers.resume(id); // resume a paused container
 await containers.restart(id, newSpec); // the one change mechanism; handles follow
 await c.close(); // last handle out stops the VM, row -> stopped
 await containers.stop(id); // remove a not-live row's retained VMs; the row stays
@@ -475,6 +433,9 @@ await containers.list(); // rows for the UI
 await containers.shutdown();
 ```
 
+`mountTargetRoot` on `createContainers` confines guest mount targets; host mount
+roots (`allowedMountRoots`) are configured on `createMicrosandboxDriver({ allowedMountRoots })`.
+
 One persisted row per container, one VM per row at a time, a handle per holder.
 The owner keeps the row id, the way an installation keeps `containerId`.
 
@@ -482,10 +443,12 @@ The owner keeps the row id, the way an installation keeps `containerId`.
 interface Container extends Sandbox {
   id: string;
   row: ContainerRow;
-  processes: SandboxProcessesFacet;
-  ports: SandboxPortsFacet;
-  services: SandboxServicesFacet;
-  shell: SandboxShellFacet;
+  env: Readonly<Record<string, string>>;
+  ports?: SandboxPortsFacet;
+  processes?: SandboxProcessesFacet;
+  services?: SandboxServicesFacet;
+  shell?: SandboxShellFacet;
+  storage?: Storage;
   volumes?: SandboxVolumesFacet;
   close(): Promise<void>;
 }
@@ -502,13 +465,13 @@ still booting, `restart` only records the spec for the next `open`, and is
 refused while another holder is removing the row. A live restart that fails drops the row from this process and marks it `failed`; if the old VM
 would not go, it is kept to retry.
 
-Row status, persisted, is the one state: `starting`, `running`, `restarting`,
-`stopped`, `failed`, `removing`. The schema also accepts `missing`, which
-`Containers` never writes.
+Row status, persisted (`CONTAINER_ROW_STATUSES`), is the one state: `starting`,
+`running`, `paused`, `restarting`, `stopped`, `failed`, `removing`. The schema
+also accepts `missing`, which `Containers` never writes.
 
 Once a container's removal begins (its last handle closing, a restart or
 `shutdown`), every facet operation on the old VM is refused with
-`invalid-transition`, whether or not the removal succeeds, its running piped
+`invalid_transition`, whether or not the removal succeeds, its running piped
 processes are cancelled and its watchers stop. A removal the runtime rejects reaches the caller of
 `close`, `restart` or `shutdown`. The MicroSandbox runtime treats only a VM that
 is already gone as removed.
@@ -619,23 +582,28 @@ Limits:
 - Once `open` has failed to stop an old native name, `shutdown` reads the
   runtime's inventory to settle it, even when that VM was simply gone.
 
-Every container is parameterized by its spec: image, workdir, public
-environment, ports, `resources` (memory, cpus, pids), network, mounts, labels,
-and `detached`. `detached` defaults to `false`, so a VM dies with the process;
-set it to `true` to let a VM outlive the process (experimental: nothing
-reattaches yet, so the next `open` replaces it).
+Every container is parameterized by its spec (`ContainerSpecInput`): `image`,
+`workdir`, `publicEnvironment` (allowlisted safe environment keys), `expose`
+(exposed guest ports with optional `access` and `protocol`), `resources`
+(`memoryBytes`, `cpus`, `pids`), `network`, `mounts`, `secrets` (host-scoped
+outbound `SecretBinding`s), `labels`, and `lifetime?: { ttlMs?, idleTimeoutMs?, whenReleased?: "stop" | "keep" }`
+(`ContainerLifetime`, controlling retention and release behavior when supported
+by the driver).
 
-`createMicrosandboxDriver()` from `@foundry/sandbox/providers/microsandbox` is the real MicroSandbox `Driver`.
+`createMicrosandboxDriver(options?)` from `@foundry/sandbox/providers/microsandbox` is the real MicroSandbox `Driver`.
 
 ## `@foundry/sandbox/testing`
 
 ```typescript
-createFakeContainerRuntime(options?): FakeContainerRuntime;
+createFakeDriver(options?): FakeDriver;
+createCloudFakeDriver(options?): FakeDriver;
 ```
 
-Every helper in `src/test/helpers/`. The main one is the fake driver: an in-memory `ContainerRuntime` to put under
-`createContainers` in a consumer's tests. It scripts `exec`, records every
-booted instance, and can fail installs, stops and removes.
+Every helper in `src/test/helpers/`. The main ones are the fake drivers: in-memory
+`Driver` implementations (`createFakeDriver` for local-style capabilities and
+`createCloudFakeDriver` for cloud-style reconnect/pause/lifetime capabilities) to
+put under `createContainers` in tests. They script `exec`, record every booted
+instance, and can fail installs, stops, and removes.
 
 ---
 
@@ -644,11 +612,12 @@ booted instance, and can fail installs, stops and removes.
 ### Entry points
 
 `@foundry/sandbox` publishes explicit canonical subpaths with no wildcard exports:
-`.` (Web-standard contracts, schemas, constants, and path helpers), `./tools`,
+`.` (Web-standard `createContainers`, contracts, schemas, constants, and path helpers), `./tools`,
 `./virtual`, `./store`, `./store/memory`, `./store/sqlite`, `./store/tables`,
 `./testing`, `./node`, and `./providers/microsandbox`.
-For example, `createSandboxToolkit` comes from `@foundry/sandbox/tools` and
-`createContainers` comes from `@foundry/sandbox/node`.
+For example, `createContainers` comes from the portable root `@foundry/sandbox`
+(also re-exported from `@foundry/sandbox/node`), and `createSandboxToolkit` comes
+from `@foundry/sandbox/tools`.
 
 Types resolve from `dist/*.d.ts`. Rebuild before a consumer typechecks
 against a changed public API.
@@ -659,11 +628,8 @@ One Vitest configuration defines two projects:
 
 | Script             | What                                                                                                           |
 | ------------------ | -------------------------------------------------------------------------------------------------------------- |
-| `test`             | `unit` project: portable contracts, virtual backend, fake container runtime, and import boundaries |
+| `test`             | `unit` project: portable contracts, virtual backend, fake drivers, and import boundaries |
 | `test:integration` | `integration` project: `src/test/integration/`, requires an installed MicroSandbox runtime |
-
-`src/test/helpers/sandbox-contract.ts` is the battery virtual and container both
-pass: argv versus shell, byte round trips, enumeration, traversal refusal.
 
 Run the package checks from the repository root:
 
@@ -720,35 +686,3 @@ and asserts a real clean socket close within five seconds in every case.
 ```sh
 bun run --cwd packages/sandbox test:integration -- src/test/integration/module-gateway-websocket.test.ts --reporter=verbose --silent=false
 ```
-
-### Observed native TCP close limitation
-
-On 2026-10-03, the npm SDK and its selected bundled runtime both reported
-`0.6.18`. The close comparison passed both direct host cases and failed
-both VM cases plus the port-forward close test. Host and guest Bun were
-`1.3.14` at revision `0d9b296af33f2b851fcbf4df3e9ec89751734ba4`;
-the host client ran on Node `26.4.0`. Guest close callbacks recorded code
-1000 and reason `done`, while host sockets stayed in `CLOSING` for five seconds.
-
-A native SDK probe importing no Foundry code reproduced the WebSocket timeout.
-A separate native TCP probe received `native-eof` from a guest `socket.end()`
-but saw no host `end` event within two seconds, under both denied-egress and
-the SDK's default policy. This isolates the observed failure below the Foundry
-adapter; the exact native cause has not been established. The current changes
-leave the disabled-network forwarding branch and background service transport
-unchanged. No application workaround or runtime replacement was applied.
-
-Reproduce the existing close checks with:
-
-```sh
-bun run --cwd packages/sandbox test:integration -- module-gateway-websocket port-forward-websocket --reporter=verbose --silent=false
-node_modules/@superradcompany/microsandbox-darwin-arm64/bin/msb --version
-```
-
-The global `~/.microsandbox/bin/msb` separately reports `0.6.8`, but the SDK's
-`dist/internal/resolve-binary.js` selects the platform package's bundled binary
-and `napi.js` installs that path into the native resolver. `MSB_PATH` was unset,
-and a direct `msbPath()` check returned the bundled `0.6.18` binary. These close
-failures therefore already reproduce with a matching runtime. No runtime was
-installed or upgraded during this diagnosis; the native close failures remain
-part of the integration result.

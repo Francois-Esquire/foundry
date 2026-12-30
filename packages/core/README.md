@@ -12,7 +12,7 @@ runtime dependencies. Private to the workspace.
 | `@foundry/core/paths` | `FOUNDRY_ROOT_ENV`, `FOUNDRY_ROOT_DIR`, `FOUNDRY_PATHS`, and path template resolvers (`resolvePathTemplates`, `resolveFoundryPaths`). |
 | `@foundry/core/search` | Shared search and query contracts: `FindQuery`, `SearchHit`, and `FindPage`. |
 | `@foundry/core/storage` | The `Storage` contract (reader, writer, atomic writes, observers), its file and directory nodes, storage trees with their path rules, and the conflict errors. |
-| `@foundry/core/testing` | `storageChecks`: conformance checks a `Storage` implementation runs in its own test runner against a `StorageFixture`. |
+| `@foundry/core/testing` | `storageChecks` (conformance checks a `Storage` implementation runs in its own test runner against a `StorageFixture`) and async test helpers (`settlesWithin`). |
 
 ## Why it exists
 
@@ -32,7 +32,7 @@ compaction stay in `@foundry/agents`.
 ```sh
 bun run --cwd=packages/core build      # tsc into dist/
 bun run --cwd=packages/core typecheck
+bun run --cwd=packages/core test       # vitest run
 ```
 
-The package has no tests of its own; its storage checks run in the
-packages that implement `Storage`.
+Unit tests live in `src/test/` (`agents.test.ts` and `storage.test.ts`); `storageChecks` from `@foundry/core/testing` also runs in the packages that implement `Storage`.

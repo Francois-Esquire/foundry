@@ -1,7 +1,8 @@
 # @foundry/models
 
 An ordered set of provider instances (an OpenAI-compatible gateway, the Vercel
-AI Gateway, and the Claude Code, Codex and Pi harnesses) and one
+AI Gateway, and CLI/ACP harnesses including Antigravity, Claude Code, Codex,
+Cursor, Hermes, OpenCode, and Pi) and one
 catalog-checked way to choose among them. Resolving a selection returns a
 route; opening it returns an AI SDK model.
 
@@ -80,20 +81,20 @@ const vertex = fromSdk(
 models.setProviders([...models.providers, vertex]);
 ```
 
-Each built-in factory is its own subpath, so a host bundles only what it
-configures: `vercelProvider` (`@foundry/models/providers/vercel`),
-`gatewayProvider` (`/providers/gateway`), `claudeCodeProvider`
-(`/providers/claude-code`), `codexProvider` (`/providers/codex`),
-`opencodeProvider` (`/providers/opencode`), and `piProvider` (`/providers/pi`). Each takes `id`, `models` and `defaults`, so one
-factory can build several instances. The root entry exports no provider.
-`gatewayProvider` has no models of its own and requires `models`.
-`gatewayModels(config)` reads them from the server's `GET <baseURL>/models`,
-each id as a text model with nothing else known.
+Each built-in factory lives at its own subpath, so a host bundles only what it
+configures. Each takes `id`, `models`, and `defaults`, so one factory can build
+several instances. The root entry exports no provider. `gatewayProvider` has no
+models of its own and requires `models`; `gatewayModels(config)` reads them
+from the server's `GET <baseURL>/models`, each id as a text model with nothing
+else known.
 
-The root entry, `./providers/gateway`, `./providers/vercel`, `./drivers/codex`,
-`./drivers/opencode`, and `./drivers/pi` are Web-standard (the drivers accept injected process
-launchers). The harness providers (`./providers/claude-code`,
-`./providers/codex`, `./providers/opencode`, and `./providers/pi`) need Node.
+The root entry, `./providers/gateway`, `./providers/vercel`, and all
+`./drivers/*` subpaths (`acp`, `antigravity`, `codex`, `cursor`, `hermes`,
+`opencode`, `pi`) are Web-standard (drivers accept injected process launchers).
+`./node` and the harness providers (`./providers/acp`,
+`./providers/antigravity`, `./providers/claude-code`, `./providers/codex`,
+`./providers/cursor`, `./providers/cursor/worker`, `./providers/hermes`,
+`./providers/opencode`, and `./providers/pi`) require Node.
 
 `vercelModels(config, { signal })` reads the Vercel AI Gateway's
 `GET /models` listing. It uses the configured base URL and sends a bearer
@@ -131,14 +132,24 @@ uses the discovered catalog.
 | Subpath | What it holds |
 | --- | --- |
 | `.` | Core `Models`, `fromSdk`, `claudeCodeCallCost`, `ModelError` / `modelErrors`, and shared `ModelCosts` type re-exports |
-| `./providers/gateway` | OpenAI-compatible HTTP `gatewayProvider` and `gatewayModels` |
-| `./providers/vercel` | Vercel AI Gateway `vercelProvider` and `vercelModels` |
+| `./node` | Node child-process helpers (`nodeCliProcess`, `nodeCliSpawn`) for CLI harness drivers |
+| `./providers/acp` | Node-wired generic ACP `createAcpDriver` and ACP protocol/MCP bridge exports |
+| `./providers/antigravity` | Antigravity ACP `antigravityProvider`, `antigravityModels`, `antigravityThoughtLevels`, `createAntigravityDriver`, and `createAntigravityTextGenerator` |
 | `./providers/claude-code` | Claude Code CLI `claudeCodeProvider`, `claudeCodeModels`, `CLAUDE_CODE_DEFAULT_MODELS`, and `createClaudeCodeDriver` |
 | `./providers/codex` | Codex CLI `codexProvider`, `codexModels`, and `createCodexDriver` |
+| `./providers/cursor` | Cursor SDK `cursorProvider`, `cursorModels`, `createCursorDriver`, `createNodeCursorDriver`, `createCursorTextGenerator`, auth helpers, and worker exports |
+| `./providers/cursor/worker` | Cursor SDK worker process entrypoint (`createCursorWorkerServer`, `runCursorWorkerProcess`) |
+| `./providers/gateway` | OpenAI-compatible HTTP `gatewayProvider` and `gatewayModels` |
 | `./providers/hermes` | Hermes ACP `hermesProvider`, `hermesModels`, and `createHermesDriver` |
-| `./providers/pi` | Pi CLI `piProvider`, `PI_DEFAULT_MODELS`, and `createPiDriver` |
+| `./providers/opencode` | OpenCode ACP `opencodeProvider`, `opencodeModels`, and `createOpencodeDriver` |
+| `./providers/pi` | Pi CLI `piProvider`, `PI_DEFAULT_MODELS`, `createPiDriver`, and `createLocalPiExtensionWriter` |
+| `./providers/vercel` | Vercel AI Gateway `vercelProvider` and `vercelModels` |
+| `./drivers/acp` | Portable `createAcpDriver` turn driver and `CliProcess` / `CliSpawn` contracts |
+| `./drivers/antigravity` | Portable `createAntigravityDriver` turn driver and auth, mode, thinking, and session helpers |
 | `./drivers/codex` | Portable `createCodexDriver` turn driver and `CliProcess` contract (injected process launcher) |
+| `./drivers/cursor` | Portable `createCursorDriver` turn driver, worker protocol codec, policy, and event translators |
 | `./drivers/hermes` | Portable `createHermesDriver` turn driver over ACP (`preferResumeSession: false`, `allowResumeSession: false`) |
+| `./drivers/opencode` | Portable `createOpencodeDriver` turn driver and environment/permission helpers |
 | `./drivers/pi` | Portable `createPiDriver` turn driver and `CliProcess` contract (injected process launcher and extension writer) |
 
 Catalog pricing (`costFromUsage`, `createCatalogPricing`, `createModelsDevFeed`) lives in `@foundry/usage/pricing`.
@@ -194,8 +205,9 @@ Tests live in `src/test/`; shared helpers live in `src/test/helpers/`.
 Run `bun run test`, `bun run typecheck`, and `bun run build` from this package.
 Lint and formatting are owned by the repository root.
 
-One `vitest.config.ts` defines the `unit` and `pi` projects. The default test
-suite excludes the Pi runtime test.
+One `vitest.config.ts` defines three projects: `unit`, `integration`, and `pi`.
+The default `test` script runs only `unit`, excluding `integration` and the Pi
+runtime test (`test:integration` and `test:pi` run those explicitly).
 The model catalog is application data, not a dependency version catalog.
 
 ## Pi harness

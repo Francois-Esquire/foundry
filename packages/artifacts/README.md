@@ -184,7 +184,7 @@ The callback's second argument is a transaction-scoped effects handle:
 `effects.afterCommit(async () => ...)` registers work with the outermost commit.
 Rollback discards that work; after committing, every registered effect runs even
 if applying records to disk fails. A sole failure is rethrown unchanged. Multiple
-effect failures are retained together in a `StorageApplicationError` whose cause
+effect failures are retained together in an `ArtifactApplicationError` whose cause
 is an `AggregateError`. Effect callbacks run after the write lock is released,
 so they may open another transaction. Registering after the unit expires throws.
 
@@ -374,7 +374,7 @@ const artifacts = new Artifacts({ files: blobFiles(blobRoot), store });
 ```
 
 The tables are `artifacts`, `artifact_contents` and `artifact_blobs`, one row per
-record, field for field: timestamps (`number`, integer epoch milliseconds per `epochMsSchema`)
+record, field for field: timestamps (`number`, integer epoch milliseconds)
 are stored in integer columns, inline bytes are
 a blob, metadata, a Content tree and a blob's chunks are JSON text, and a blob row
 fills exactly one of `bytes`, `path` and `chunks`. Two lookup tables,
@@ -500,64 +500,31 @@ Content refuses, say) leaves the transaction unable to commit: it rejects with
 caught.
 
 `transaction(work)` runs `work` in one database transaction over a view; each commit
-through the view is a savepoint, and the view refuses calls once `work` settles. In this
-process the store's calls take turns, so one made while a transaction runs waits for it.
-Across connections, every transaction takes SQLite's write lock at its first statement:
-Drizzle's libSQL driver begins every transaction with `BEGIN IMMEDIATE` and offers no
-deferred one through the database type the store accepts. So every `Artifacts` read of
-several records, every change's pre-staging check, and `recover`'s walk of the blob
-directory hold the write lock while they run. Staging bytes holds no lock: a change
-checks in one transaction, takes its bytes in outside any, then commits in another.
+through the view is a savepoint, and the view refuses calls once `work` settles.
+Because Drizzle's libSQL driver begins transactions with `BEGIN IMMEDIATE`,
+multi-record reads, pre-staging checks, and `recover`'s walk of the blob
+directory hold SQLite's write lock while they run; staging bytes itself holds
+no lock (a change checks in one transaction, stages outside any, then commits
+in another). For shared SQLite/libSQL concurrency, host write-serialization,
+`@libsql/client` `0.18.0` `SQLITE_BUSY` handling, value-storability rules, and
+`Turns` reentrancy behavior, see
+[SQLite and libSQL store notes](../lib/README.md#sqlite-and-libsql-store-notes).
 
-Host requirement: the store's queue covers only its own instance. Within one process,
-the host must serialize writes per database file across every client and store on it
-(Marbles does). A second libSQL client in the same process does not wait usefully:
-libSQL waits out its busy timeout synchronously, holding up the thread the first client
-needs to commit, so it blocks for the whole timeout and then fails with `SQLITE_BUSY`.
-Do not open the same file with a second SQLite library in the process either. Connection
-settings such as WAL and the busy timeout are the host's.
-
-On a local libSQL file, a commit either lands or throws having landed nothing,
-`SQLITE_BUSY` included: libSQL rolls back a transaction whose `COMMIT` fails. (Over a
-remote connection, a failure reported after the commit reached the server could leave
-it landed; the read-back below covers that case too.) The `Artifacts` instance then reads
-the store back, finds the write absent, and removes the files the change published.
-Only if that read fails too does it keep them, with no record naming them, until
-`recover` removes them.
+On a local libSQL file, a commit either lands or rolls back having landed
+nothing (`SQLITE_BUSY` included); over a remote connection, a failure reported
+after the commit reached the server could leave it landed. Either way,
+`Artifacts` reads the store back, removes the files it published when the write
+is absent, and leaves them for `recover` only if that read-back also fails.
 
 Each store takes a write as it stands when `commit` is called: one
 `structuredClone` of the whole write, made before the commit waits its turn or a
-lock, through a transaction's view as well. Only that copy is checked, made into
-rows and handed to `onCommit`, so a caller changing the write later changes
-nothing, and no getter or `toJSON` of the caller's runs while it is encoded (the
-copy has none). Each blob's inline bytes are copied again into a buffer of their own,
-since `structuredClone` keeps a `SharedArrayBuffer`'s memory shared; what a store holds
-then shares memory with nothing, and neither do the copies its reads hand out. A write
-the clone refuses, one holding a function or a symbol, rejects whole with the clone's
-error, in every store. A listing likewise reads its
-query as it stands at the call, and every store refuses a `limit` that is not a
-positive safe integer (SQLite would read a negative one as no limit).
-
-A storage limit of the SQLite store, not a rule of the package: `commit` refuses, before
-any statement runs, a write holding a value SQLite would not give back as written, with
-a `RangeError` naming the field (`putContents[0].tag`, say), through a transaction's view
-as well:
-
-- In a plain text column (an id, a name, a type, a status or state, a digest, a tag, a
-  backing path, and each blob id a tree or chunk list names): U+0000, which libSQL reads
-  back cut short, or text that is not well-formed UTF-16 (a lone surrogate), which is
-  bound changed. A read or delete by such a key finds nothing, and the constructor
-  refuses such a `scope`.
-- Inside a JSON column (metadata, a tree, chunks): `-0`, a number that is not finite,
-  `undefined`, an array hole, an object that is not plain (a `Date`, a `Map`), or a
-  cycle. JSON escapes NUL and lone surrogates, so strings keep them.
-- `byteLength`, `revision`, or a timestamp (`createdAt`, `updatedAt`, `archivedAt`,
-  `publishedAt`, `frozenAt`) that is not a safe integer epoch millisecond or is `-0`;
-  a blob with other than one of `bytes`, `path` and `chunks`, or with a source
-  key present and `undefined` (the row could only read it back absent).
-
-A row the store would not have written (a blob row with no source, or two) fails the
-read that meets it, naming the blob and the scope.
+lock, through a transaction's view as well. Inline blob bytes are copied into a
+fresh buffer so no `SharedArrayBuffer` memory is shared across the seam, and
+every store refuses a `limit` that is not a positive safe integer. In addition
+to the shared SQLite storability checks, `SqliteArtifactStore` requires every
+blob record to fill exactly one of `bytes`, `path`, or `chunks` (with no source
+key set to `undefined`), and a corrupt blob row fails the read that encounters
+it, naming the blob and the scope.
 
 A store says when a commit that resolved is there for good, as `durability`:
 `"commit"`, at once, or `"host"`, only once a transaction the store sits inside, which
@@ -598,17 +565,6 @@ Known limits:
   (a count of every match) can each examine every Artifact in the scope. Ordinary text
   is matched with `instr` and examines them too; type and cursor filters search their
   index.
-
-- libSQL defect (`@libsql/client` 0.18.0): after it refuses a `BEGIN` with
-  `SQLITE_BUSY` (another process or connection holds the write lock), the refused
-  statement stays in progress on that client's connection, and the client's next
-  transactions fail at `COMMIT` with "SQL statements in progress". In the default
-  rollback-journal mode that failed transaction also leaves a lock behind that stops
-  every other connection's `COMMIT` to the file, in any process, and closing the client
-  did not release it in testing. In WAL mode only that client is affected, and a
-  new client works. Nothing lands either way, and the `Artifacts` instance removes what such a change
-  published. A host meets this only once its busy timeout runs out; it should use WAL
-  and reopen a client that has reported `SQLITE_BUSY`.
 - Some `Artifacts` calls make one query per item: `putBlob` lists every blob for each
   published file it puts, to refuse a backing path another blob holds; collecting
   unreferenced blobs reads each candidate and its references; `sweep` reads each old
@@ -617,11 +573,6 @@ Known limits:
 - The lower-cased columns are written by the JavaScript runtime that commits. A runtime
   on another Unicode version can fold a new character differently from the one that
   wrote the row.
-
-The store takes calls in turns through `Turns` from `@foundry/lib/turns`, as the memory
-and JSON stores do, and refuses a call from inside its own transaction or hook with a
-`ReentrantCallError` saying to use the view or the transaction instead (via
-`@foundry/lib/async-scope` on Node and Bun).
 
 ## Development
 

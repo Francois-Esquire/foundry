@@ -139,8 +139,9 @@ called, by one rule: each is copied as plain JSON, and a write holding one
 that is not (anything but plain objects whose own properties are all
 enumerable, arrays without holes, text, finite numbers other than `-0`,
 booleans and `null`) is refused whole with a `TypeError` naming it, through
-a transaction's view too. It is the rule the workflows and artifacts stores
-take their events by. The schema is
+a transaction's view too. It is the rule other domain stores (such as
+`@foundry/artifacts`, `@foundry/agents`, and `@foundry/sandbox`) take their
+events by. The schema is
 `workspaceEventSchema` on `@foundry/workspaces/schema`; the type,
 `WorkspaceEvent`, is exported from the package root too. Every event has
 `type`, `id` (unique to it, made once per catalog call, before its transaction),
@@ -225,59 +226,14 @@ the one transaction, so a save of thousands of entries lands whole.
 `onCommit` receives the write as committed, its `events` included. A removal
 carries only the Workspace id, so a hook that wants to record which entries
 a removal dropped does not get their ids from the store.
-`onCommit` uses the `transaction` it is given; a call to the store itself
-from the hook is refused (see below). `listWorkspaces` reads its count and
-its page in one database transaction, so it is one state. On libSQL that
-transaction holds the write lock while it reads: Drizzle's libSQL driver
-begins every transaction with `BEGIN IMMEDIATE` and offers no deferred
-(read-only) transaction through the database type the store accepts.
-
-Two `Workspaces` over one `SqliteWorkspaceStore` are kept apart. In this process
-the store's calls take turns, so one made while a transaction runs waits
-for it. Across connections, each transaction takes SQLite's write lock at
-its first statement. A write from another process then waits for as long
-as its connection's busy timeout allows, or fails with `SQLITE_BUSY`.
-Either way it never lands between a transaction's reads and its commit.
-
-Host requirement: the store's queue covers only its own instance. Within
-one process, the host must serialize writes per database file across every
-client and store on it (Marbles does). A second libSQL client in the same
-process does not wait usefully: libSQL waits out its busy timeout
-synchronously, holding up the thread the first client needs to commit, so
-it blocks for the whole timeout and then fails with `SQLITE_BUSY`. Do not
-open the same file with a second SQLite library in the process either
-(`bun:sqlite` or `node:sqlite` beside libSQL): SQLite's file locks are per
-process, so the two libraries do not see each other's locks at all.
-Connection settings such as WAL and the busy timeout are the host's.
-
-A defect of `@libsql/client` 0.18.0, which the store cannot work around: a
-client whose `BEGIN` fails with `SQLITE_BUSY` keeps the failed statement
-open, and its next transaction fails at `COMMIT` with "SQL statements in
-progress". In rollback-journal mode the file can stay blocked even for a
-fresh client; in WAL mode a fresh client works. The store cannot reset a
-client it was handed. So a host should put the database in WAL mode, and
-replace its client after a `SQLITE_BUSY`.
-
-Storage limits of the SQLite store, not rules of the package. `commit`
-refuses, before writing anything, a write holding a value SQLite would not
-give back as it was bound, with a `RangeError` naming the field, such as
-`putEntries[0].path` or `workspace.source.path`; commits through a
-transaction's view are checked the same way:
-
-- Text holding U+0000, in any text field. libSQL reads text back cut at its
-  first NUL.
-- Text that is not well-formed UTF-16, in any text field. A lone surrogate
-  is bound as U+FFFD on Node and as nothing on Bun, so it reads back changed
-  and could match another row's key. The text fields are the ids, names,
-  paths, the source, the type, and a file's digest, extension, kind, and
-  MIME type.
-- A `bytes` of `-0`. The schema accepts it, and SQLite gives back `0`. A
-  `bytes` that is not a safe integer is refused too.
-- A timestamp (`createdAt`, `updatedAt`, `lastReconciledAt`) or `revision`
-  that is not a safe integer epoch millisecond or is `-0`.
-
-A read or delete by a key no row can hold finds nothing, and the constructor
-refuses such a `scope`.
+`onCommit` uses the `transaction` it is given; calling the outer store from
+inside `transaction(work)` or `onCommit` is refused with `ReentrantCallError`.
+`listWorkspaces` reads its count and page in one database transaction (which
+holds SQLite's write lock under Drizzle's libSQL `BEGIN IMMEDIATE`). For shared
+SQLite/libSQL concurrency, host write-serialization, `@libsql/client` `0.18.0`
+`SQLITE_BUSY` handling, value-storability limits, and `Turns` reentrancy
+behavior, see
+[SQLite and libSQL store notes](../lib/README.md#sqlite-and-libsql-store-notes).
 
 A read that meets an entry row this store would not have written rejects
 with an `Error` naming the scope, the Workspace, the entry, and the column
@@ -286,16 +242,6 @@ always has left null (a file's `bytes`, `digest` or `kind`, a symlink's
 `target`), a column only another type has filled, and an unknown file kind.
 The tables carry no `CHECK` constraints, so a host's own writes are checked
 only when read.
-
-Every store takes one call at a time, so a call to the store itself from
-inside its own transaction's `work` (or from `onCommit`) could only wait for
-itself. It is refused at once with a `ReentrantCallError` from
-`@foundry/lib/turns` that says to use the view, or the transaction, instead.
-A caller that is merely concurrent with a transaction still waits its turn.
-The stores tell the two apart by asynchronous context via
-`@foundry/lib/async-scope` (which uses conditional `"node"` / `"bun"` exports
-backed by `AsyncLocalStorage`, with a no-op `"default"` fallback so `.` and
-`./store/memory` stay 100% Web-standard).
 
 Known limit: saving a Workspace File is last write wins, as before this
 store; neither store compares a version when it commits.

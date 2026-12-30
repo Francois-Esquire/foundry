@@ -192,3 +192,31 @@ mandatory container.
 One named observer's opportunity to handle a matching event. Propagation gives
 observers in the nearest enclosing workspace an opportunity to handle the same
 event with its original workspace identity.
+
+**Delivery lease**:
+An expiring ownership record (`marbles_delivery_leases`) claimed and renewed on
+a heartbeat by one engine to deliver a workspace's events across processes or
+machines without relying on local PID liveness.
+
+**Run retry / Retry policy**:
+A workflow's or run's configured policy (`RunRetryPolicy`) governing automatic
+re-attempts after failure, including attempt limits and backoff, alongside
+per-step retry decisions. External SDK callers can opt out via
+`ignoreWorkflowRetry`.
+
+## Dashboard, Wizard, and bundled knowledge
+
+**Control Room**:
+The Marbles terminal dashboard shell with five top-level destinations:
+**Dashboard**, **Runs**, **Library**, **Usage**, and **Diagnostics**.
+
+**Wizard**:
+The interactive diagnosis and onboarding assistant overlaid on Control Room. It
+produces a pure `WizardReport` of observed **facts**, **inferences**, and
+**proposals**; any proposal that changes workspace or provider state requires
+explicit user approval before its `WizardEffects` run.
+
+**Bundled knowledge / Agent skill**:
+Version-stamped reference documentation (`llms.txt`) and the curated agent skill
+(`skills/marbles/` with `SKILL.md` and `references/`) packaged directly inside
+`@foundry.sh/marbles` and served offline via `marbles docs` and `marbles skill`.

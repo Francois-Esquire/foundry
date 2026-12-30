@@ -1,10 +1,17 @@
 # Release tooling
 
-Release Please owns versions, changelogs, release PRs, and GitHub Releases.
-CI owns the build: every push to `main` packs and tests the public packages and
-keeps the archives as the `release-packages` artifact. Releases attach those
-archives, and npm publication publishes them; neither rebuilds.
-This private workspace holds the reusable packaging and verification code.
+Private workspace holding Foundry's release packaging, verification, and
+Release Please orchestration (`tooling/release`). This document is the single
+source of truth for versioning, release PRs, artifact attachment, npm
+publishing, and VS Code Marketplace publishing.
+
+Release Please owns versions, changelogs, release PRs, and GitHub Releases. CI
+owns the build: every push to `main` packs and tests the public packages and
+the VS Code extension from source and keeps them as the `release-packages` and
+`release-extension` artifacts for 90 days. Releases attach those archives, and
+npm / Marketplace workflows publish those exact bytes; neither rebuilds.
+
+## Library and local verification
 
 ```ts
 import { createZipArchive, verifyReleaseArchives } from "@foundry/release/archives";
@@ -14,56 +21,254 @@ createZipArchive(tarball, zip);
 verifyReleaseArchives({ tarball, zip });
 ```
 
-`createReleaseArchives(packageRoot, destination)` runs `bun pm pack --ignore-scripts`,
-keeps its versioned filename, creates the matching ZIP, compares paths, bytes,
-and permissions, and checks npm's pack file list. Package manifests decide what
-ships; the release package has no app-specific distributable file list.
+`createReleaseArchives(packageRoot, destination)` runs
+`bun pm pack --ignore-scripts`, keeps its versioned filename, creates the
+matching ZIP, compares paths, bytes, and permissions, and checks npm's pack
+file list. Package manifests decide what ships; the release package has no
+app-specific distributable file list.
 
-From the repository root:
+From the repository root (requires `bun`, `npm`, `tar`, `zip`, and `unzip`):
 
 ```sh
-bun run build --filter=@foundry.sh/marbles
+bun run release:check
+bun run validate
+bun run build
+bun run test --concurrency=1
 bun run release:pack --package marbles
 ```
 
-Packing runs the existing package-consumer tests with `PACKAGE_TARBALL`. A group
-also receives `PACKAGE_TARBALLS`, a JSON name-to-tarball map. Outputs and their
-hashes are recorded in `.cache/release/packages.json`; the versioned archives
-live under `.cache/release/packages/`. Remove `.cache/release` before repacking.
-Bun, npm, tar, zip, and unzip must be available.
+`--version` is optional and must match the package's current version. Packing
+runs each package's `test:package` consumer check with `PACKAGE_TARBALL` (and
+`PACKAGE_TARBALLS`, a JSON name-to-tarball map, for groups) and never publishes.
+Outputs and SHA-256 digests are written to `.cache/release/packages.json` and
+`.cache/release/packages/`. Remove `.cache/release` before repeating a pack; it
+refuses to reuse old artifacts. Without `--package`, local packing verifies
+every public workspace independently.
 
-`release-assets.yml` runs `cli.ts collect`: it takes a successful main push or
-manual CI recovery at the release's tagged commit, downloads its `release-packages`
-artifact, checks each archive's identity and recorded SHA-256 digest, and
-attaches the archives. It can attach assets to an existing release whose
-artifact has not expired, without changing its version, and never replaces
-archives already attached. Substitute the target release version for `X.Y.Z`.
+## Versions and release PRs
+
+[Release Please](https://github.com/googleapis/release-please) reads
+Conventional Commits and maintains separate release PRs.
+[`release-please-config.json`](../../release-please-config.json) defines the
+components and [`.release-please-manifest.json`](../../.release-please-manifest.json)
+records versions after release PRs merge. `always-update` refreshes open release
+PRs from `main` even when release notes are unchanged, so CI and release-tooling
+fixes reach those branches.
+
+- **Marbles** and **Spyglass** have independent versions, changelogs, and
+  `marbles-vX.Y.Z` / `spyglass-vX.Y.Z` tags.
+- **VS Code extension** (`tooling/vscode-extension`) is an independent component
+  tagged `vscode-extension-vX.Y.Z` (never published to npm).
+- **Shared libraries (`packages/*`)** share one version across their
+  `package.json` files and are currently private, with no release PRs or
+  publication. When libraries become public, Release Please's `linked-versions`
+  plugin versions them together in one release PR, cutting a component tag and
+  GitHub Release per public library while keeping private library manifests
+  aligned without publishing them.
+- **Inlined Marbles dependencies:** Marbles lists Foundry libraries as
+  `devDependencies` and bundles them. Release preparation includes changes to
+  those libraries since the last Marbles release without versioning or
+  publishing the private libraries; unrelated libraries do not trigger a Marbles
+  release.
+
+Versioning uses each component's strategy in `release-please-config.json`. With
+`always-bump-patch`, even a breaking change produces a patch release; use `!`
+and a `BREAKING CHANGE:` footer to record migration notes. Before the first
+supported API milestone, document its compatibility policy, switch the package
+to the `default` strategy, set `prerelease` to `false`, and specify the
+milestone version in a `Release-As:` commit footer.
+
+Release PRs touch versions, changelogs, and `.release-please-manifest.json`;
+they do not touch `bun.lock` (Bun keeps older workspace-version metadata in
+`bun.lock` when only versions change,
+[oven-sh/bun#18906](https://github.com/oven-sh/bun/issues/18906), and frozen
+installs accept it — do not hand-edit `bun.lock`). Internal dependency ranges
+stay `workspace:*`, and packing refuses any range that excludes a sibling
+released alongside it. Changelogs are committed through release PRs and never
+regenerated by CI or publishing.
+
+### Prepare Releases workflow & interactive refresh
+
+[`.github/workflows/release.yml`](../../.github/workflows/release.yml)
+(**Prepare Releases**) runs when CI passes for a push to `main`, and supports
+manual dispatch. If `main` has already moved past the tested commit, it defers
+to the newer commit's CI run. Otherwise it creates GitHub Releases for merged
+release PRs, prepares or updates open release PRs, attaches verified CI
+archives, and dispatches `publish.yml` / `marketplace-publish.yml` on `main`
+with the exact component and version. Release preparation has no npm or
+Marketplace OIDC permission.
+
+Open release PRs labeled `autorelease: pending` also support two interactive
+refresh triggers (both require a maintainer with `admin`, `maintain`, or
+`write` permission and run `bun run release:prepare -- --pull-requests-only`
+without cutting releases):
+
+- Comment `/refresh` on the release PR (the workflow acknowledges with a `+1`
+  reaction).
+- Check the `- [x] Refresh this release PR from \`main\`` checkbox in the
+  release PR description.
+
+The workflow uses `GITHUB_TOKEN` (enable **Allow GitHub Actions to create and
+approve pull requests** in repository Actions settings; approve first-run CI on
+automation-created PRs when GitHub prompts). Locally,
+`bun run release:prepare --dry-run` builds proposals without writing to GitHub
+(requires `GITHUB_REPOSITORY`, `GH_TOKEN`, and an up-to-date `main` checkout).
+
+## Attaching assets and publishing to npm
+
+After a release PR merges and CI passes for its merge commit, `release.yml`
+calls `release-assets.yml` (`cli.ts collect`), which finds the successful `main`
+push or manual CI recovery run at the tagged commit, downloads
+`release-packages`, verifies each archive's identity and SHA-256 digest, and
+attaches the `.tgz` and `.zip` archives to the GitHub Release without
+rebuilding or replacing existing assets. Once attached, `release.yml`
+dispatches `publish.yml` on `main`.
+
+Bare tag pushes and manually created GitHub Releases never trigger publication.
+Publication runs only while the repository Actions variable
+`NPM_PUBLISH_ENABLED` is `true` (otherwise `publish.yml` still resolves,
+downloads, and tests the archives, then skips publishing) and waits for approval
+in the protected `npm` environment.
+
+### Manual publish and recovery
+
+Substitute the target version for `X.Y.Z`, or omit `-f version` to select the
+highest SemVer from that package's published GitHub Releases (including
+prereleases; drafts and bare tags are excluded, and the resolver paginates all
+releases and verifies the tagged commit belongs to `main`):
 
 ```sh
+# Attach and verify CI archives for an existing release without rebuilding.
 gh workflow run release-assets.yml --ref main -f package=marbles -f version=X.Y.Z
+
+# Publish a specific release or the highest published GitHub Release.
+gh workflow run publish.yml --ref main -f package=marbles -f version=X.Y.Z
+gh workflow run publish.yml --ref main -f package=marbles
 ```
 
-If the artifact has expired, run `gh workflow run ci.yml --ref marbles-vX.Y.Z`,
-wait for CI to pass, then dispatch attachment as above. Manual CI requires the
-commit to belong to `main` and uploads the same artifact as push CI. Dispatch
-at the release tag, which must contain the recovery workflow, rather than at
-current `main`. Recovery never replaces archives already attached to a release.
+You can also trigger **Actions → Publish Package → Run workflow** on `main` for
+`marbles`, `spyglass`, or `libraries` (refuses to run while all libraries are
+private).
 
-`publish.yml` downloads and verifies those assets, reuses the released consumer
-tests, and publishes the same tarballs with npm trusted publishing after approval.
-It never rebuilds them, and always publishes to npm's `latest` dist-tag. After a
-release PR merges, CI passes, and its assets are attached, `release.yml`
-automatically dispatches this publisher with the exact component and version.
-Manual dispatch remains available for existing releases.
-Publication remains gated by `NPM_PUBLISH_ENABLED` and the
-`npm` environment. See [CONTRIBUTING](../../CONTRIBUTING.md#repository-and-npm-protection)
-for the npm-side setup. Local tests cannot verify the OIDC exchange.
+- **CI failed or still running when release was created:** re-run CI for that
+  commit, then re-run the failed attachment job (or dispatch
+  `release-assets.yml`).
+- **CI artifact expired (>90 days):** dispatch CI at the exact release tag
+  (`gh workflow run ci.yml --ref marbles-vX.Y.Z` — never at current `main`),
+  wait for it to pass (CI verifies the commit is an ancestor of `main`), then
+  dispatch `release-assets.yml`. Existing attached archives are verified and
+  never overwritten.
 
-The VS Code extension follows the same pattern without npm. CI keeps its
-VSIX and `extension.json` record as the `release-extension` artifact.
-`extension-release.yml` runs `extension-cli.ts`, which attaches missing files
-from CI at the tagged `main` commit and verifies identity, version, commit,
-clean sources, and digest through `extension.ts`. `release.yml` then dispatches
-`marketplace-publish.yml`, gated by `MARKETPLACE_PUBLISH_ENABLED` and the
-`marketplace` environment. See
-[CONTRIBUTING](../../CONTRIBUTING.md#publishing-the-vs-code-extension).
+`publish.yml` downloads the attached release assets, runs the released commit's
+`test:package` suite against them, and then hands them to an isolated publishing
+job (the only job with `id-token: write`, with no checkout, install, or cache)
+that rechecks identities, SHA-256 digests, tags, and releases after approval and
+publishes in dependency order with `--ignore-scripts`. Every publish moves npm's
+`latest` dist-tag (including prereleases and explicit older versions), so check
+the current npm version before approving. Already-published npm versions error
+rather than skipping silently.
+
+## Repository and npm protection
+
+Before allowing npm publication:
+
+- Protect `main` with required checks (**Verify**) and review of release paths
+  in `.github/CODEOWNERS`.
+- Restrict creation of `marbles-v*`, `spyglass-v*`, and public library component
+  tags to the release identity; block tag updates and deletions.
+- Create the GitHub **npm** environment with required reviewers, disabled
+  administrator bypass, and deployment allowed only from `main`.
+- Configure npm trusted publishing on each package (requiring 2FA and disabling
+  classic tokens; `@foundry.sh` for Marbles/Spyglass and `@foundry` for future
+  public libraries) and set repository Actions variable
+  `NPM_PUBLISH_ENABLED=true`:
+
+| npm setting | Value |
+| --- | --- |
+| Provider | GitHub Actions |
+| Organization or user | `Francois-Esquire` |
+| Repository | `foundry` |
+| Workflow filename | `publish.yml` |
+| Environment | `npm` |
+| Allowed actions | Direct `npm publish` |
+
+Verify initial-publication setup on npm before a new package's first publish
+(newly configured trust currently needs its first publish within two days). The
+workflow runs Node 24 (`npm >= 11.5.1`) with no `NPM_TOKEN`; npm trusted
+publishing supplies OIDC provenance automatically. Local tests cannot verify the
+OIDC exchange.
+
+## Publishing the VS Code extension
+
+`tooling/vscode-extension` is an independent Release Please component
+(`vscode-extension`, tagged `vscode-extension-v<version>`). Only commits
+touching `tooling/vscode-extension/` enter its changelog, which ships in the
+VSIX. Extension releases are not GitHub prereleases (so the newest carries
+GitHub's **Latest** label), and the workspace package is private and never goes
+to npm.
+
+CI's **Release archives** job builds `dist/prompts.vsix` and
+`dist/extension.json` (recording Marketplace identity `foundry-sh.prompts`,
+version, source commit, clean-source status, and SHA-256 digest), tests that
+exact VSIX, and keeps both as `release-extension` for 90 days. After Release
+Please creates the GitHub Release:
+
+1. **Prepare Releases** calls `extension-release.yml` (`extension-cli.ts`),
+   which verifies the tag belongs to a published release on `main`, downloads
+   `release-extension` from successful CI at that commit, verifies identity,
+   version, commit, clean sources, and digest (`extension.ts`), and attaches any
+   missing file without rebuilding or replacing attached files.
+2. **Prepare Releases** dispatches `marketplace-publish.yml` on `main` with the
+   exact version.
+3. `marketplace-publish.yml` re-verifies the attached files. While repository
+   Actions variable `MARKETPLACE_PUBLISH_ENABLED` is `true`, its `publish` job
+   waits for `marketplace` environment approval, rechecks digest, tag, and
+   release, installs locked dependencies with `--ignore-scripts`, and runs
+   `vsce publish --packagePath … --oidc --skip-duplicate`.
+
+`--skip-duplicate` lets reruns succeed if the Marketplace already has that
+version (it also skips if a different build was uploaded under the same version,
+so publish only through this workflow or the attached VSIX).
+
+```sh
+# Attach and verify extension assets without publishing.
+gh workflow run extension-release.yml --ref main -f version=X.Y.Z
+
+# Verify again, then wait for approval and publish.
+gh workflow run marketplace-publish.yml --ref main -f version=X.Y.Z
+```
+
+If an attached file is missing and CI's artifact has expired, run
+`gh workflow run ci.yml --ref vscode-extension-vX.Y.Z`, wait for CI to pass, and
+dispatch `extension-release.yml` again.
+
+One-time Marketplace setup:
+
+1. Create the GitHub **marketplace** environment restricted to `main` with
+   required reviewers.
+2. In the VS Code Marketplace publisher management page for `foundry-sh`, add a
+   **Trusted Publishing** policy for `Francois-Esquire/foundry`, workflow
+   `marketplace-publish.yml`, environment `marketplace` (no PAT needed).
+3. Restrict creation of `vscode-extension-v*` tags to the release identity.
+4. Set repository Actions variable `MARKETPLACE_PUBLISH_ENABLED=true`.
+
+If the very first version fails under trusted publishing, upload the attached
+`prompts.vsix` once in the publisher management page; subsequent releases
+publish through OIDC. Local tests cannot verify the OIDC exchange.
+
+## Enabling another package
+
+- **Public app:** Add its path and component to `release-please-config.json`
+  with its own initial version and changelog, register its publication identity
+  in `src/resolve.ts` and the manual workflow choices, and configure tag
+  protections and npm trusted publishing before dispatching. Keep publication
+  opt-in (`private: false` alone never enables publishing). Ensure complete
+  package metadata, a `files` allowlist, public `publishConfig`, a standalone
+  build (bundling any private Foundry `devDependencies`), and a `test:package`
+  script honoring `PACKAGE_TARBALL`.
+- **Shared library (`packages/*`):** Keep its version aligned with sibling
+  library manifests and keep `"private": true` until packaging and compatibility
+  policy are ready. Public libraries are discovered automatically into the
+  linked-version group; each needs a standalone package, a `test:package`
+  consumer check supporting `PACKAGE_TARBALLS`, and its own npm trusted
+  publisher.

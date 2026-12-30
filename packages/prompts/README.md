@@ -10,11 +10,17 @@ prompts into contiguous tokens for linters and editors. The glossary is
 `CONTEXT.md`.
 
 Root `.` is 100% Web-standard with zero provider-specific code and zero
-process-global singletons. Stock harness dialects live at opt-in
-`./providers/*` subpaths:
+process-global singletons. Explicit exported subpaths:
 
+- `@foundry/prompts` — core `prompt` tag, `foundry` / `direct` dialects, `assemble`, `ref`, `Parser`, `check`, `HIGHLIGHT_SCOPES`, and types
+- `@foundry/prompts/grammar` — TextMate grammars (`promptGrammar`, `typescriptInjection`, `markdownInjection`)
+- `@foundry/prompts/providers` — stock dialect registry (`STOCK_DIALECTS`, `STOCK_DIALECT_LIST`, `templateDialectForPath`, `StockDialectKey`)
+- `@foundry/prompts/providers/antigravity`
 - `@foundry/prompts/providers/claude-code`
 - `@foundry/prompts/providers/codex`
+- `@foundry/prompts/providers/grok`
+- `@foundry/prompts/providers/hermes`
+- `@foundry/prompts/providers/opencode`
 - `@foundry/prompts/providers/pi`
 
 The generic reference vocabulary (`Reference`, `ReferenceKind`,

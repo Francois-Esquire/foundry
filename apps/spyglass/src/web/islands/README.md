@@ -4,7 +4,7 @@ This folder is a byte-for-byte copy of the Islands WebGPU renderer, kept in
 sync with its source by a script. Do not format or lint it. Change the
 source and push, or change it here and pull the change back.
 
-Source: `/Users/miketobia/code/experiments/prototypes/apps/web/src`. The
+Source: the upstream Islands prototype repository (`apps/web/src`). The
 folder mirrors that tree at the same relative paths, so every relative
 import, in TypeScript and in WGSL, resolves unchanged. The entry is
 `gpu/islands/api/index.ts` (`<IslandsCanvas>`, `useIslands`,

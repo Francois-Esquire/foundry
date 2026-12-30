@@ -18,11 +18,13 @@ do not start schedules, connect to models, or read persisted state.
 Story files mirror the source they show: `stories/ui/`, `stories/blocks/`
 (including `stories/blocks/control-room/` and `stories/blocks/workflow/`), and
 `stories/layouts/` follow `src/components/`, and `stories/views/` follows
-`src/tui/views/`. Titles use the same grouping (`UI/Tabs`, `Blocks/Activity`,
-`Blocks/Room Shell`, `Blocks/Workflow Map`, `Layouts/Control Room`,
-`Views/Control Room`). Each state is its own story. `stories/frame.tsx` gives a
-story a fixed-size themed frame, and `stories/render-react-story.tsx` mounts
-React content for Textbook.
+`src/tui/views/`. Unbuilt future TUI explorations with simulated data live in
+[`stories/next/`](./next/README.md) (`Next/*`) and are removed once their
+features graduate into `src/`. Titles use the same grouping (`UI/Tabs`,
+`Blocks/Activity`, `Blocks/Room Shell`, `Blocks/Workflow Map`,
+`Layouts/Control Room`, `Views/Control Room`). Each state is its own story.
+`stories/frame.tsx` gives a story a fixed-size themed frame, and
+`stories/render-react-story.tsx` mounts React content for Textbook.
 
 A view story reaches a state the way a user would, by pressing keys:
 `stories/views/replay-keys.tsx` wraps the view in `ReplayKeys` with a replay,
@@ -63,7 +65,9 @@ STORY_SCREENSHOTS=1 bun run test:stories -t "Views/Control Room"
 | Ctrl+K / ⌘K / `/` | Open the command menu to jump to any page or search runs, steps, definitions, triggers, posts, and inventory |
 | Tab / Space in menu | Preview (`peek`) the selected non-page match |
 | Shift+D / C / F / U / L / S | Open Dashboard / Catalog & triggers / Activity / Usage / Diagnostics / Settings |
-| `m` / `3` / `u` | Open Library / Work / Usage breakdown from list pages |
+| `d` / `h` | Open Diagnostics / return to the Dashboard (Home) from anywhere |
+| `Shift+W` | Open the Wizard (from a failed or blocked run, starts with that run) |
+| `m` / `3` / `u` | Open Library / Runs / Usage breakdown from list pages |
 | Tab | Switch between Activity and In progress on Dashboard, cycle related pages on other Control Room pages, or switch lists in Catalog |
 | `←` / `→` on Activity | Filter Activity entries (All, Approvals, Results, Activity, Feedback, Artifacts) |
 | Space on a post | Expand or fold the selected Activity entry |
@@ -85,12 +89,12 @@ STORY_SCREENSHOTS=1 bun run test:stories -t "Views/Control Room"
 ## Composition
 
 - `src/components/ui/`: adapted termcn Badge, Tabs, Key Value, JSON, Log, Dialog, themed text, and the theme singleton, plus panels, selectable rows, actions, tags, words, sparkle field, text input, and form focus. Nothing in `ui/` imports blocks or layouts.
-- `src/components/blocks/`: domain components, organized with `control-room/` (`activity.tsx`, `list.tsx`, `ribbon.tsx`, `section.tsx`, `shell.tsx`, `summary.tsx`) and `workflow/` (`message.tsx`, `run-map.tsx`, `step.tsx`) alongside shared blocks (catalog, feed list/meta/reader, run inspector/overview/stream, usage breakdown, provider usage, logs, settings, workspaces, keyboard help, quit dialog, prompt/search bars, launch argument form, and setup/splash cards). Blocks import no layouts.
+- `src/components/blocks/`: domain components, organized with `control-room/` (`activity.tsx`, `list.tsx`, `ribbon.tsx`, `section.tsx`, `shell.tsx`, `summary.tsx`) and `workflow/` (`message.tsx`, `run-map.tsx`, `step.tsx`) alongside shared blocks (catalog, feed list/meta/reader, run inspector/overview/stream, provider usage, operating overview, logs, settings, workspaces, keyboard help, quit dialog, prompt/search bars, launch argument form, and setup/splash cards). Blocks import no layouts.
 - `src/components/layouts/`: chrome with `ReactNode` slots. `dashboard.tsx` arranges the outer four regions (header, above, body with main/rail/drawer, below) and exports `dashboardMain`; `control-room.tsx` arranges the wide split vs. narrow single-column Control Room body (`RoomLayout`) and exports `roomLayout`; `catalog.tsx`, `feed.tsx`, `setup-flow.tsx`, and `splash.tsx` arrange their dedicated views.
 - Components are presentational: props and callbacks in, rendering out. They import React, OpenTUI, other components, and `model/` types (and `lib/` types only where `model/` has none), never `cli/` or `tui/`; `test/components-imports.test.ts` enforces it and the layering above. Blocks that select take the selection type as a type parameter.
 - `src/tui/views/dashboard.tsx`: mounts the Control Room shell inside `DashboardLayout`, delegating header, body, footer, and command menu to `src/tui/views/control-room.tsx`, workflow run maps and step threads to `src/tui/views/workflow.tsx`, catalog/feed/accounts/breakdown/inspector surfaces to `dashboard-main.tsx` (`dashboard-catalog.tsx`, `dashboard-usage.tsx`, `feed.tsx`, `inspector.tsx`), and Logs/Settings drawers to `dashboard-drawer.tsx`.
 - `src/tui/state/commands/`: modular command tables (`drawer.ts`, `feed.ts`, `navigation.ts`, `room.ts`, `run.ts`, `types.ts`) composed by `src/tui/state/dashboard-commands.ts` to drive key handling, footer hints, and keyboard help.
-- `src/tui/state/control-room/`: Control Room navigation and projections (`pages.ts`, `model.ts`, `reducer.ts`, `rows.ts`, `summary.ts`, `inventory.ts`, `navigation.ts`, `workflow.ts`, `use-activity.ts`), backed by `src/tui/client-inventory.ts` in the live CLI.
+- `src/tui/state/control-room/`: Control Room navigation and projections (`attention.ts`, `pages.ts`, `model.ts`, `reducer.ts`, `rows.ts`, `search.ts`, `summary.ts`, `inventory.ts`, `navigation.ts`, `workflow.ts`, `use-activity.ts`), backed by `src/tui/client-inventory.ts` in the live CLI.
 - `src/tui/state/`: dashboard state reducer (`dashboard-state.ts`), hook orchestration (`use-dashboard.ts`, `use-feed.ts`), model/tree/rows/metrics/inspector/usage/stream helpers (`dashboard-model.ts`, `dashboard-tree.ts`, `dashboard-rows.ts`, `dashboard-metrics.ts`, `dashboard-views.ts`, `feed-model.ts`, `feed-answer.ts`, `inspector.ts`, `operating-model.ts`, `provider-usage.ts`, `run-actions.ts`, `run-stream.ts`, `splash-model.ts`, `usage-format.ts`), and `src/tui/theme.ts`.
 - `src/model/`: plain snapshot, metrics, connection, settings, usage, JSON, and log entry types shared by the runtime layer and `src/components/`.
 
@@ -103,7 +107,7 @@ Only observed steps belong in the run tree; future dynamic steps are not inferre
 Inputs, results, and trigger configuration accept JSON values. Log entries carry
 stable IDs and optional step IDs. Timestamps and elapsed times are display-ready
 strings supplied by the host. The live CLI uses `src/cli` and `src/tui` to map
-engine records into the same views. Run `bun run start` or `bun run start -- run`
+engine records into the same views. Run `bun run start` or `bun run start -- trigger <name>`
 for real configuration, triggers, execution history, and shutdown. Story fixtures
 remain isolated from that runtime.
 

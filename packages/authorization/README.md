@@ -14,7 +14,7 @@ See [`CONTEXT.md`](CONTEXT.md) for the domain glossary and [ADR-0002](../../docs
 | `@foundry/authorization/store` | Web-standard | `AuthorizationStore` port interface and query contracts. |
 | `@foundry/authorization/store/memory` | Web-standard | `MemoryAuthorizationStore` for in-memory execution and tests. |
 | `@foundry/authorization/store/sqlite` | Drizzle/SQLite | `SqliteAuthorizationStore` with `Turns` reentrancy protection and transaction host-durability detection. |
-| `@foundry/authorization/store/tables` | Drizzle/SQLite | Shared Drizzle table definitions (`authorization_grants`, `authorization_restrictions`, `authorization_claims`, etc.). |
+| `@foundry/authorization/store/tables` | Drizzle/SQLite | Shared Drizzle table definitions (`authorization_grants`, `authorization_restrictions`, `authorization_claims`). |
 | `@foundry/authorization/testing` | Test helpers | Reusable conformance helpers and fixtures for store and host tests. |
 
 ## Core concepts

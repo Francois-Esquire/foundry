@@ -1,6 +1,6 @@
 # Works phase two: local-first collaborative workspaces
 
-Status: product stance and architectural direction captured; finite features and technical specifications remain to be defined after phase one completes.
+Status: product stance and architectural direction captured; phase one's local harness has landed on `main`, while finite phase-two features and technical specifications remain to be defined.
 
 - Domain vocabulary: [Works context](CONTEXT.md) and [Context Map](../../../docs/CONTEXT-MAP.md)
 - Foundation: [Phase one](PHASE-ONE.md)

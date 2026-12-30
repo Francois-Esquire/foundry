@@ -55,7 +55,7 @@
           "items": {
             "type": "string"
           },
-          "markdownDescription": "Skills that exist: names, or directories to list (an entry with a path separator or a leading dot). Defaults to `.claude/skills` in the workspace folder. Each workspace folder can set its own."
+          "markdownDescription": "Skills that exist: names, or directories to list (an entry with a path separator or a leading dot). When unset, lists any existing `.agents/skills`, `.claude/skills`, `.cursor/skills`, `.hermes/skills`, and `.opencode/skills` directories in the workspace folder. Each workspace folder can set its own."
         },
         "foundry.prompts.agents": {
           "type": [
@@ -67,7 +67,7 @@
           "items": {
             "type": "string"
           },
-          "markdownDescription": "Agents that exist: names, or directories to list (an entry with a path separator or a leading dot). Defaults to `.claude/agents` in the workspace folder. Each workspace folder can set its own."
+          "markdownDescription": "Agents that exist: names, or directories to list (an entry with a path separator or a leading dot). When unset, lists any existing `.agents/agents`, `.claude/agents`, `.cursor/agents`, and `.opencode/agents` directories in the workspace folder. Each workspace folder can set its own."
         }
       }
     },

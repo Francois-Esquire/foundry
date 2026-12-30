@@ -73,10 +73,10 @@ npx skills add Francois-Esquire/foundry --skill <name>
   </picture>
 </a>
 
-The 15 shared libraries in `packages/*` follow a strict three-tier dependency graph — **Primitives** (`core`, `lib`) ← **Tools & Engines** (`models`, `prompts`, `usage`) ← **Domains** (`workflows`, `queue`, `scheduling`, `tasks`, `agents`, `authorization`, `sandbox`, `workspaces`, `artifacts`, `modules`) — governed by [ADR-0001](docs/adr/0001-package-architecture-and-runtime-boundaries.md)–[ADR-0004](docs/adr/0004-host-owned-telemetry-and-execution-evidence.md). Every library's `.` and `./store/memory` entry points are 100% Web-standard TypeScript with zero `node:*` imports; OS adapters live under `./node` and provider integrations under `./providers/*`.
+The 16 shared libraries in `packages/*` follow a strict three-tier dependency graph — **Primitives** (`core`, `lib`) ← **Tools & Engines** (`assets`, `models`, `prompts`, `usage`) ← **Domains** (`workflows`, `queue`, `scheduling`, `tasks`, `agents`, `authorization`, `sandbox`, `workspaces`, `artifacts`, `modules`) — governed by [ADR-0001](docs/adr/0001-package-architecture-and-runtime-boundaries.md)–[ADR-0004](docs/adr/0004-host-owned-telemetry-and-execution-evidence.md). Every library's `.` and `./store/memory` entry points are 100% Web-standard TypeScript with zero `node:*` imports; OS adapters live under `./node` and provider integrations under `./providers/*`.
 
 <details>
-<summary><strong>Shared libraries (15 packages across 3 tiers)</strong></summary>
+<summary><strong>Shared libraries (16 packages across 3 tiers)</strong></summary>
 
 <br />
 
@@ -99,6 +99,7 @@ The 15 shared libraries in `packages/*` follow a strict three-tier dependency gr
 
 | Package | Responsibility |
 | --- | --- |
+| [`@foundry/assets`](packages/assets/README.md) | Shared brand files, fonts, Marbles examples, Prompts screenshots, and build/Vite asset helpers. |
 | [`@foundry/models`](packages/models/README.md) | Unified model registry and catalog across hosted gateways and coding-agent CLI harnesses. |
 | [`@foundry/prompts`](packages/prompts/README.md) | Prompt dialects for Claude Code, Codex, and Pi: reference parsing, host validation, and notation rendering. |
 | [`@foundry/usage`](packages/usage/README.md) | Live provider account usage, limits, consumption, and spend across allowance, metered, and credit billing. |
@@ -122,7 +123,7 @@ apps/
   works/           Research: Electron desktop harness for sandboxed Modules (@foundry/works)
   documentation/   Documentation site (francois-esquire.github.io/foundry)
   website/         Marketing site & Field Notes (foundry.sh)
-packages/          15 shared TypeScript libraries (Domains, Tools & Engines, Primitives)
+packages/          16 shared TypeScript libraries (Domains, Tools & Engines, Primitives)
 modules/           Works Modules: agentic-kit, documents, sheets
 crates/            Rust workspace: foundry-paths and Spyglass crates
 skills/            15 standalone agent skills

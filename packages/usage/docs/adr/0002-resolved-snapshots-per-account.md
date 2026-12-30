@@ -54,3 +54,9 @@ one.
   limits; with `since`, both are read at once.
 - `usage.initialize()` returns the default accounts now added, not their
   names, so a caller can read each one's provider and credential.
+
+> **Update (credential encapsulation):** Credentials are no longer exposed on
+> `Account` (`Account.credential` was removed); routing credentials stay
+> encapsulated inside the account adapter, and `usage.initialize()` returns the
+> added `Account` handles (`name`, `provider`, `limits()`, `history()`). See
+> [`CONTEXT.md`](../../CONTEXT.md).

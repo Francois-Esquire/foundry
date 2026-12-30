@@ -22,7 +22,7 @@ a `SKILL.md` at its root.
 | [`visualization`](./visualization/SKILL.md) | Render established material as a self-contained HTML overview or Markdown diagram. |
 | [`documentation`](./documentation/SKILL.md) | Evidence-led documentation of a bounded code slice or package (`README.md`, glossary, architecture guide). |
 
-Install one into a project:
+Install any standalone skill from GitHub into a project:
 
 ```sh
 npx skills add Francois-Esquire/foundry --skill architecture
@@ -31,6 +31,16 @@ npx skills add Francois-Esquire/foundry --skill architecture
 The CLI links the skill into the agent directories it manages (`.agents/skills`,
 `.claude/skills`, and so on; `--copy` copies instead) and records it in that
 project's `skills-lock.json`.
+
+If you already have `@foundry.sh/marbles` installed, you can install the
+version-matched `marbles` skill offline straight from the CLI (pass `--global`
+for a user-level install):
+
+```sh
+marbles skill install
+marbles skill install --global
+```
+
 This repository's own `.agents/skills` holds skills installed *from* elsewhere;
 the skills published *by* this repository live here.
 

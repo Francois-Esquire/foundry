@@ -68,7 +68,7 @@ them; the viewer draws one as a district.
 _Avoid_: composite, cluster, district (the viewer's word for drawing one)
 
 **Frequent change**:
-A file of a kind `lib`'s hotspots consider, at or above the hotspot commit
+A file of a kind hotspot analysis considers, at or above the hotspot commit
 gate: its commits rank at or above a percentile among the workspace's files
 of its kind in the churn window. Every hotspot changes frequently; not every
 frequently changed file is a hotspot. The `frequent-change` lens saves them,
@@ -139,8 +139,7 @@ domains nested inside it, that may span packages. A place is in a domain
 when one of its facets covers the place, and a place in a nested domain is
 in its parent too. Its name is its id, unique across the workspace. A
 domain labels observations and never hides one.
-_Avoid_: concept (the scan's observation), anchor (AnalysisConfig's built-in
-pin), domain behavior, bounded context, area
+_Avoid_: concept (the scan's observation), anchor, domain behavior, bounded context, area
 
 **Facet**:
 A reference to places, a path or `path#name`: a domain claims places by its
@@ -148,7 +147,7 @@ facets, and a rule names its subject as one. A path facet covers its place
 and every place below it, a symbol facet only its symbol. A domain facet
 that names no place in the dataset is unmatched, and the `domains` lens
 reports it.
-_Avoid_: member, path, scope, region, anchor (AnalysisConfig's built-in pin)
+_Avoid_: member, path, scope, region, anchor
 
 **Fact**:
 A policy-free observation extracted directly from a workspace's source files,
@@ -226,17 +225,10 @@ Static export copies the generation into an independent directory.
 _Avoid_: dataset (that is its contents)
 
 **Manifest**:
-The dataset's index: its schema version, every package with its status and
-declared dependencies, and where the dataset's files are. Not
-`history/manifest.json`, which indexes history, nor
-`projections/manifest.json`, which describes the projections, nor a
+The dataset's index (`output/manifest.json`): its schema version, every package
+with its status and declared dependencies, and where the dataset's files are.
+Not `projections/manifest.json`, which describes the projections, nor a
 package's `package.json`.
-
-**History manifest**:
-History's index, `output/history/manifest.json`: its own schema version,
-the checkpoints, and where history's files are. Published after the rest of
-the dataset, and present only when the scan includes history.
-_Avoid_: manifest alone (that is the dataset's)
 
 **Workspace report**:
 The dataset's workspace-level analysis, `output/workspace.json`.

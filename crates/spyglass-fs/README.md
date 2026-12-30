@@ -10,7 +10,7 @@ Native filesystem, nested `.gitignore`, and `git` subprocess adapter for Spyglas
 - **`NativeFs`** (implements `spyglass_sdk::WorkspaceSource`):
   - `NativeFs::new(root)` canonicalizes `root` and verifies it is a directory.
   - `with_git_log(bool)` toggles `git` history collection (enabled by default).
-  - `with_config(WorkspaceConfig)` overrides `.spyglass/config.json` loading.
+  - `with_config(WorkspaceConfig)` overrides `.foundry/spyglass/config.json` loading.
   - `list_files()` walks the workspace skipping symlinks, `.git`, `EXCLUDED_DIRS`, and `GENERATED_DIRS` while honoring nested `.gitignore` rules via `GitIgnorer`.
   - `read_text(rel_path)` validates path containment and rejects symlinks before reading UTF-8 files (non-UTF-8 files return `Ok(None)`).
   - `git_history()` probes `git rev-parse --is-inside-work-tree` and runs `git log -z --numstat -M --relative`, `git rev-parse --is-shallow-repository`, and `git ls-files -z`.
@@ -28,7 +28,7 @@ cargo run -p spyglass-fs --example dump_dataset -- <workspace-root> <output-dir>
 
 ## Tests and commands
 
-Unit tests in [`src/lib.rs`](./src/lib.rs) verify native-vs-manual `Workspace` byte-for-byte parity, `.gitignore` traversal, config provenance, and symlink containment. Integration tests in [`tests/golden_output.rs`](./tests/golden_output.rs) exercise fixtures under `apps/spyglass/test/lib/fixtures`.
+Unit tests in [`src/lib.rs`](./src/lib.rs) verify native-vs-manual `Workspace` byte-for-byte parity, `.gitignore` traversal, config provenance, and symlink containment. Integration tests in [`tests/golden_output.rs`](./tests/golden_output.rs) exercise fixtures under `crates/spyglass-fs/tests/fixtures`.
 
 ```sh
 cargo test -p spyglass-fs --locked

@@ -1,29 +1,28 @@
 # Spyglass data
 
-The vocabulary between the spyglass's sources and its visuals. Sources resolve into
+The vocabulary between Spyglass's dataset files and its visuals. Sources resolve into
 codex entities and values, and visual layers read those values through the
 transforms in `bindings.ts`.
 
-This first version carries exactly what the spyglass reads today. `loadSpyglass()`
-produces byte-identical data with and without the codex.
-
 ## Files
 
-| File            | Role                                                                                                                             |
-| --------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `source.ts`     | `readCodexSource(reader)`: picks the codex's fields through the library's dataset reader; `CodexSource` lists every field read for the first layout, and `LateCodexSource`, read by `readLateCodexSource`, the ones read after it. |
-| `vocabulary.ts` | Codex entities and values, named by meaning.                                                                                     |
-| `resolve.ts`    | `resolveCodex(source)` and `resolveLateCodex(late)`: source fields to codex values. Pure.                                        |
-| `bindings.ts`   | Codex values to visual channels: the size, position, width, and spacing a value maps to. Inks are not here; see below.           |
-| `dataset.ts`    | `viewerDataset(options)`: the dataset reader over the viewer's `fetch`, pinned to the dataset the map was laid out from. |
+| File                     | Role                                                                                                                                                                                 |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `source.ts`              | `readCodexSource(reader)` picks the codex's fields through `DatasetReader`; `CodexSource` lists every field read for the first layout, and `LateCodexSource` (`readLateCodexSource`) lists the ones read after it. |
+| `vocabulary.ts`          | Codex entities and values, named by meaning.                                                                                                                                         |
+| `resolve.ts`             | `resolveCodex(source)` and `resolveLateCodex(late)`: pure transforms from source fields to codex values.                                                                             |
+| `bindings.ts`            | Codex values to visual channels: the size, position, width, and spacing a value maps to. Inks are not here; see below.                                                               |
+| `dataset.ts`             | `viewerDataset(options)`: the dataset reader over the viewer's `fetch`, pinned to the dataset the map was laid out from.                                                             |
+| `dataset-reader.ts`      | `DatasetReader`: owns dataset file paths and schema validation.                                                                                                                      |
+| `wire-types.ts`          | Dataset wire shapes (`DatasetManifest`, module index, graph projections, lenses, `DependencyInventory`, `SEMANTICS_DECLARED_DEPENDENCY_KINDS`).                                      |
+| `visualization-types.ts` | Prepared visualization layout wire shapes (`PreparedVisualization`).                                                                                                                 |
 
-`bindings.ts` imports nothing from the renderer; `vocabulary.ts`,
-`wire-types.ts`, and `visualization-types.ts` hold the dataset and layout wire
-shapes. `resolve.ts` imports codex files and
-`SEMANTICS_DECLARED_DEPENDENCY_KINDS`. `source.ts` reads through a
-`DatasetReader` (`src/web/data/dataset-reader.ts`), which alone knows dataset
-paths; `dataset.ts` gives it the viewer's `fetch`. Nothing in `src/web/data/`
-imports from the renderer, so the folder moves as a unit. Tests are in
+`bindings.ts` imports `fileFootprint` from `layout/islands-layout/file-placement.ts`
+and nothing from the WebGPU renderer; `vocabulary.ts`, `wire-types.ts`, and
+`visualization-types.ts` hold the dataset and layout wire shapes. `resolve.ts`
+imports codex files and `SEMANTICS_DECLARED_DEPENDENCY_KINDS` from `wire-types.ts`.
+`source.ts` reads through `DatasetReader` (`dataset-reader.ts`), which alone knows
+dataset paths; `dataset.ts` gives it the viewer's `fetch`. Tests are in
 `test/web/data/`.
 
 ## Resolvers
@@ -42,7 +41,7 @@ imports from the renderer, so the folder moves as a unit. Tests are in
 | Placement `label`, `toward`, `home`, `away`, `share` | `placement` lens `places`: the label and target as saved; consumer modules counted at home and per other package; `share`, the most any one package holds (its own package counted as one of the packages) over all of them, unindexed consumers left out; `labelled`, the lens's `packages` |
 | Module `id`, `package`, `path`, `fileKind` | module index; a missing kind becomes `unknown`                            |
 | Module `directory`                         | path up to its last `/`                                                   |
-| Module `dependents`, `dependencies`        | module index `fanIn`, `fanOut`, the record's gravity copied at scan time (pinned by `test/lib/semantics.test.ts`); 0 where gravity was not observed |
+| Module `dependents`, `dependencies`        | module index `fanIn`, `fanOut`, copied from gravity at scan time; 0 where gravity was not observed |
 | Module `internalFanIn`, `highFanIn`        | `file-roles` lens `fanIn`, `highFanIn`, by module id; 0 and false for a package without internals |
 | Package `responsibilityGroups`             | `responsibility-groups` lens `groups` and `independent`; `undefined` for a package without internals |
 | Package `highFanInCutoff`, `fileRoles`     | `file-roles` lens `highFanInCutoff` and `modules`; 0 and `undefined` for a package without internals |
@@ -50,7 +49,6 @@ imports from the renderer, so the folder moves as a unit. Tests are in
 | Dependency `strength`, `sharedConcepts`    | graph dependency edge `dependency.moduleEdges`, `concepts.total`          |
 | Dependency `consumerFiles`, `supplierFiles` | `import-traffic` lens `pairs`, joined from the edge shards at scan time; none for a pair it does not list |
 | Declared dependency                        | manifest `packages[].declaredDependencies`, current packages only         |
-| Retired package `lastSeen`                 | `history/entities.json` checkpoints, latest complete snapshot             |
 
 ## Bindings
 
@@ -66,7 +64,7 @@ these.
 | `paperThickness` | None (constant) | the height label anchors are given in the labels' own model (`flatMarkHeight`) | `layout/labels.ts` |
 | `chartGrid` | View pixels per map unit | Fixed 90-unit majors and 18-unit minor lines; minor opacity fades in at 30–60 screen pixels of spacing | `ui/chart-margin-layout.ts` |
 | `footprint`            | Package size                                  | island radius         | `layout/load-spyglass.ts`          |
-| `latitude`             | Package layer; an unplaced package takes 0    | each island's latitude, the foundation south; the latitude scale's ticks | `lib/visualization/geography.ts`, `ui/chart-margin-layout.ts` |
+| `latitude`             | Package layer; an unplaced package takes 0    | each island's latitude, the foundation south; the latitude scale's ticks | `layout/islands-layout/geography.ts`, `ui/chart-margin-layout.ts` |
 | `territoryLabelSize`   | Package footprint                             | territory label size  | `layout/label-proposals.ts`          |
 | `labelPriority`        | Module dependents, dependencies               | file label order      | `layout/label-proposals.ts`          |
 
@@ -83,8 +81,9 @@ place of an inline read or transform.
 
 ## Outside the codex, deliberately
 
-- **Geometry.** Coasts and every field derived from positions belong to the
-  library's preparation (`lib/visualization/prepare.ts`, saved as `map.json`);
+- **Geometry.** Coasts and every field derived from positions belong to
+  the viewer's island layout preparation (`layout/islands-layout/prepare.ts`, or
+  precomputed `map.json` when present in `manifest.files.visualization`);
   relief, the sea and the towns belong to Islands.
 - **Inks.** Every hue, and how strongly each mark is drawn against the land
   or the sea, is in `ladder/ink-ladder.ts`, the ink ladder; the one table of
@@ -108,19 +107,18 @@ Against the design doc's open decisions:
 5. Placement: this folder, inside the renderer.
 6. Per-island resolution: deferred, as above.
 7. Derived groupings: landmasses stay in layout; their weights are bindings.
-   Districts and neighborhoods were here too, until 2.2b moved the district
-   grouping into the `responsibility-groups` lens and 2.2d retired
-   neighborhoods for responsibilities.
+   District groupings come from the `responsibility-groups` lens.
 
-## Analysis library
+## Dataset contract
 
-The codex reads dataset schema 5 through the library's reader, which checks the
+The codex reads dataset schema 5 through `DatasetReader`, which checks the
 schema version.
-`CodexSource` picks its fields from the library's own types (the manifest,
-module index, graph projection, lenses, history entities, and
-`SemanticsDeclaredDependencies`, with `SemanticsDeclaredDependencyKind` for the
-declared dependency kinds), so a renamed or removed field, or a new file kind,
-stops the codex compiling instead of reaching the map.
+`CodexSource` picks its fields from `wire-types.ts` and `visualization-types.ts`
+(the manifest, module index, graph projection, lenses, optional dependency
+inventory, optional prepared visualization, and
+`SemanticsDeclaredDependencies` with `SemanticsDeclaredDependencyKind`), so a
+renamed or removed field, or a new file kind, fails typechecking before reaching
+the map.
 
 ## Adding a value
 
