@@ -108,6 +108,7 @@ for (const harness of ["builtin", "claude-code", "codex"] as const) {
     const engine = createEngine({
       askable: true,
       catalog: Catalog.collect([coding]),
+      dataDir: join(parent, "state"),
       print: () => undefined,
       providers:
         harness === "builtin"
@@ -128,7 +129,6 @@ for (const harness of ["builtin", "claude-code", "codex"] as const) {
             ]
           : [],
       root,
-      stateDir: join(parent, "state"),
       workspaceId: "interactive",
     });
     await engine.start();

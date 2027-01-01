@@ -10,9 +10,9 @@ import {
   CLI_HARNESSES,
   type CliHarness,
   type CliHarnessDescriptor,
-  type GuestAuth,
-  type GuestAuthenticator,
-  type GuestAuthOptions,
+  type SandboxAuth,
+  type SandboxAuthenticator,
+  type SandboxAuthOptions,
 } from "~/lib/managers/cli-harnesses";
 
 const execute = execFileRecorded;
@@ -180,11 +180,11 @@ export async function claudeSubscriptionToken(
 
 export interface HostCliHarnessDescriptor<H extends CliHarness>
   extends CliHarnessDescriptor<H> {
-  authenticate(options: GuestAuthOptions): Promise<GuestAuth<H>>;
+  authenticate(options: SandboxAuthOptions): Promise<SandboxAuth<H>>;
 }
 
 type HarnessAuthenticators = {
-  readonly [H in CliHarness]: GuestAuthenticator<H>;
+  readonly [H in CliHarness]: SandboxAuthenticator<H>;
 };
 
 const CLOUD_ROUTES = [
@@ -240,19 +240,19 @@ function checkCodexRoute(
 
 function verifiedAuth<H extends CliHarness>(
   harness: H,
-  authenticate: GuestAuthenticator<H>
-): GuestAuthenticator<H> {
+  authenticate: SandboxAuthenticator<H>
+): SandboxAuthenticator<H> {
   return async (options) => {
     if (harness === "codex") {
       checkCodexRoute(options.env);
     }
-    let auth: GuestAuth<H>;
+    let auth: SandboxAuth<H>;
     if (options.apiKey) {
       auth = (
         harness === "claude-code"
           ? claudeApiKey(options.apiKey, options.env)
           : { apiKey: options.apiKey, kind: "apiKey" }
-      ) as GuestAuth<H>;
+      ) as SandboxAuth<H>;
     } else {
       auth = await authenticate(options);
     }
@@ -266,8 +266,8 @@ function verifiedAuth<H extends CliHarness>(
 }
 
 async function authenticateClaudeCode(
-  options: GuestAuthOptions
-): Promise<GuestAuth<"claude-code">> {
+  options: SandboxAuthOptions
+): Promise<SandboxAuth<"claude-code">> {
   if (options.oauthToken) {
     return { kind: "oauth", token: options.oauthToken };
   }
@@ -303,8 +303,8 @@ async function authenticateClaudeCode(
 }
 
 async function authenticateCodex(
-  options: GuestAuthOptions
-): Promise<GuestAuth<"codex">> {
+  options: SandboxAuthOptions
+): Promise<SandboxAuth<"codex">> {
   const apiKey = codexApiKey(options.env);
   return apiKey
     ? { apiKey, kind: "apiKey" }
@@ -315,8 +315,8 @@ async function authenticateCodex(
 }
 
 async function authenticatePi(
-  options: GuestAuthOptions
-): Promise<GuestAuth<"pi">> {
+  options: SandboxAuthOptions
+): Promise<SandboxAuth<"pi">> {
   return {
     apiKey: await piCredential(options.modelId, (model) =>
       execute(
@@ -333,7 +333,7 @@ async function authenticatePi(
   };
 }
 
-export const GUEST_HARNESSES: {
+export const SANDBOX_HARNESSES: {
   readonly [H in CliHarness]: HostCliHarnessDescriptor<H>;
 } = {
   "claude-code": {
@@ -374,19 +374,19 @@ export async function piCredential(
   );
 }
 
-export async function guestAuth<H extends CliHarness>(
+export async function sandboxAuth<H extends CliHarness>(
   harness: H,
-  options: GuestAuthOptions,
+  options: SandboxAuthOptions,
   authenticators?: Partial<HarnessAuthenticators>
-): Promise<GuestAuth<H>> {
+): Promise<SandboxAuth<H>> {
   const override = authenticators?.[harness];
   if (override) {
     return await verifiedAuth(harness, override)(options);
   }
-  return await GUEST_HARNESSES[harness].authenticate(options);
+  return await SANDBOX_HARNESSES[harness].authenticate(options);
 }
 
-function isBlank(auth: GuestAuth): boolean {
+function isBlank(auth: SandboxAuth): boolean {
   switch (auth.kind) {
     case "apiKey":
       return !auth.apiKey.trim();

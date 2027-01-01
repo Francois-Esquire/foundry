@@ -14,7 +14,7 @@ import { ResourceView } from "~/database/resources";
 import { marblesWorkspaces } from "~/database/tables";
 import { type ScheduleSnapshot, storedSchedules } from "~/database/triggers";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
-import { SOCKET_FILE, stateDatabase } from "~/layout";
+import { databasePath, SOCKET_FILE } from "~/layout";
 import type { FailedDelivery, ObserverSummary } from "~/lib/events/store";
 import { TERMINAL_RUN_STATUSES } from "~/lib/runs/store";
 import { runSteps } from "~/lib/runs/trace";
@@ -29,15 +29,15 @@ import {
   stewardStatusSchema,
 } from "~/process/protocol";
 import { dialSocket } from "~/process/transport";
-import { isRecord } from "~/state/json";
-import { insideState } from "~/state/workspace";
+import { isRecord } from "~/storage/json";
+import { isInsideRootDir } from "~/storage/workspace";
 
 type GenerationState = "loading" | "current" | "retiring";
 
 export interface StatusReport {
   readonly generations: readonly GenerationStatus[];
   readonly process: ProcessStatus | null;
-  readonly root: string;
+  readonly rootDir: string;
   readonly workspaces: readonly WorkspaceStatus[];
 }
 
@@ -172,10 +172,10 @@ async function fetchReadyWorkspaces(
 }
 
 async function queryLiveSteward(
-  stateRoot: string,
+  rootDir: string,
   proc: ProcessStatus | undefined
 ): Promise<LiveStewardInfo | undefined> {
-  const socketPath = proc?.socket ?? join(stateRoot, SOCKET_FILE);
+  const socketPath = proc?.socket ?? join(rootDir, SOCKET_FILE);
   if (!existsSync(socketPath)) {
     return undefined;
   }
@@ -214,14 +214,14 @@ async function queryLiveSteward(
   }
 }
 
-export async function readStatus(stateRoot: string): Promise<StatusReport> {
-  const proc = readProcess(stateRoot);
+export async function readStatus(rootDir: string): Promise<StatusReport> {
+  const proc = readProcess(rootDir);
   const [durable, liveSteward] = await Promise.all([
     asBusy(() =>
-      readDatabase(stateDatabase(stateRoot), async (database) => {
+      readDatabase(databasePath(rootDir), async (database) => {
         const rootView = new ResourceView({ database });
         const listed = (await rootView.all("workspace")).filter(({ ref }) =>
-          insideState(stateRoot, ref.id)
+          isInsideRootDir(rootDir, ref.id)
         );
         const hostedRows = await database
           .select({
@@ -253,11 +253,11 @@ export async function readStatus(stateRoot: string): Promise<StatusReport> {
         return { hostedById, listed, shows };
       })
     ),
-    queryLiveSteward(stateRoot, proc),
+    queryLiveSteward(rootDir, proc),
   ]);
   const records = durable?.listed ?? [];
   const rawGenerations =
-    liveSteward?.generations ?? readProcessGenerations(stateRoot);
+    liveSteward?.generations ?? readProcessGenerations(rootDir);
   const daemonAlive = liveSteward !== undefined || proc?.alive === true;
   const generations = rawGenerations
     .map((entry) => generationStatus(entry, daemonAlive))
@@ -270,7 +270,7 @@ export async function readStatus(stateRoot: string): Promise<StatusReport> {
   return {
     generations,
     process: proc ?? null,
-    root: stateRoot,
+    rootDir,
     workspaces: records.map((record) =>
       readWorkspaceStatus(
         readyWorkspaces,

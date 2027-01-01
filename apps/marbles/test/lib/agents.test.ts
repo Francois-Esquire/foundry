@@ -418,10 +418,10 @@ describe("structured output", () => {
   });
 });
 
-describe("guest sessions", () => {
-  const sandbox = { id: "guest" } as unknown as SandboxHandle;
+describe("sandbox sessions", () => {
+  const sandbox = { id: "sandbox" } as unknown as SandboxHandle;
 
-  it("refuses a model the CLI's catalog does not list, before any guest starts", async () => {
+  it("refuses a model the CLI's catalog does not list, before any sandbox starts", async () => {
     const manager = new AgentsManager(deps());
     try {
       await expect(

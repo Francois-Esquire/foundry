@@ -7,41 +7,41 @@ import {
   type HermesUpstreamProvider,
 } from "@foundry/models/providers/hermes";
 import { DEFAULT_SANDBOX_WORKING_DIRECTORY } from "@foundry/sandbox";
-import { guestSpawn } from "~/host/guest/drivers";
+import { sandboxSpawn } from "~/host/sandbox/drivers";
 import {
-  GUEST_SECURITY_ENVIRONMENT,
-  type GuestAuthOptions,
-  type GuestDescriptor,
+  SANDBOX_SECURITY_ENVIRONMENT,
+  type SandboxAuthOptions,
+  type SandboxDescriptor,
   TRUSTED_PREPARE_ENVIRONMENT,
 } from "~/lib/managers/cli-harnesses";
-import type { GuestDriver } from "~/lib/sandbox";
+import type { SandboxDriver } from "~/lib/sandbox";
 
 export const HERMES_PREBAKED_EXECUTABLE = "/opt/foundry/bin/hermes-acp";
 
 export const HERMES_RESERVED_ENVIRONMENT: readonly string[] = [
   ...new Set([
     ...HERMES_STRIPPED_ACCOUNT_ENV_KEYS,
-    ...GUEST_SECURITY_ENVIRONMENT,
+    ...SANDBOX_SECURITY_ENVIRONMENT,
   ]),
 ];
 
 const MISSING_KEY_ERROR =
   "Hermes sandbox sessions require an explicit API key (OPENROUTER_API_KEY or configured upstream provider key); host HERMES_HOME and .env files are not mounted or forwarded.";
 
-export interface HermesGuestAuth {
+export interface HermesSandboxAuth {
   readonly apiKey: string;
   readonly envKey: HermesUpstreamEnvKey;
   readonly kind: "apiKey";
 }
 
-export interface HermesGuestDescriptorOptions {
+export interface HermesSandboxDescriptorOptions {
   readonly envKey?: HermesUpstreamEnvKey;
   readonly refuseAmbientEnv?: boolean;
   readonly upstreamProvider?: HermesUpstreamProvider;
 }
 
 function preferredEnvKey(
-  options: HermesGuestDescriptorOptions
+  options: HermesSandboxDescriptorOptions
 ): HermesUpstreamEnvKey | undefined {
   if (options.envKey !== undefined) {
     return options.envKey;
@@ -51,10 +51,10 @@ function preferredEnvKey(
     : HERMES_UPSTREAM_ENV_KEYS[options.upstreamProvider];
 }
 
-function authenticateHermesGuest(
-  descriptorOptions: HermesGuestDescriptorOptions,
-  authOptions: GuestAuthOptions
-): HermesGuestAuth {
+function authenticateSandboxHermes(
+  descriptorOptions: HermesSandboxDescriptorOptions,
+  authOptions: SandboxAuthOptions
+): HermesSandboxAuth {
   if (authOptions.oauthToken !== undefined) {
     throw new Error(
       "Hermes sandbox sessions do not support oauthToken; supply an explicit API key."
@@ -89,12 +89,12 @@ function authenticateHermesGuest(
   throw new Error(MISSING_KEY_ERROR);
 }
 
-export function createHermesGuestDescriptor(
-  options: HermesGuestDescriptorOptions = {}
-): GuestDescriptor<HermesGuestAuth> {
+export function createSandboxHermesDescriptor(
+  options: HermesSandboxDescriptorOptions = {}
+): SandboxDescriptor<HermesSandboxAuth> {
   return {
     authenticate: async (authOptions) =>
-      authenticateHermesGuest(options, authOptions),
+      authenticateSandboxHermes(options, authOptions),
     env: (state, auth) => ({
       [auth.envKey]: auth.apiKey,
       HERMES_ACCEPT_HOOKS: "0",
@@ -114,7 +114,7 @@ export function createHermesGuestDescriptor(
       );
       if (chmodResult.exitCode !== 0) {
         throw new Error(
-          `Failed to secure guest Hermes .env file (exit ${chmodResult.exitCode}).`
+          `Failed to secure sandbox Hermes .env file (exit ${chmodResult.exitCode}).`
         );
       }
     },
@@ -124,22 +124,22 @@ export function createHermesGuestDescriptor(
   };
 }
 
-export function createHermesGuestDriver(options?: {
+export function createSandboxHermesDriver(options?: {
   readonly upstreamProvider?: HermesUpstreamProvider;
-}): GuestDriver<HermesGuestAuth> {
-  return async ({ guest, settings }) => {
+}): SandboxDriver<HermesSandboxAuth> {
+  return async ({ sandbox, settings }) => {
     const { createHermesDriver } = await import(
       "@foundry/models/providers/hermes"
     );
     return createHermesDriver({
       agentId: settings.agentId,
-      binPath: guest.executable,
+      binPath: sandbox.executable,
       cwd: DEFAULT_SANDBOX_WORKING_DIRECTORY,
-      env: guest.environment,
+      env: sandbox.environment,
       instructions: settings.instructions,
       mcpTransport: "acp",
       modelId: settings.modelId,
-      spawn: guestSpawn(settings, guest.environment),
+      spawn: sandboxSpawn(settings, sandbox.environment),
       ...(options?.upstreamProvider === undefined
         ? {}
         : { upstreamProvider: options.upstreamProvider }),

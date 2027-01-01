@@ -6,7 +6,7 @@ import {
 import { marblesWorkspaces } from "~/database/tables";
 import type { StoreDatabase } from "~/database/types";
 import { nearestEnclosingWorkspace } from "~/lib/events/paths";
-import type { Workspace, WorkspaceRecord } from "~/state/workspace";
+import type { Workspace, WorkspaceRecord } from "~/storage/workspace";
 
 export interface TouchOptions {
   readonly cwd?: string;

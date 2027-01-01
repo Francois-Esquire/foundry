@@ -25,10 +25,10 @@ afterEach(async () => {
 function engineHere(): Engine {
   const engine = testEngine({
     askable: true,
+    dataDir: state,
     print: () => undefined,
-    records: openWorkspaceRecords({ state, workspaceId: "test" }),
+    records: openWorkspaceRecords({ rootDir: state, workspaceId: "test" }),
     root,
-    state,
   });
   engines.push(engine);
   return engine;

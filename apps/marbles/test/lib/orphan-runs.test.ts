@@ -32,7 +32,7 @@ afterEach(async () => {
 });
 
 function engineWith(options: Parameters<typeof testEngine>[0] = {}): Engine {
-  const engine = testEngine({ root, state, ...options });
+  const engine = testEngine({ dataDir: state, root, ...options });
   engines.push(engine);
   return engine;
 }

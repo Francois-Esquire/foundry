@@ -5,12 +5,12 @@ import type { Job, Run } from "@foundry/queue";
 import { afterEach, describe, expect, it } from "vitest";
 import { initializeDatabase } from "~/database/open";
 import { DatabaseRunStore } from "~/database/runs";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 import { linksOf } from "~/lib/executions/record";
 import { readRun, runStoreEffect } from "~/lib/runs/records";
 import type { RecordedScope } from "~/lib/runs/scope";
 import { MemoryRunStore, openRunStore, type RunStore } from "~/lib/runs/store";
-import { NotStorableError } from "~/state/json";
+import { NotStorableError } from "~/storage/json";
 import { putRun } from "./helpers/queue-runs";
 import { testMachine } from "./helpers/records";
 
@@ -193,7 +193,7 @@ describeRunStore(
   "DatabaseRunStore",
   async () => {
     const root = mkdtempSync(join(tmpdir(), "marbles-run-store-"));
-    const opened = await initializeDatabase(stateDatabase(root));
+    const opened = await initializeDatabase(databasePath(root));
     return {
       close() {
         opened.close();

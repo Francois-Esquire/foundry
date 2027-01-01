@@ -13,7 +13,7 @@ import { readExecution } from "~/database/executions";
 import type { StoreDatabase } from "~/database/open";
 import { initializeDatabase, readDatabase } from "~/database/open";
 import { DatabaseRunStore } from "~/database/runs";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 import type { Engine } from "~/lib/engine";
 import type { ExecutionRun } from "~/lib/executions";
 import { linksOf } from "~/lib/executions/record";
@@ -103,7 +103,7 @@ export async function withExecutions<T>(
   work: (seeds: ExecutionSeeds) => Promise<T>,
   scope = "test"
 ): Promise<T> {
-  const opened = await initializeDatabase(stateDatabase(state));
+  const opened = await initializeDatabase(databasePath(state));
   try {
     return await work({ database: opened.database, scope });
   } finally {
@@ -116,7 +116,7 @@ export async function storedExecution(
   id: string,
   scope = "test"
 ): Promise<ExecutionRun | undefined> {
-  const stored = await readDatabase(stateDatabase(state), (database) =>
+  const stored = await readDatabase(databasePath(state), (database) =>
     readExecution(database, id, scope)
   );
   return stored ?? undefined;

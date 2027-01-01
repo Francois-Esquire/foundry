@@ -25,8 +25,8 @@ import type { Bindings, ManagerArgs } from "~/lib/definitions/bindings";
 import { ArtifactsManager, artifactIdFor } from "~/lib/managers/artifacts";
 import {
   constraintsFor,
-  guestFiles,
   SandboxesManager,
+  sandboxFiles,
 } from "~/lib/managers/sandboxes";
 import { WorkspacesManager } from "~/lib/managers/workspaces";
 import { current, RunScope } from "~/lib/runs/scope";
@@ -683,7 +683,7 @@ describe("sandboxes", () => {
     expect(
       constraintsFor({ files: { "a.txt": "x" } }, { cwd: root, root }).image
     ).toBe(undefined);
-    expect(guestFiles({ "/etc/motd": "hi", "a.txt": "x" })).toEqual({
+    expect(sandboxFiles({ "/etc/motd": "hi", "a.txt": "x" })).toEqual({
       "/etc/motd": "hi",
       "/workspace/a.txt": "x",
     });
@@ -788,7 +788,7 @@ describe("sandboxes", () => {
 });
 
 describe("a sandbox whose cleanup fails", () => {
-  const removalFailure = new Error("VM removal failed");
+  const removalFailure = new Error("sandbox removal failed");
 
   function failing(copyFailure?: Error) {
     const runtime = createFakeDriver();
@@ -826,7 +826,7 @@ describe("a sandbox whose cleanup fails", () => {
     expect(cause).toBe(copyFailure);
     expect(errors).toEqual([copyFailure, removalFailure]);
     expect(message).toContain("copy failed");
-    expect(message).toContain("VM removal failed");
+    expect(message).toContain("sandbox removal failed");
     await containers.shutdown();
   });
 

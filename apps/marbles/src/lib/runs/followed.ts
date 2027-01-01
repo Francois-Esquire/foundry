@@ -51,6 +51,7 @@ export interface TrackedRun {
 }
 
 export interface FollowedRunsOptions {
+  readonly dataDir: string | undefined;
   readonly durable?: boolean;
   readonly executions: Pick<Executions, "progress">;
   readonly liveness?: OwnerLiveness;
@@ -60,7 +61,6 @@ export interface FollowedRunsOptions {
   readonly retiring?: () => boolean;
   readonly router: FeedRouter;
   readonly scopes: RunScopes;
-  readonly state: string | undefined;
 }
 
 export class FollowedRuns {
@@ -183,9 +183,9 @@ export class FollowedRuns {
 
   #opened(followed: Followed): Opened {
     if (followed.opened === undefined) {
-      const { liveness, outputSink, print, router, state } = this.#options;
+      const { dataDir, liveness, outputSink, print, router } = this.#options;
       followed.opened = {
-        output: new RunOutput(state, followed.runId, followed.name, print, {
+        output: new RunOutput(dataDir, followed.runId, followed.name, print, {
           ...(liveness === undefined ? {} : { liveness }),
           ...(outputSink === undefined ? {} : { sink: outputSink }),
         }),

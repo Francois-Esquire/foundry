@@ -197,9 +197,10 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
       readonly mountAccess: string;
       readonly mountPath: string;
     };
-    expect(cowResult.mountAccess, "CoW clone mounted read-write in guest").toBe(
-      "read-write"
-    );
+    expect(
+      cowResult.mountAccess,
+      "CoW clone mounted read-write in sandbox"
+    ).toBe("read-write");
     expect(
       cowResult.mountPath,
       "CoW mount uses staged directory, not root"
@@ -311,7 +312,7 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
     await liveCow.handle.close();
   });
 
-  it("stages copy-on-write outside root when stateDir is inside root and provides default staging on PublishedEngine", async () => {
+  it("stages copy-on-write outside root when dataDir is inside root and provides default staging on PublishedEngine", async () => {
     const root = temporaryDirectory("marbles-nested-state-");
     mkdirSync(join(root, "src"), { recursive: true });
     writeFileSync(join(root, "src", "file.ts"), "export const a = 1;\n");
@@ -342,10 +343,10 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
     const catalog = Catalog.collect([cowCheckStep, cowCheckWf]);
     const createdEngine = createEngine({
       catalog,
+      dataDir: nestedStateDir,
       print: () => undefined,
       root,
       sandboxDriver: driver,
-      stateDir: nestedStateDir,
       workspaceId: "nested-state-test",
     });
     engines.push(createdEngine);
@@ -358,7 +359,7 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
     expect(createdResult.added).toEqual(["added.txt"]);
     expect(
       createdResult.mountSource.startsWith(`${root}/`),
-      "staging root fell back outside source tree when stateDir is inside root"
+      "staging root fell back outside source tree when dataDir is inside root"
     ).toBe(false);
     expect(existsSync(createdResult.mountSource)).toBe(false);
 
@@ -368,7 +369,7 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
     );
     expect(
       dotDotStateFallback.startsWith(`${root}/`),
-      "stateDir named '..marbles' inside root is treated as inside root"
+      "dataDir named '..marbles' inside root is treated as inside root"
     ).toBe(false);
 
     const tmpRootFallback = PublishedEngine.cowMountsFor(undefined, [tmpdir()]);
@@ -460,11 +461,11 @@ describe("Marbles sandbox mount access modes and archive materialization", () =>
     const publishedEngine = new PublishedEngine({
       artifacts: new Artifacts({ store: new MemoryArtifactStore() }),
       containers: publishedContainers,
+      dataDir: join(sharedDir, ".marbles"),
       models: mockModels([], () => ""),
       print: () => undefined,
       root,
       sessions: new MemorySessionStore(),
-      state: join(sharedDir, ".marbles"),
       workspaceId: "published-engine-cow",
     });
     declareCatalog(publishedEngine, pubCatalog);

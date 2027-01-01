@@ -12,7 +12,7 @@ import { DEFAULT_DRAFT, type SetupDraft } from "~/workspace/templates";
 export interface InspectWorkspaceOptions {
   readonly config: string;
   readonly directory: string;
-  readonly state: string;
+  readonly rootDir: string;
 }
 
 export async function inspectWorkspaceSetup(
@@ -22,10 +22,10 @@ export async function inspectWorkspaceSetup(
     artifacts: "",
     config: options.config,
     directory: options.directory,
-    state: options.state,
+    rootDir: options.rootDir,
   });
   const recorded = await recordedWorkspace(
-    { state: options.state },
+    { rootDir: options.rootDir },
     workspace.id
   );
   const files = sourceFiles(configPath) ?? [];

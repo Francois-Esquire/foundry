@@ -8,7 +8,7 @@ import { Catalog } from "~/authoring/catalog";
 import { createEngine } from "~/create";
 import { fileIdentity, queuedFiles } from "~/database/client";
 import { Engine } from "~/entries/engine";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 import { testInstances } from "./helpers/engine";
 
 const opened = vi.hoisted(() => ({ count: 0 }));
@@ -44,8 +44,8 @@ it("opens one database handle for every store it keeps there, and closes it on d
   const state = join(root, "state");
   const engine = new Engine({
     ...testInstances({ root }),
+    dataDir: state,
     root,
-    state,
     workspaceId: "one-handle",
   });
   engine.task({ name: "save", run: () => "saved" });
@@ -61,7 +61,7 @@ it("opens one database handle for every store it keeps there, and closes it on d
   await engine.triggers.monitorState("none");
   expect(opened.count).toBe(1);
 
-  const identity = fileIdentity(stateDatabase(state));
+  const identity = fileIdentity(databasePath(state));
   expect(queuedFiles()).toContain(identity);
   await engine.dispose();
   expect(queuedFiles()).not.toContain(identity);
@@ -72,10 +72,10 @@ it("keeps its recovery report over the one handle it opens for a state dir", asy
   const lines: string[] = [];
   const engine = createEngine({
     catalog: new Catalog(),
+    dataDir: stateDir,
     print: (line) => lines.push(line),
     providers: [],
     root: process.cwd(),
-    stateDir,
     workspaceId: "ws",
   });
   try {

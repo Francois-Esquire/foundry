@@ -4,11 +4,11 @@ import { createCloudFakeDriver } from "@foundry/sandbox/testing";
 import { describe, expect, it, vi } from "vitest";
 import { Catalog } from "~/authoring/catalog";
 import { createEngine } from "~/create";
-import { FIRST_PARTY_DRIVERS } from "~/host/guest/drivers";
-import { prepareGuest } from "~/host/guest/prepare";
+import { FIRST_PARTY_DRIVERS } from "~/host/sandbox/drivers";
+import { prepareSandbox } from "~/host/sandbox/prepare";
 import { createCodingTools } from "~/lib/sandbox/coding-tools";
 
-const PREBAKED_MISSING_ERROR = /Pre-baked guest CLI/;
+const PREBAKED_MISSING_ERROR = /Pre-baked sandbox CLI/;
 
 describe("Marbles cloud-native sandbox integration", () => {
   it("injects a cloud driver via createEngine and materializes workspaces via file sync without host bind mounts", async () => {
@@ -57,7 +57,7 @@ describe("Marbles cloud-native sandbox integration", () => {
     }
   });
 
-  it("supports pre-baked guest CLIs without host tar/download and runs built-in coding tools without POSIX storage", async () => {
+  it("supports pre-baked sandbox CLIs without host tar/download and runs built-in coding tools without POSIX storage", async () => {
     const cloudDriver = createCloudFakeDriver({
       files: { "/workspace/app.ts": "export const value = 1;\n" },
     });
@@ -73,7 +73,7 @@ describe("Marbles cloud-native sandbox integration", () => {
 
     try {
       const download = vi.fn();
-      const guest = await prepareGuest(container, {
+      const prepared = await prepareSandbox(container, {
         auth: { apiKey: "test-key", kind: "apiKey" },
         download,
         harness: "claude-code",
@@ -83,7 +83,7 @@ describe("Marbles cloud-native sandbox integration", () => {
         signal: new AbortController().signal,
       });
 
-      expect(guest.executable).toBe("/usr/local/bin/claude");
+      expect(prepared.executable).toBe("/usr/local/bin/claude");
       expect(download).not.toHaveBeenCalled();
 
       const tools = createCodingTools(container);
@@ -102,7 +102,7 @@ describe("Marbles cloud-native sandbox integration", () => {
         Promise.resolve(
           FIRST_PARTY_DRIVERS["claude-code"]({
             auth: { apiKey: "test-key", kind: "apiKey" },
-            guest,
+            sandbox: prepared,
             settings: {
               agentId: "agent-1",
               container,
@@ -132,7 +132,7 @@ describe("Marbles cloud-native sandbox integration", () => {
     }
   });
 
-  it("fails clearly when provisioning is prebaked and the guest CLI is missing", async () => {
+  it("fails clearly when provisioning is prebaked and the sandbox CLI is missing", async () => {
     const cloudDriver = createCloudFakeDriver({
       exec: (argv) => {
         if (argv[0] === "uname") {
@@ -156,7 +156,7 @@ describe("Marbles cloud-native sandbox integration", () => {
 
     try {
       await expect(
-        prepareGuest(container, {
+        prepareSandbox(container, {
           auth: { apiKey: "test-key", kind: "apiKey" },
           harness: "claude-code",
           provisioning: "prebaked",
@@ -188,7 +188,7 @@ describe("Marbles cloud-native sandbox integration", () => {
         Promise.resolve(
           FIRST_PARTY_DRIVERS.codex({
             auth: { apiKey: "test-key", kind: "apiKey" },
-            guest: {
+            sandbox: {
               environment: {},
               executable: "/usr/local/bin/codex",
             },

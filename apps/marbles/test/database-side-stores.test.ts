@@ -52,8 +52,8 @@ describe("the stores an engine keeps beside its records", () => {
       const root = scratch();
       return withWorkspaceDatabase({
         ...testInstances({ root }),
+        dataDir: state,
         root,
-        state,
         workspaceId: "side",
       });
     };
@@ -90,10 +90,10 @@ describe("the stores an engine keeps beside its records", () => {
     const engine = () =>
       testEngine({
         automationStore: new MemoryAutomationStore(),
+        dataDir: state,
         records: new MemoryWorkspaceRecords({ scope: "handed" }),
         root,
         runs: new MemoryRunStore(),
-        state,
         triggers: new MemoryTriggerStore(),
         usageStore: new MemoryUsageStore(),
         workspaceId: "handed",
@@ -120,8 +120,8 @@ describe("the stores an engine keeps beside its records", () => {
   it("stay open until the engine lets go, after the stores made beside them close", async () => {
     const kept = withWorkspaceDatabase({
       ...testInstances({ root: scratch() }),
+      dataDir: join(scratch(), "held"),
       root: scratch(),
-      state: join(scratch(), "held"),
       usageStore: new MemoryUsageStore(),
       workspaceId: "held",
     });
@@ -141,8 +141,8 @@ describe("the stores an engine keeps beside its records", () => {
   it("stay open when a store made beside them is closed more than once", async () => {
     const kept = withWorkspaceDatabase({
       ...testInstances({ root: scratch() }),
+      dataDir: join(scratch(), "twice"),
       root: scratch(),
-      state: join(scratch(), "twice"),
       workspaceId: "twice",
     });
     const { options } = kept;
@@ -171,8 +171,8 @@ describe("the stores an engine keeps beside its records", () => {
     for (const overlapping of stores) {
       const kept = withWorkspaceDatabase({
         ...testInstances({ root: scratch() }),
+        dataDir: join(scratch(), `overlap-${overlapping}`),
         root: scratch(),
-        state: join(scratch(), `overlap-${overlapping}`),
         workspaceId: "overlap",
       });
       const { options } = kept;
@@ -195,7 +195,7 @@ describe("the stores an engine keeps beside its records", () => {
 
   it("close the handle a workspace's own database opened once, for every overlapping close", async () => {
     const database = openWorkspaceDatabase({
-      state: join(scratch(), "own"),
+      rootDir: join(scratch(), "own"),
       workspaceId: "own",
     });
     await database.triggers.monitorState("monitor");
@@ -210,7 +210,7 @@ describe("the stores an engine keeps beside its records", () => {
 
   it("close every store of a workspace's own database whatever another's close does, then the handle, and report each failure", async () => {
     const database = openWorkspaceDatabase({
-      state: join(scratch(), "drain"),
+      rootDir: join(scratch(), "drain"),
       workspaceId: "drain",
     });
     const { close } = DatabaseWorkspaceRecords.prototype;
@@ -257,7 +257,7 @@ describe("the stores an engine keeps beside its records", () => {
 
   it("hand every caller of a session store's close the one close", async () => {
     const database = openWorkspaceDatabase({
-      state: join(scratch(), "sessions"),
+      rootDir: join(scratch(), "sessions"),
       workspaceId: "sessions",
     });
     const sessions = database.sessions as unknown as {

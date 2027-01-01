@@ -182,7 +182,7 @@ async function runSetup(ctx: CliContext, yes: boolean): Promise<void> {
   }
   const setup = await discoverProviderSetup({
     recheck: true,
-    state: ctx.flags.state,
+    rootDir: ctx.flags.rootDir,
   });
   const reserved = setup.reserved.map((entry) => ({
     id: entry.id,
@@ -252,7 +252,7 @@ export const providersCommand = defineCommand({
   parse: parseProvidersArgs,
   async run(ctx, args) {
     if (args.action === "list") {
-      const report = await inspectProviders({ state: ctx.flags.state });
+      const report = await inspectProviders({ rootDir: ctx.flags.rootDir });
       ctx.output(report, formatProvidersReport);
       return;
     }
@@ -263,7 +263,7 @@ export const providersCommand = defineCommand({
     const result = await setProviderEnabled({
       enabled: args.action === "enable",
       id: args.id,
-      state: ctx.flags.state,
+      rootDir: ctx.flags.rootDir,
     });
     ctx.output(
       result,

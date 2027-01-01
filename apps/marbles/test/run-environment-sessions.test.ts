@@ -1970,10 +1970,10 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
       artifacts: feed1.artifacts,
       askable: true,
       collect: [wsB, defs1.workflowMarkerStep, defs1.rootStep, defs1.mainWf],
+      dataDir: state,
       live: true,
       print: () => undefined,
       root: repoA,
-      state,
       workspaceId: "retire-wt",
     });
     engines.push(engine1);
@@ -2021,10 +2021,10 @@ describe("workflow sessions, live activity/stats, shared sandboxes, persistent b
       artifacts: feed2.artifacts,
       askable: true,
       collect: [wsB, defs2.workflowMarkerStep, defs2.rootStep, defs2.mainWf],
+      dataDir: state,
       live: true,
       print: () => undefined,
       root: repoA,
-      state,
       workspaceId: "retire-wt",
     });
     engines.push(engine2);

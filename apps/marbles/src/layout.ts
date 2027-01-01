@@ -6,21 +6,21 @@ import {
   resolveFoundryPaths,
 } from "@foundry/core/paths";
 
-import type { Workspace } from "~/state/workspace";
-import { workspaceState } from "~/state/workspace";
+import type { Workspace } from "~/storage/workspace";
+import { workspaceStorage } from "~/storage/workspace";
 
 export interface LayoutOptions {
+  readonly baseDir?: string;
   readonly env?: Readonly<Record<string, string | undefined>>;
-  readonly home?: string;
 }
 
 export interface Layout {
   readonly artifacts: string;
+  readonly baseDir: string;
   readonly database: string;
-  readonly home: string;
+  readonly rootDir: string;
   readonly socket: string;
   readonly spawned: string;
-  readonly state: string;
   workspace(root: string): Workspace;
 }
 
@@ -29,25 +29,26 @@ export const SOCKET_FILE = "marbles.sock";
 
 export function layout(options: LayoutOptions = {}): Layout {
   const env = options.env ?? process.env;
-  const home = resolve(
-    options.home ?? (env[FOUNDRY_ROOT_ENV] || join(homedir(), FOUNDRY_ROOT_DIR))
+  const baseDir = resolve(
+    options.baseDir ??
+      (env[FOUNDRY_ROOT_ENV] || join(homedir(), FOUNDRY_ROOT_DIR))
   );
   const {
     artifacts,
-    marbles: state,
+    marbles: rootDir,
     processes,
-  } = resolveFoundryPaths(home, sep);
+  } = resolveFoundryPaths(baseDir, sep);
   return {
     artifacts,
-    database: stateDatabase(state),
-    home,
-    socket: join(state, SOCKET_FILE),
+    baseDir,
+    database: databasePath(rootDir),
+    rootDir,
+    socket: join(rootDir, SOCKET_FILE),
     spawned: processes,
-    state,
-    workspace: (root) => workspaceState(state, root),
+    workspace: (root) => workspaceStorage(rootDir, root),
   };
 }
 
-export function stateDatabase(state: string): string {
-  return join(resolve(state), DATABASE_FILE);
+export function databasePath(rootDir: string): string {
+  return join(resolve(rootDir), DATABASE_FILE);
 }

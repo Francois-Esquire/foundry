@@ -34,7 +34,7 @@ const engine = new Engine({
   artifacts: new Artifacts({ store: new MemoryArtifactStore() }),
   root: process.cwd(),
   workspaceId: "my-app",
-  // Add a state directory to persist run records and tasks. Configure
+  // Add a `dataDir` to persist run records and tasks. Configure
   // persistent session and artifact stores separately; these two are in memory.
   askable: false, // true when something in this process can answer `ask`
 });
@@ -171,7 +171,7 @@ and defines them.
 | `print` | Receives engine status and body log lines. |
 | `home` | Selects the directory for shared skills. |
 | `git` | Chooses the Git runner, such as one that echoes commands. |
-| `worktrees` | Sets the default checkout directory, otherwise `Engine.worktreesFor(state)`. |
+| `worktrees` | Sets the default checkout directory, otherwise `Engine.worktreesFor(dataDir)`. |
 | `dry` | Runs sandbox agent requests in the host process. |
 | `pools` | Pool limits as `{ [DEFAULT_POOL]: 4, review: { limit: 2 } }`. `DEFAULT_POOL` is `"default"`. Limits are positive integers or `Infinity`. Raw engines default to limit 1; hosted engines default to 4. |
 | `ignoreWorkflowRetry` | Set `true` to ignore the `retry` set on workflows, however a run is launched: by the host, a schedule, a monitor, or `run.enqueue`. A `retry` passed to `launch` still applies, and so does a step's own `retry`. Defaults to `false`. |
@@ -185,7 +185,7 @@ Each store is in memory when it is omitted (`MemoryRunStore`,
 `MemoryTriggerStore`, `MemoryAutomationStore`,
 `MemoryUsageStore`, all exported). The `Engine` the package publishes keeps
 each one it is not handed in the [Marbles database](/marbles/reference/operations/state)
-when `state` is set, over one handle it closes on `dispose`. `records`, the
+when `dataDir` is set, over one handle it closes on `dispose`. `records`, the
 workspace's tasks, is described [below](#tasks).
 
 ## Persistence and durability
@@ -198,7 +198,7 @@ you embed the engine; the library's broader recovery APIs do not change
 Marbles' recovery rules.
 
 The example above deliberately keeps everything in memory. Supplying
-`state` enables run persistence, the default persistent trigger store, and
+`dataDir` enables run persistence, the default persistent trigger store, and
 [persistent tasks](#tasks);
 provide a persistent session store and artifact store with durable bytes
 separately. Persisting run records alone cannot retain agent transcripts
@@ -209,28 +209,28 @@ runs can resume.
 ## Tasks
 
 The engine's `taskStore` holds the workspace's tasks, which `observe`
-handlers receive the changes of. With `state` set and no `records`, the
+handlers receive the changes of. With `dataDir` set and no `records`, the
 `Engine` from `@foundry.sh/marbles/lib`
 keeps them in a Marbles database, opened at the first task call and
 closed by `dispose()`:
 
-- When `state` is the directory Marbles itself keeps the workspace at
-  `root` in (`<state root>/<workspace id>`, the id Marbles derives from
-  `root`, and `workspaceId` that id), it is the database of that state
-  root, `<state root>/marbles.db`: the tasks the CLI and the MCP server see
+- When `dataDir` is the directory Marbles itself keeps the workspace at
+  `root` in (`<rootDir>/<workspace id>`, the id Marbles derives from
+  `root`, and `workspaceId` that id), it is the database of that root
+  directory, `<rootDir>/marbles.db`: the tasks the CLI and the MCP server see
   for that workspace.
-- Otherwise it is a database of the engine's own, `<state>/marbles.db`.
+- Otherwise it is a database of the engine's own, `<dataDir>/marbles.db`.
 
 The database is made and migrated only by a process holding
 `locks/process` beside it: the engine takes it for that moment alone, or
 uses it when this process already holds it (a host that claimed its own
-`state` with `claimProcess`). When another process holds it, the engine
+`dataDir` with `claimProcess`). When another process holds it, the engine
 waits up to five seconds for the database to be current, and its first
-task call fails otherwise. Without `state` the
-tasks are in memory. A `tasks.json` an earlier Marbles left in `state` is
+task call fails otherwise. Without `dataDir` the
+tasks are in memory. A `tasks.json` an earlier Marbles left in `dataDir` is
 ignored.
 
-To keep tasks in memory even when `state` is set, pass
+To keep tasks in memory even when `dataDir` is set, pass
 `records: new MemoryWorkspaceRecords({ scope })` (where `scope` is the nonempty
 workspace ID).
 
@@ -262,7 +262,7 @@ Marbles bundles its Foundry dependencies, so import their classes from
 | `workspaces` | `Workspaces`, `directory`, `git`, `nodeObserver` | [Workspaces](https://github.com/Francois-Esquire/foundry/blob/main/packages/workspaces/README.md) |
 | `containers` | `createContainers`, `MemoryContainerStore` | [Sandbox](https://github.com/Francois-Esquire/foundry/blob/main/packages/sandbox/README.md) |
 | `artifacts` | `Artifacts`, `MemoryArtifactStore`, `JsonArtifactStore`, `blobFiles` | [Artifacts](https://github.com/Francois-Esquire/foundry/blob/main/packages/artifacts/README.md) |
-| `runs`, `triggers`, `automationStore`, `usageStore` | `MemoryRunStore`, `MemoryTriggerStore`, `MemoryAutomationStore`, `MemoryUsageStore` | Marbles' own stores; database-backed when `state` is set. |
+| `runs`, `triggers`, `automationStore`, `usageStore` | `MemoryRunStore`, `MemoryTriggerStore`, `MemoryAutomationStore`, `MemoryUsageStore` | Marbles' own stores; database-backed when `dataDir` is set. |
 
 Also exported from `@foundry.sh/marbles/lib`: `Catalog`, `collectCatalog`,
 `defineWorkspace`, `moduleSource`, `Tasks`, `MemoryTaskStore`, `TaskError`,

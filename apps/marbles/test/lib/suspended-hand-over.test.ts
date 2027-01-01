@@ -33,9 +33,9 @@ function generation(
   return startEngine({
     artifacts: openFeed(join(root, "feed"), { id: "ws", root }).artifacts,
     askable: true,
+    dataDir: join(root, "state"),
     print: (line) => lines.push(line),
     root,
-    state: join(root, "state"),
     ...options,
   }).then((engine) => {
     engines.push(engine);

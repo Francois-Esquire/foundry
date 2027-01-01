@@ -9,7 +9,7 @@ import { bindLaunch } from "./launch";
 export interface MockBindingOptions
   extends Pick<
     TestEngineOptions,
-    "executors" | "hold" | "live" | "root" | "sessions" | "state"
+    "dataDir" | "executors" | "hold" | "live" | "root" | "sessions"
   > {
   readonly log?: (line: string) => void;
 }

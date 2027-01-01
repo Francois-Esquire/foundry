@@ -8,12 +8,12 @@ import type {
 import type { Dialect } from "@foundry/prompts";
 import type { Account } from "@foundry/usage";
 import type { z } from "zod";
-import type { GuestDescriptor } from "~/lib/managers/cli-harnesses";
+import type { SandboxDescriptor } from "~/lib/managers/cli-harnesses";
 import {
   describeIssues,
   type ProviderEntryRecord,
 } from "~/lib/providers/store";
-import type { GuestDriver } from "~/lib/sandbox";
+import type { SandboxDriver } from "~/lib/sandbox";
 
 export type ProviderScope = "machine" | "workspace";
 
@@ -55,11 +55,11 @@ export interface Execution {
     context?: { readonly cwd?: string; readonly signal?: AbortSignal }
   ) => void | Promise<void>;
   readonly bin?: string;
-  readonly driver?: GuestDriver;
   readonly env: Readonly<Record<string, string>>;
-  readonly guest?: GuestDescriptor<unknown>;
   readonly harness: string;
   readonly localDriver?: LocalDriver;
+  readonly sandbox?: SandboxDescriptor<unknown>;
+  readonly sandboxDriver?: SandboxDriver;
 }
 
 export interface ProviderInstance {

@@ -1788,33 +1788,36 @@ describe("local driver and control-plane routing", () => {
         "handback to original account receives account B's intervening turn"
       ).toContain("User: intervening turn on account B");
 
-      const legacyGuestRef = await seedLegacyClaude("s-legacy-guest-to-host", {
-        answer: "legacy guest answer",
-        envId: "guest-vm-legacy",
-        nativeSessionId: "guest-legacy-native-id",
-        prompt: "legacy guest prompt",
-      });
+      const legacySandboxRef = await seedLegacyClaude(
+        "s-legacy-sandbox-to-host",
+        {
+          answer: "legacy sandbox answer",
+          envId: "sandbox-box-legacy",
+          nativeSessionId: "sandbox-legacy-native-id",
+          prompt: "legacy sandbox prompt",
+        }
+      );
       claudeInstance = "claude-inst-2";
-      const guestHandoffB = await manager.session(claudeAgent, {
+      const sandboxHandoffB = await manager.session(claudeAgent, {
         allowHandoff: true,
-        session: legacyGuestRef,
+        session: legacySandboxRef,
       });
-      await guestHandoffB.harness.close?.();
+      await sandboxHandoffB.harness.close?.();
 
       claudeInstance = "claude-inst-1";
       const hostAccountA = await manager.session(claudeAgent, {
         allowHandoff: true,
-        session: guestHandoffB.ref,
+        session: sandboxHandoffB.ref,
       });
-      await hostAccountA.generate("continue guest session on host");
+      await hostAccountA.generate("continue sandbox session on host");
       expect(
         seenClaude[7]?.nativeSessionId,
-        "host open never adopts quarantined guest legacy native id"
+        "host open never adopts quarantined sandbox legacy native id"
       ).toBeUndefined();
       expect(
         String(seenClaude[7]?.input),
-        "host open receives durable transcript handoff from guest session"
-      ).toContain("User: legacy guest prompt");
+        "host open receives durable transcript handoff from sandbox session"
+      ).toContain("User: legacy sandbox prompt");
     } finally {
       await manager.close();
     }

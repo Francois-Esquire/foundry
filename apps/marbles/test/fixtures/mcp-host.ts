@@ -16,14 +16,14 @@ const [source] = process.argv.slice(2);
 if (source === undefined || process.env.FOUNDRY_ROOT === undefined) {
   throw new Error("usage: FOUNDRY_ROOT=<dir> bun mcp-host.ts <source>");
 }
-const { artifacts, state } = layout();
+const { artifacts, rootDir } = layout();
 const host = await hostWorkspace({
   artifacts,
   askable: false,
   directory: process.cwd(),
   print: (line) => process.stderr.write(`${line}\n`),
+  rootDir,
   source,
-  state,
 });
 
 const summary: WorkspaceSummary = {

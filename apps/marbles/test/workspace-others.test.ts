@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { initializeDatabase } from "~/database/open";
 import { marblesMonitorStates } from "~/database/tables";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 import { otherWorkspaces } from "~/workspace/others";
 import { seedWorkspace } from "./helpers/registry";
 import { seedRuns, seedSchedules } from "./helpers/stored-runs";
@@ -46,7 +46,7 @@ async function machine() {
 describe("other workspaces on the dashboard", () => {
   it("lists another workspace's runs and triggers, each carrying its owner", async () => {
     const state = await machine();
-    const opened = await initializeDatabase(stateDatabase(state));
+    const opened = await initializeDatabase(databasePath(state));
     try {
       const { database } = opened;
       await database.insert(marblesMonitorStates).values({
@@ -98,7 +98,7 @@ describe("other workspaces on the dashboard", () => {
         status: "complete" as const,
       }))
     );
-    const opened = await initializeDatabase(stateDatabase(state));
+    const opened = await initializeDatabase(databasePath(state));
     try {
       const { runs } = await otherWorkspaces({
         database: opened.database,
@@ -113,7 +113,7 @@ describe("other workspaces on the dashboard", () => {
   it("shows a monitor whose launch waits before any of its runs ended, as a monitor", async () => {
     const state = await machine();
     await seedSchedules(state, "ws2", [{ key: "first", kind: "monitor" }]);
-    const opened = await initializeDatabase(stateDatabase(state));
+    const opened = await initializeDatabase(databasePath(state));
     try {
       const { database } = opened;
       await database.insert(marblesMonitorStates).values({
@@ -156,11 +156,11 @@ describe("other workspaces on the dashboard", () => {
       { key: "linked-watch", kind: "monitor", label: "linked docs" },
     ]);
     symlinkSync(outside, join(state, "ws-linked"));
-    const opened = await initializeDatabase(stateDatabase(state));
+    const opened = await initializeDatabase(databasePath(state));
     try {
       const { runs, triggers } = await otherWorkspaces({
         database: opened.database,
-        state,
+        rootDir: state,
         workspace: "ws1",
       })(Date.now());
       expect(runs.map((run) => run.id)).toEqual(["rn-newer", "rn-two"]);

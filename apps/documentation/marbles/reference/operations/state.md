@@ -12,13 +12,14 @@ session transcripts use [Agents](https://github.com/Francois-Esquire/foundry/blo
 and reports and versioned outputs use [Artifacts](https://github.com/Francois-Esquire/foundry/blob/main/packages/artifacts/README.md).
 Marbles chooses their local stores and connects their identities.
 
-The default state root is `~/.foundry/marbles`; `FOUNDRY_ROOT` moves the
-whole home, and nothing moves on its own. The root holds the files of
-the Marbles process, the one daemon for this machine, and one directory per
-workspace: the project root above `.foundry/marbles`, named by the first
-twelve hex digits of the SHA-256 of its canonical path. The Marbles
-database, `marbles.db` at the state root, is the registry of every
-workspace this machine has run, and says which of them the process hosts.
+The default root directory is `~/.foundry/marbles` under the base directory
+(`~/.foundry` by default; `FOUNDRY_ROOT` moves the base directory, and nothing
+moves on its own). The root directory holds the files of the Marbles process,
+the one daemon for this machine, and one workspace data directory per
+workspace: the workspace root above `.foundry/marbles`, named by the first
+twelve hex digits of the SHA-256 of its canonical path. The Marbles database,
+`marbles.db` at the root directory, is the registry of every workspace this
+machine has run, and says which of them the process hosts.
 
 ```text
 ~/.foundry/marbles/
@@ -47,10 +48,10 @@ workspace this machine has run, and says which of them the process hosts.
   settings.json           global dashboard preferences (the theme), shared by
                           every workspace; the one file meant to be edited by hand
   output/<runId>.jsonl    append-only output for marbles watch
-  <workspace-id>/         one directory per workspace, below
+  <workspace-id>/         one workspace data directory per workspace, below
 ```
 
-Recovery records sit beside the state root, in
+Recovery records sit beside the root directory, in
 `~/.foundry/processes/<pid>.json`: what Foundry processes started and is
 still running, with the process that started it, so a start after a crash
 stops what an engine that is gone left behind.
@@ -66,9 +67,9 @@ stops what an engine that is gone left behind.
 ```
 
 Files an earlier Marbles kept here and the database now holds
-(`providers.json` and `identity.key` at the root; `agent-grants.json`,
+(`providers.json` and `identity.key` at the root directory; `agent-grants.json`,
 `agent-approvals.json`, `harness-activities/`, `locks/tasks` and
-`locks/providers` in a workspace's directory) are ignored, not imported,
+`locks/providers` in a workspace's data directory) are ignored, not imported,
 and left as they are.
 
 ### Agent identity
@@ -96,8 +97,8 @@ its existing spelling and records the authoring folder or single-module path.
 A workspace is recorded in the database when it is attached to the Marbles
 process (`marbles`, `marbles start`, or `marbles trigger`), which sets
 `hosted: true`, and by a program that hosts it itself; `list`, `workspaces`,
-`sessions`, `watch`, and task reads leave an empty state root empty. Only a process holding `locks/process` at the state
-root creates the database and applies the migrations its Marbles ships:
+`sessions`, `watch`, and task reads leave an empty root directory empty. Only a process holding `locks/process` at the root
+directory creates the database and applies the migrations its Marbles ships:
 the Marbles process, which holds it while it runs, or another writer of a
 workspace's state, which takes it only while it makes the database
 current: a program hosting a workspace itself, as it starts, and a task
@@ -126,7 +127,7 @@ refused commit is rolled back. `hosted` goes back to `false` when
 A workspace's tasks live in the Marbles database, scoped by the workspace
 id, with each change they commit, written in the same transaction, and the
 record of which observers completed it. Detaching a workspace keeps them.
-A `tasks.json` left in a workspace's directory by an earlier Marbles is
+A `tasks.json` left in a workspace's data directory by an earlier Marbles is
 ignored, not imported, and left as it is, like the other JSON state the
 database replaced.
 
@@ -189,7 +190,7 @@ refused write is printed and dropped. A host that declares no observer never
 holds the delivery claim.
 
 An engine without the host's database records only what it keeps there:
-one that opens its own for a state dir records its tasks, Runs and
+one that opens its own for a data directory records its tasks, Runs and
 sessions, not its artifacts, containers or catalogue, which it keeps in
 memory. It says at start which
 observers it hands nothing.
@@ -216,7 +217,7 @@ write raises in the same transaction. A message moved to another session raises
 both. A session row starts when its record is put, even if messages were written
 under its id first. Usage recovery, `marbles sessions` and `status` list a
 workspace's sessions from `agent_sessions`. Detaching a workspace keeps them. A `sessions/` directory left
-in a workspace's directory by an earlier Marbles is ignored, not imported,
+in a workspace's data directory by an earlier Marbles is ignored, not imported,
 and left as it is, like `tasks.json`. Its sessions behave as if their files
 had been removed: they are not listed; a session a suspended run or a host
 recorded before starts afresh under its id, without its history; a
@@ -299,7 +300,7 @@ What Marbles keeps in each Run's checkpoint (`queue_runs`) contains:
 
 Declared artifacts and feed entries are records in the Marbles database,
 scoped by workspace id; their bytes live outside the per-workspace
-directories, in the artifact store under the Foundry home
+data directories, in the artifact store under the base directory
 (`~/.foundry/artifacts`):
 
 ```text
@@ -323,7 +324,7 @@ resource listings (`runs`, `sessions`, `artifacts`, `sandboxes`)
 and the dashboard read a workspace's view: what it owns and what is shared
 with it, or with `--all` (the dashboard's `g`, the Feed's "All
 workspaces") every workspace's. Neither shows another workspace's
-resources while that workspace's state directory under the state root is
+resources while that workspace's data directory under the root directory is
 a link. On the dashboard this workspace's runs and
 triggers are live, from its engine; another workspace's are read from the
 database at most every two seconds, its triggers from their schedules, cursors and latest occurrences
@@ -491,8 +492,8 @@ they target the same workflow.
 ### Lock ownership and repair
 
 The one lock left on disk, `locks/process`, the claim of the Marbles
-process on the state root and of a program hosting a workspace itself on
-that workspace's directory,
+process on the root directory and of a program hosting a workspace itself on
+that workspace's data directory,
 is a file created exclusively with mode `0o600` that holds the owner's
 pid; every other claim is a row of the Marbles database:
 

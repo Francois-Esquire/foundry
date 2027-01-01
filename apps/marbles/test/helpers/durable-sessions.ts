@@ -3,14 +3,14 @@ import { onTestFinished } from "vitest";
 import { openWorkspaceDatabase } from "~/database/managed";
 import type { StoreDatabase } from "~/database/open";
 import { writeDatabase } from "~/database/open";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 import type { ListedSessionStore } from "~/lib/usage/evidence";
 
 export function durableSessions(
   state: string,
   scope = "test"
 ): ListedSessionStore {
-  const opened = openWorkspaceDatabase({ state, workspaceId: scope });
+  const opened = openWorkspaceDatabase({ rootDir: state, workspaceId: scope });
   onTestFinished(() => opened.close());
   return opened.sessions;
 }
@@ -19,7 +19,7 @@ export function transcriptOf(state: string, sessionId: string, scope = "test") {
   const at = sql`scope = ${scope} AND session_id = ${sessionId}`;
   let kept: { id: string; parts: string }[] | undefined;
   const write = (work: (database: StoreDatabase) => Promise<unknown>) =>
-    writeDatabase(stateDatabase(state), work);
+    writeDatabase(databasePath(state), work);
   return {
     damage: () =>
       write(async (database) => {

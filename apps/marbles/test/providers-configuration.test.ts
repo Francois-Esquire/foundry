@@ -9,8 +9,8 @@ import { Catalog } from "~/authoring/catalog";
 import { defineConfig } from "~/authoring/config";
 import { defineProvider } from "~/authoring/providers";
 import { environmentSnapshot } from "~/host/environment";
-import { GUEST_HARNESSES } from "~/host/guest/credentials";
-import { prepareGuest } from "~/host/guest/prepare";
+import { SANDBOX_HARNESSES } from "~/host/sandbox/credentials";
+import { prepareSandbox } from "~/host/sandbox/prepare";
 import type {
   ProviderConfigurationOptions,
   ScopedRecord,
@@ -1805,8 +1805,8 @@ it("keeps Pi's configured default with a supplied catalog", async () => {
   }
 });
 
-it("opens Pi guest sessions with the selected key or saved Pi account", async () => {
-  const root = mkdtempSync(join(tmpdir(), "pi-guest-accounts-"));
+it("opens Pi sandbox sessions with the selected key or saved Pi account", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pi-sandbox-accounts-"));
   const binPath = join(root, "pi");
   writeFileSync(
     binPath,
@@ -1842,15 +1842,15 @@ console.log(JSON.parse(readFileSync(join(process.env.PI_CODING_AGENT_DIR, "auth.
     models,
     providers,
     root,
-    sandboxGuest: {
-      guests: GUEST_HARNESSES,
-      prepareGuest: async (box, options) => {
-        const guest = await prepareGuest(box, {
+    sandboxSetup: {
+      descriptors: SANDBOX_HARNESSES,
+      prepareSandbox: async (box, options) => {
+        const prepared = await prepareSandbox(box, {
           ...options,
           preinstalledExecutable: "/opt/foundry/pi/pi",
         });
-        keys.push(guest.environment.FOUNDRY_PI_API_KEY);
-        return guest;
+        keys.push(prepared.environment.FOUNDRY_PI_API_KEY);
+        return prepared;
       },
     },
   });

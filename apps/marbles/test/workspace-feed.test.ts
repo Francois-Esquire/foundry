@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { artifactBlobs } from "~/database/local-artifacts";
 import type { StoreDatabase } from "~/database/open";
 import { initializeDatabase } from "~/database/open";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 import { feedPublisher } from "~/lib/feed";
 import { feedReader } from "~/lib/feed/read";
 import { ALL_WORKSPACES, scopedFeed } from "~/tui/state/feed-model";
@@ -55,7 +55,7 @@ describe("the workspace feed", () => {
         root: `/repo/${id}`,
       });
     }
-    const opened = await initializeDatabase(stateDatabase(state));
+    const opened = await initializeDatabase(databasePath(state));
     try {
       const { database } = opened;
       await post(database, artifacts, "ws1", "mine");
@@ -64,7 +64,7 @@ describe("the workspace feed", () => {
         artifacts,
         database,
         own: feedReader(manager(database, artifacts, "ws1")),
-        state,
+        rootDir: state,
         workspace: "ws1",
       });
       let clock = Date.now();

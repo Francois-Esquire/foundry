@@ -376,9 +376,9 @@ it("after a restart, a malformed leaf in a run's document makes that run's, its 
     const otherStep = step("other").do(() => "no agents here");
     const durable = (collect = [reviewer, priced, otherStep]) => ({
       collect,
+      dataDir: state,
       print: () => undefined,
       sessions: durableSessions(state),
-      state,
     });
     const first = await startEngine(durable());
     const launched = await first.launch("priced", {});

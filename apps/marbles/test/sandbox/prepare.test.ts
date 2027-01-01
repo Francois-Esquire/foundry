@@ -3,11 +3,11 @@ import { createHash } from "node:crypto";
 import { readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { GUEST_HARNESSES, guestAuth } from "~/host/guest/credentials";
-import { guestArtifact, prepareGuest } from "~/host/guest/prepare";
+import { SANDBOX_HARNESSES, sandboxAuth } from "~/host/sandbox/credentials";
+import { prepareSandbox, sandboxArtifact } from "~/host/sandbox/prepare";
 import {
   CLI_HARNESSES,
-  type GuestDescriptor,
+  type SandboxDescriptor,
   TRANSPORT_TRUST_ENVIRONMENT,
 } from "~/lib/managers/cli-harnesses";
 import {
@@ -21,17 +21,17 @@ interface TokenAuth {
   readonly token: string;
 }
 type TokenDescriptorOverrides = Partial<
-  Omit<GuestDescriptor<TokenAuth>, "artifact" | "env" | "stateDir">
+  Omit<SandboxDescriptor<TokenAuth>, "artifact" | "env" | "stateDir">
 > & {
-  readonly artifact?: GuestDescriptor<TokenAuth>["artifact"];
+  readonly artifact?: SandboxDescriptor<TokenAuth>["artifact"];
   readonly prebakedExecutable?: string;
-  readonly provisioning?: GuestDescriptor<TokenAuth>["provisioning"];
+  readonly provisioning?: SandboxDescriptor<TokenAuth>["provisioning"];
 };
 
 function tokenDescriptor(
   name: string,
   overrides: TokenDescriptorOverrides
-): GuestDescriptor<TokenAuth> {
+): SandboxDescriptor<TokenAuth> {
   const upper = name.toUpperCase().replaceAll("-", "_");
   return {
     env: (state: string, auth: TokenAuth) => ({
@@ -41,12 +41,12 @@ function tokenDescriptor(
     reservedEnvironment: [`${upper}_TOKEN`],
     stateDir: name,
     ...overrides,
-  } as GuestDescriptor<TokenAuth>;
+  } as SandboxDescriptor<TokenAuth>;
 }
 
-describe("guest CLI preparation", () => {
+describe("sandbox CLI preparation", () => {
   it("pins the SDK paired native binaries for both Linux architectures", () => {
-    expect(guestArtifact("pi", "aarch64")).toMatchObject({
+    expect(sandboxArtifact("pi", "aarch64")).toMatchObject({
       archive: {
         sha256:
           "7fd2ea14fca390ebf9f47438baaef07c4b3d13db7cc8e459831118391b7ea65b",
@@ -55,11 +55,11 @@ describe("guest CLI preparation", () => {
       executable: "/opt/foundry/pi/pi",
       version: "1.3.0",
     });
-    expect(guestArtifact("pi", "x86_64").archive).toMatchObject({
+    expect(sandboxArtifact("pi", "x86_64").archive).toMatchObject({
       sha256:
         "24f5be328b66d4da36876296989501974f43ab8434fbb57c35c523a3ea505ded",
     });
-    expect(guestArtifact("claude-code", "aarch64\n")).toMatchObject({
+    expect(sandboxArtifact("claude-code", "aarch64\n")).toMatchObject({
       executable: "/opt/foundry/bin/claude",
       files: [
         {
@@ -71,7 +71,7 @@ describe("guest CLI preparation", () => {
       packageName: "@anthropic-ai/claude-agent-sdk-linux-arm64",
       version: "0.3.330",
     });
-    const codex = guestArtifact("codex", "x86_64");
+    const codex = sandboxArtifact("codex", "x86_64");
     expect(codex).toMatchObject({
       executable: "/opt/foundry/bin/codex",
       packageName: "@openai/codex",
@@ -91,14 +91,14 @@ describe("guest CLI preparation", () => {
       codex.files.some((file) => file.member.includes("zsh")),
       "0.166.0 omits removed zsh member"
     ).toBe(false);
-    expect(guestArtifact("codex", "aarch64").files[0]?.member).toBe(
+    expect(sandboxArtifact("codex", "aarch64").files[0]?.member).toBe(
       "package/vendor/aarch64-unknown-linux-musl/bin/codex"
     );
-    expect(() => guestArtifact("codex", "unknown")).toThrow(
-      "Unsupported guest architecture"
+    expect(() => sandboxArtifact("codex", "unknown")).toThrow(
+      "Unsupported sandbox architecture"
     );
-    expect(() => guestArtifact("codex", "constructor")).toThrow(
-      "Unsupported guest architecture"
+    expect(() => sandboxArtifact("codex", "constructor")).toThrow(
+      "Unsupported sandbox architecture"
     );
   });
 
@@ -130,15 +130,15 @@ describe("guest CLI preparation", () => {
         const download = vi.fn(async () => ({
           "/opt/foundry/bin/claude": new Uint8Array([1, 2, 3]),
         }));
-        const first = await prepareGuest(container, {
+        const first = await prepareSandbox(container, {
           auth: { apiKey: "key-first", kind: "apiKey" },
           download,
           harness: "claude-code",
           sessionId: "first",
           signal,
         });
-        const second = await prepareGuest(container, {
-          auth: await guestAuth("claude-code", {
+        const second = await prepareSandbox(container, {
+          auth: await sandboxAuth("claude-code", {
             apiKey: "key-second",
             env: {
               ANTHROPIC_API_KEY: "instance-key",
@@ -151,7 +151,7 @@ describe("guest CLI preparation", () => {
           signal,
         });
         expect(download).toHaveBeenCalledTimes(1);
-        const codex = await prepareGuest(container, {
+        const codex = await prepareSandbox(container, {
           auth: { apiKey: "codex-key", kind: "apiKey" },
           harness: "codex",
           preinstalledExecutable: "/opt/foundry/bin/codex",
@@ -222,25 +222,25 @@ describe("guest CLI preparation", () => {
             reservedEnvironment: ["AGY_TOKEN"],
           });
         const agyDescriptor = makeAgy("agy");
-        expect(guestArtifact(agyDescriptor, "x86_64")).toMatchObject({
+        expect(sandboxArtifact(agyDescriptor, "x86_64")).toMatchObject({
           executable: "/opt/foundry/bin/agy",
           version: "1.2.3",
         });
         const agyDownload = vi.fn(async () => ({
           "/opt/foundry/bin/agy": new Uint8Array([9, 8, 7]),
         }));
-        const agyFirst = await prepareGuest(agyContainer, {
+        const agyFirst = await prepareSandbox(agyContainer, {
           auth: { token: "agy-secret-1" },
+          descriptor: agyDescriptor,
           download: agyDownload,
-          guest: agyDescriptor,
           harness: "agy",
           sessionId: "agy-sess-1",
           signal,
         });
-        const agySecond = await prepareGuest(agyContainer, {
+        const agySecond = await prepareSandbox(agyContainer, {
           auth: { token: "agy-secret-2" },
+          descriptor: agyDescriptor,
           download: agyDownload,
-          guest: agyDescriptor,
           harness: "agy",
           sessionId: "agy-sess-2",
           signal,
@@ -260,10 +260,10 @@ describe("guest CLI preparation", () => {
         const altAgyDownload = vi.fn(async () => ({
           "/opt/foundry/bin/agy-alt": new Uint8Array([4, 5, 6]),
         }));
-        const agyAlt = await prepareGuest(agyContainer, {
+        const agyAlt = await prepareSandbox(agyContainer, {
           auth: { token: "agy-alt-secret" },
+          descriptor: makeAgy("agy-alt"),
           download: altAgyDownload,
-          guest: makeAgy("agy-alt"),
           harness: "agy",
           sessionId: "agy-alt-sess",
           signal,
@@ -276,36 +276,36 @@ describe("guest CLI preparation", () => {
         expect(agyAlt.environment.AGY_ALT_HOME).toContain("/agy-alt");
 
         await expect(
-          prepareGuest(agyContainer, {
+          prepareSandbox(agyContainer, {
             auth: { token: "x" },
-            guest: { ...agyDescriptor, stateDir: "../escape" },
+            descriptor: { ...agyDescriptor, stateDir: "../escape" },
             harness: "agy",
             sessionId: "bad-state",
             signal,
           }),
-          "rejects escaping guest stateDir"
-        ).rejects.toThrow("Invalid guest state directory");
+          "rejects escaping sandbox stateDir"
+        ).rejects.toThrow("Invalid sandbox state directory");
 
-        const checkGuestAuthTyping = () =>
-          prepareGuest(agyContainer, {
-            // @ts-expect-error Codex guest descriptor does not accept Claude OAuth credentials.
+        const checkSandboxAuthTyping = () =>
+          prepareSandbox(agyContainer, {
+            // @ts-expect-error Codex sandbox descriptor does not accept Claude OAuth credentials.
             auth: { kind: "oauth", token: "wrong-kind" },
-            guest: GUEST_HARNESSES.codex,
+            descriptor: SANDBOX_HARNESSES.codex,
             harness: "codex",
             sessionId: "bad-type",
             signal,
           });
-        expect(typeof checkGuestAuthTyping).toBe("function");
+        expect(typeof checkSandboxAuthTyping).toBe("function");
 
         await expect(
-          prepareGuest(agyContainer, {
+          prepareSandbox(agyContainer, {
             auth: { token: "x" },
             harness: "unknown-acp",
             sessionId: "missing-desc",
             signal,
           }),
-          "rejects unknown harness without guest descriptor"
-        ).rejects.toThrow("requires a guest descriptor");
+          "rejects unknown harness without sandbox descriptor"
+        ).rejects.toThrow("requires a sandbox descriptor");
       }
     );
   });
@@ -404,20 +404,20 @@ describe("guest CLI preparation", () => {
           });
 
           expect(TRANSPORT_TRUST_ENVIRONMENT).toContain("HTTPS_PROXY");
-          expect(() => guestArtifact(prebakedDescriptor, "x86_64")).toThrow(
+          expect(() => sandboxArtifact(prebakedDescriptor, "x86_64")).toThrow(
             "does not define an artifact"
           );
 
-          const first = await prepareGuest(container, {
+          const first = await prepareSandbox(container, {
             auth: { token: "tok-1" },
-            guest: prebakedDescriptor,
+            descriptor: prebakedDescriptor,
             harness: "hermes",
             sessionId: "s-1",
             signal,
           });
-          const second = await prepareGuest(container, {
+          const second = await prepareSandbox(container, {
             auth: { token: "tok-2" },
-            guest: prebakedDescriptor,
+            descriptor: prebakedDescriptor,
             harness: "hermes",
             sessionId: "s-2",
             signal,
@@ -445,9 +445,9 @@ describe("guest CLI preparation", () => {
 
           binaryPresent = false;
           await expect(
-            prepareGuest(container, {
+            prepareSandbox(container, {
               auth: { token: "tok-3" },
-              guest: { ...prebakedDescriptor },
+              descriptor: { ...prebakedDescriptor },
               harness: "hermes",
               sessionId: "s-3",
               signal,
@@ -457,9 +457,9 @@ describe("guest CLI preparation", () => {
 
           binaryPresent = true;
           versionOutput = "hermes v2.4.0";
-          const vPrefixed = await prepareGuest(container, {
+          const vPrefixed = await prepareSandbox(container, {
             auth: { token: "tok-v" },
-            guest: { ...prebakedDescriptor },
+            descriptor: { ...prebakedDescriptor },
             harness: "hermes",
             sessionId: "s-v",
             signal,
@@ -476,9 +476,9 @@ describe("guest CLI preparation", () => {
           ]) {
             versionOutput = badVersion;
             await expect(
-              prepareGuest(container, {
+              prepareSandbox(container, {
                 auth: { token: "tok-4" },
-                guest: { ...prebakedDescriptor },
+                descriptor: { ...prebakedDescriptor },
                 harness: "hermes",
                 sessionId: `s-bad-${badVersion}`,
                 signal,
@@ -488,9 +488,9 @@ describe("guest CLI preparation", () => {
           }
 
           await expect(
-            prepareGuest(container, {
+            prepareSandbox(container, {
               auth: { token: "tok-5" },
-              guest: {
+              descriptor: {
                 ...prebakedDescriptor,
                 prebakedExecutable: "relative/hermes",
               },
@@ -499,12 +499,12 @@ describe("guest CLI preparation", () => {
               signal,
             }),
             "rejects non-absolute prebakedExecutable"
-          ).rejects.toThrow("Invalid guest executable path");
+          ).rejects.toThrow("Invalid sandbox executable path");
 
           await expect(
-            prepareGuest(container, {
+            prepareSandbox(container, {
               auth: { token: "tok-6" },
-              guest: prebakedDescriptor,
+              descriptor: prebakedDescriptor,
               harness: "hermes",
               provisioning: "upload",
               sessionId: "s-6",
@@ -514,9 +514,9 @@ describe("guest CLI preparation", () => {
           ).rejects.toThrow("requires an artifact builder");
 
           await expect(
-            prepareGuest(container, {
+            prepareSandbox(container, {
               auth: { token: "tok-dir" },
-              guest: tokenDescriptor("dir-only", {
+              descriptor: tokenDescriptor("dir-only", {
                 prebakedExecutable: "/usr/local/bin/dir-only",
                 provisioning: "prebaked",
               }),
@@ -527,9 +527,9 @@ describe("guest CLI preparation", () => {
             "rejects directory path even when expectedVersion is omitted"
           ).rejects.toThrow("regular file required");
 
-          const symlinkPrepared = await prepareGuest(container, {
+          const symlinkPrepared = await prepareSandbox(container, {
             auth: { token: "tok-link" },
-            guest: tokenDescriptor("link", {
+            descriptor: tokenDescriptor("link", {
               prebakedExecutable: "/usr/local/bin/hermes-link",
               provisioning: "prebaked",
             }),
@@ -543,15 +543,18 @@ describe("guest CLI preparation", () => {
           ).toBe("/usr/local/bin/hermes-link");
 
           await expect(
-            prepareGuest(container, {
+            prepareSandbox(container, {
               auth: { apiKey: "k", kind: "apiKey" },
-              guest: prebakedDescriptor as unknown as GuestDescriptor<unknown>,
+              descriptor:
+                prebakedDescriptor as unknown as SandboxDescriptor<unknown>,
               harness: "codex",
               sessionId: "s-foreign-builtin",
               signal,
             }),
-            "rejects pairing a built-in harness with a foreign guest descriptor"
-          ).rejects.toThrow("cannot be paired with a foreign guest descriptor");
+            "rejects pairing a built-in harness with a foreign sandbox descriptor"
+          ).rejects.toThrow(
+            "cannot be paired with a foreign sandbox descriptor"
+          );
 
           const sharedPrebaked = tokenDescriptor("shared", {
             expectedVersion: "2.0.0",
@@ -560,9 +563,9 @@ describe("guest CLI preparation", () => {
           });
           expect(
             (
-              await prepareGuest(container, {
+              await prepareSandbox(container, {
                 auth: { token: "t1" },
-                guest: sharedPrebaked,
+                descriptor: sharedPrebaked,
                 harness: "shared-a",
                 sessionId: "shared-1",
                 signal,
@@ -596,21 +599,21 @@ describe("guest CLI preparation", () => {
               expectedVersion: version,
             });
 
-          await prepareGuest(container, {
+          await prepareSandbox(container, {
             auth: { token: "t2" },
+            descriptor: makeOverwriter("shared-b", "9.9.9"),
             download: async () => {
               sharedVersion = "9.9.9";
               return { "/opt/foundry/bin/shared": new Uint8Array([9, 9, 9]) };
             },
-            guest: makeOverwriter("shared-b", "9.9.9"),
             harness: "shared-b",
             sessionId: "shared-2",
             signal,
           });
           await expect(
-            prepareGuest(container, {
+            prepareSandbox(container, {
               auth: { token: "t3" },
-              guest: sharedPrebaked,
+              descriptor: sharedPrebaked,
               harness: "shared-a",
               sessionId: "shared-3",
               signal,
@@ -643,9 +646,9 @@ describe("guest CLI preparation", () => {
           };
           expect(
             (
-              await prepareGuest(partialContainer, {
+              await prepareSandbox(partialContainer, {
                 auth: { token: "p1" },
-                guest: sharedPrebaked,
+                descriptor: sharedPrebaked,
                 harness: "shared-a",
                 sessionId: "shared-partial-1",
                 signal,
@@ -662,19 +665,19 @@ describe("guest CLI preparation", () => {
             throw new Error("companion file copy failed mid-batch");
           };
           await expect(
-            prepareGuest(partialContainer, {
+            prepareSandbox(partialContainer, {
               auth: { token: "p2" },
-              download: async () => ({
-                "/opt/foundry/bin/companion.dat": new Uint8Array([1]),
-                "/opt/foundry/bin/shared": new Uint8Array([8, 8, 8]),
-              }),
-              guest: makeOverwriter("shared-p", "8.8.8", [
+              descriptor: makeOverwriter("shared-p", "8.8.8", [
                 {
                   executable: false,
                   member: "companion.dat",
                   path: "/opt/foundry/bin/companion.dat",
                 },
               ]),
+              download: async () => ({
+                "/opt/foundry/bin/companion.dat": new Uint8Array([1]),
+                "/opt/foundry/bin/shared": new Uint8Array([8, 8, 8]),
+              }),
               harness: "shared-partial",
               sessionId: "shared-partial-2",
               signal,
@@ -682,9 +685,9 @@ describe("guest CLI preparation", () => {
             "mid-batch copyIn failure propagates original transfer error"
           ).rejects.toThrow("companion file copy failed mid-batch");
           await expect(
-            prepareGuest(partialContainer, {
+            prepareSandbox(partialContainer, {
               auth: { token: "p3" },
-              guest: sharedPrebaked,
+              descriptor: sharedPrebaked,
               harness: "shared-a",
               sessionId: "shared-partial-3",
               signal,
@@ -702,20 +705,20 @@ describe("guest CLI preparation", () => {
             await container.files.copyIn(files);
             sharedVersion = "7.7.7";
           };
-          const uploadTask = prepareGuest(partialContainer, {
+          const uploadTask = prepareSandbox(partialContainer, {
             auth: { token: "c1" },
+            descriptor: makeOverwriter("shared-c", "7.7.7"),
             download: async () => ({
               "/opt/foundry/bin/shared": new Uint8Array([7, 7, 7]),
             }),
-            guest: makeOverwriter("shared-c", "7.7.7"),
             harness: "shared-concurrent",
             sessionId: "shared-concurrent-1",
             signal,
           });
           await uploadEntered.promise;
-          await prepareGuest(partialContainer, {
+          await prepareSandbox(partialContainer, {
             auth: { token: "c2" },
-            guest: sharedPrebaked,
+            descriptor: sharedPrebaked,
             harness: "shared-a",
             sessionId: "shared-concurrent-2",
             signal,
@@ -723,9 +726,9 @@ describe("guest CLI preparation", () => {
           releaseUpload.resolve();
           await uploadTask;
           await expect(
-            prepareGuest(partialContainer, {
+            prepareSandbox(partialContainer, {
               auth: { token: "c3" },
-              guest: sharedPrebaked,
+              descriptor: sharedPrebaked,
               harness: "shared-a",
               sessionId: "shared-concurrent-3",
               signal,
@@ -796,9 +799,9 @@ describe("guest CLI preparation", () => {
             ["archive-sha512-sri", { sha512: sha512Sri, url }],
             ["archive-sha256", { sha256: sha256Hex.toUpperCase(), url }],
           ] as const) {
-            const res = await prepareGuest(archiveContainer, {
+            const res = await prepareSandbox(archiveContainer, {
               auth: { token: harness },
-              guest: makeArchiveDescriptor(archive),
+              descriptor: makeArchiveDescriptor(archive),
               harness,
               sessionId: harness,
               signal,
@@ -807,9 +810,12 @@ describe("guest CLI preparation", () => {
           }
 
           await expect(
-            prepareGuest(archiveContainer, {
+            prepareSandbox(archiveContainer, {
               auth: { token: "k4" },
-              guest: makeArchiveDescriptor({ sha512: "0".repeat(128), url }),
+              descriptor: makeArchiveDescriptor({
+                sha512: "0".repeat(128),
+                url,
+              }),
               harness: "archive-sha512-mismatch",
               sessionId: "a-4",
               signal,
@@ -818,9 +824,9 @@ describe("guest CLI preparation", () => {
           ).rejects.toThrow("integrity check failed");
 
           await expect(
-            prepareGuest(archiveContainer, {
+            prepareSandbox(archiveContainer, {
               auth: { token: "k5" },
-              guest: makeArchiveDescriptor({
+              descriptor: makeArchiveDescriptor({
                 sha512: "not-a-valid-digest",
                 url,
               }),
@@ -832,9 +838,9 @@ describe("guest CLI preparation", () => {
           ).rejects.toThrow("sha512 checksum is invalid");
 
           await expect(
-            prepareGuest(archiveContainer, {
+            prepareSandbox(archiveContainer, {
               auth: { token: "k6" },
-              guest: makeArchiveDescriptor(
+              descriptor: makeArchiveDescriptor(
                 {
                   sha512: sha512Hex,
                   url: "https://releases.example.com/cli-evil/cli-x64.tar.gz",
@@ -856,9 +862,9 @@ describe("guest CLI preparation", () => {
             "dir/../cli",
           ]) {
             await expect(
-              prepareGuest(archiveContainer, {
+              prepareSandbox(archiveContainer, {
                 auth: { token: `bad-${badMember}` },
-                guest: tokenDescriptor("bad-member", {
+                descriptor: tokenDescriptor("bad-member", {
                   artifact: () => ({
                     archive: { sha512: sha512Hex, url },
                     executable: "/opt/foundry/bin/archive-cli",
@@ -910,9 +916,9 @@ describe("guest CLI preparation", () => {
             async () => new Response(symlinkTarBytes, { status: 200 })
           );
           await expect(
-            prepareGuest(archiveContainer, {
+            prepareSandbox(archiveContainer, {
               auth: { token: "k7" },
-              guest: makeArchiveDescriptor({
+              descriptor: makeArchiveDescriptor({
                 sha512: symlinkSha512,
                 url,
               }),
@@ -931,9 +937,9 @@ describe("guest CLI preparation", () => {
             "../1.0.0",
           ]) {
             await expect(
-              prepareGuest(archiveContainer, {
+              prepareSandbox(archiveContainer, {
                 auth: { token: `ver-${badVersion}` },
-                guest: tokenDescriptor("bad-version", {
+                descriptor: tokenDescriptor("bad-version", {
                   artifact: () => ({
                     executable: "/opt/foundry/bin/archive-cli",
                     files: [
@@ -978,9 +984,9 @@ describe("guest CLI preparation", () => {
               { headers: { "content-type": "application/json" }, status: 200 }
             );
           });
-          await prepareGuest(archiveContainer, {
+          await prepareSandbox(archiveContainer, {
             auth: { token: "k8" },
-            guest: tokenDescriptor("encoded-version", {
+            descriptor: tokenDescriptor("encoded-version", {
               artifact: () => ({
                 executable: "/opt/foundry/bin/archive-cli",
                 files: [
@@ -1014,7 +1020,7 @@ describe("guest CLI preparation", () => {
   });
 });
 
-describe("guest environments", () => {
+describe("sandbox environments", () => {
   it("sends each harness only its own credential", () => {
     expect(
       CLI_HARNESSES.pi.env("/state", { apiKey: "pi-key", kind: "apiKey" })
@@ -1045,29 +1051,29 @@ describe("guest environments", () => {
   });
 });
 
-describe("guest authentication", () => {
+describe("sandbox authentication", () => {
   it("prefers the session's key and refuses a blank credential", async () => {
     for (const [harness, variable] of [
       ["claude-code", "ANTHROPIC_BASE_URL"],
       ["codex", "OPENAI_BASE_URL"],
     ] as const) {
       await expect(
-        guestAuth(harness, { env: { [variable]: "relative-endpoint" } })
+        sandboxAuth(harness, { env: { [variable]: "relative-endpoint" } })
       ).rejects.toThrow(`Invalid ${variable} for sandbox sessions`);
     }
     await expect(
-      guestAuth("codex", { apiKey: "key", oauthToken: "ignored" })
+      sandboxAuth("codex", { apiKey: "key", oauthToken: "ignored" })
     ).resolves.toEqual({ apiKey: "key", kind: "apiKey" });
-    await expect(guestAuth("claude-code", { apiKey: "  " })).rejects.toThrow(
+    await expect(sandboxAuth("claude-code", { apiKey: "  " })).rejects.toThrow(
       "claude-code requires explicit per-session authentication"
     );
     await expect(
-      guestAuth("claude-code", { oauthToken: "explicit" })
+      sandboxAuth("claude-code", { oauthToken: "explicit" })
     ).resolves.toEqual({ kind: "oauth", token: "explicit" });
-    await expect(guestAuth("claude-code", { oauthToken: " " })).rejects.toThrow(
-      "explicit per-session authentication"
-    );
-    await expect(guestAuth("codex", { apiKey: "\t " })).rejects.toThrow(
+    await expect(
+      sandboxAuth("claude-code", { oauthToken: " " })
+    ).rejects.toThrow("explicit per-session authentication");
+    await expect(sandboxAuth("codex", { apiKey: "\t " })).rejects.toThrow(
       "codex requires explicit per-session authentication"
     );
   });
@@ -1083,23 +1089,23 @@ describe("guest authentication", () => {
       pi: vi.fn(async () => ({ apiKey: "pi-key", kind: "apiKey" as const })),
     };
     await expect(
-      guestAuth("codex", { apiKey: "" }, authenticators)
+      sandboxAuth("codex", { apiKey: "" }, authenticators)
     ).resolves.toEqual({ kind: "chatgpt", tokens });
     await expect(
-      guestAuth(
+      sandboxAuth(
         "claude-code",
         { apiKey: "", oauthToken: "explicit" },
         authenticators
       )
     ).resolves.toEqual({ kind: "oauth", token: "explicit" });
-    await expect(guestAuth("claude-code", {}, authenticators)).resolves.toEqual(
-      { kind: "oauth", token: "keychain" }
-    );
     await expect(
-      guestAuth("codex", { apiKey: "key" }, authenticators)
+      sandboxAuth("claude-code", {}, authenticators)
+    ).resolves.toEqual({ kind: "oauth", token: "keychain" });
+    await expect(
+      sandboxAuth("codex", { apiKey: "key" }, authenticators)
     ).resolves.toEqual({ apiKey: "key", kind: "apiKey" });
     await expect(
-      guestAuth(
+      sandboxAuth(
         "codex",
         {
           apiKey: "key",

@@ -10,7 +10,7 @@ import { monitor } from "~/authoring/triggers";
 import { DatabaseAutomationStore } from "~/database/automations";
 import type { MarblesDatabase } from "~/database/open";
 import { initializeDatabase } from "~/database/open";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 import { type AutomationOwner, AutomationService } from "~/lib/automation";
 import type { AutomationStore } from "~/lib/automation/store";
 import { MemoryAutomationStore } from "~/lib/automation/store";
@@ -41,7 +41,7 @@ async function storeAt(state?: string): Promise<AutomationStore> {
   }
   let opened = databases.get(state);
   if (opened === undefined) {
-    opened = await initializeDatabase(stateDatabase(state));
+    opened = await initializeDatabase(databasePath(state));
     databases.set(state, opened);
   }
   return new DatabaseAutomationStore({
@@ -186,12 +186,12 @@ it("launches a dynamically created file monitor once per change through the exis
     starts += 1;
     return starts;
   });
-  const bound = bindMock(() => "", { root, state });
+  const bound = bindMock(() => "", { dataDir: state, root });
   const engine = await startEngine({
     ...bound.instances,
     collect: [target],
+    dataDir: state,
     root,
-    state,
   });
   const service = engine.automations;
   try {
@@ -258,12 +258,12 @@ it("does not relaunch an observed change after the started target fails", async 
     starts += 1;
     throw new Error("target failed");
   });
-  const bound = bindMock(() => "", { root, state });
+  const bound = bindMock(() => "", { dataDir: state, root });
   const engine = await startEngine({
     ...bound.instances,
     collect: [target],
+    dataDir: state,
     root,
-    state,
   });
   const service = engine.automations;
   try {
@@ -365,12 +365,12 @@ it("retries a pending monitor launch after restart when setup previously failed"
   const target = step("target").do(() => {
     starts += 1;
   });
-  const bound = bindMock(() => "", { root, state });
+  const bound = bindMock(() => "", { dataDir: state, root });
   const engine = await startEngine({
     ...bound.instances,
     collect: [target],
+    dataDir: state,
     root,
-    state,
   });
   const first = engine.automations;
   await first.create(
@@ -401,9 +401,9 @@ it("retries a pending monitor launch after restart when setup previously failed"
   const restarted = await startEngine({
     ...bound.instances,
     collect: [target],
+    dataDir: state,
     print: () => undefined,
     root,
-    state,
   });
   const restored = restarted.automations;
   try {
@@ -445,11 +445,11 @@ it("cancels a running monitor request when the schedule loop stops", async () =>
   const statusMonitor = monitor("https://example.com/status").do(
     () => undefined
   );
-  const bound = bindMock(() => "", { state });
+  const bound = bindMock(() => "", { dataDir: state });
   const engine = await startEngine({
     ...bound.instances,
     collect: [target, statusMonitor],
-    state,
+    dataDir: state,
   });
   const service = engine.automations;
   try {
@@ -487,8 +487,8 @@ it("records a visible failed occurrence when a restored target was removed", asy
     { at: "1s", key: "job", workflow: "target" },
     owner
   );
-  const bound = bindMock(() => "", { state });
-  const engine = await startEngine({ ...bound.instances, state });
+  const bound = bindMock(() => "", { dataDir: state });
+  const engine = await startEngine({ ...bound.instances, dataDir: state });
   try {
     const [schedule] = await engine.automations.schedules();
     if (!schedule) {
@@ -551,12 +551,12 @@ it("isolates pending monitor launches and first deadlines when a deleted key is 
   const newTarget = step("new-target").do(() => {
     launched.push("new");
   });
-  const bound = bindMock(() => "", { root, state });
+  const bound = bindMock(() => "", { dataDir: state, root });
   const engine = await startEngine({
     ...bound.instances,
     collect: [oldTarget, newTarget],
+    dataDir: state,
     root,
-    state,
   });
   const service = engine.automations;
   try {

@@ -37,7 +37,7 @@ const DATE_INPUT =
 
 it("writes a run when it is queued, before it starts, and when it settles", async () => {
   const state = join(fixture.root, "state");
-  const engine = engineWith({ state });
+  const engine = engineWith({ dataDir: state });
   const started: string[] = [];
   const gates = new Map<string, () => void>();
   blockingTask(engine, "build", started, gates);
@@ -170,7 +170,7 @@ it("keeps a failure's message off the record when its launch says so, and hands 
 
 it("records a running run's observations one at a time, beside its record, and keeps them across a crash", async () => {
   const state = join(fixture.root, "state");
-  const engine = engineWith({ state });
+  const engine = engineWith({ dataDir: state });
   const hold = gate();
   engine.task({
     name: "program",
@@ -232,7 +232,7 @@ it("records a running run's observations one at a time, beside its record, and k
       status: "running",
     });
   });
-  const next = engineWith({ state });
+  const next = engineWith({ dataDir: state });
   await next.start();
   const recovered = next.executions.get(launched.id);
   expect(recovered).toMatchObject({ status: "interrupted" });
@@ -287,7 +287,7 @@ it("records an observation at the same cost however many its run has", async () 
 it("prunes only settled runs and drops a workflow's Run and output", async () => {
   const state = join(fixture.root, "state");
   const flowDef = step("flow").do(() => "ran");
-  const engine = engineWith({ state });
+  const engine = engineWith({ dataDir: state });
   engine.define(flowDef);
   const started: string[] = [];
   const gates = new Map<string, () => void>();
@@ -325,7 +325,7 @@ it("prunes only settled runs and drops a workflow's Run and output", async () =>
   await held.result;
   await engine.dispose();
 
-  const next = engineWith({ state });
+  const next = engineWith({ dataDir: state });
   await next.start();
   expect(next.executions.get(flow.id)).toBeUndefined();
   expect(next.executions.get(held.id)?.status).toBe("complete");
@@ -442,7 +442,10 @@ it("skips observations that are not ones, without failing the start", async () =
     }
   });
   const lines: string[] = [];
-  const engine = engineWith({ print: (line) => lines.push(line), state });
+  const engine = engineWith({
+    dataDir: state,
+    print: (line) => lines.push(line),
+  });
 
   await engine.start();
 
@@ -529,10 +532,10 @@ it("records an input as JSON once: a later change to it changes nothing, and wha
 
 it("takes in another engine's runs and prunes when a host subscribes again", async () => {
   const state = join(fixture.root, "state");
-  const first = engineWith({ state });
+  const first = engineWith({ dataDir: state });
   first.task({ name: "save", run: () => undefined });
   await first.start();
-  const second = engineWith({ state });
+  const second = engineWith({ dataDir: state });
   second.task({ name: "save", run: () => undefined });
   await second.start();
 
@@ -553,7 +556,10 @@ it("takes in another engine's runs and prunes when a host subscribes again", asy
 it("returns the run another engine sharing the store started for the same source", async () => {
   const state = join(fixture.root, "state");
   let runs = 0;
-  const sharing = [engineWith({ state }), engineWith({ state })];
+  const sharing = [
+    engineWith({ dataDir: state }),
+    engineWith({ dataDir: state }),
+  ];
   for (const engine of sharing) {
     engine.task({
       name: "save",
@@ -579,7 +585,7 @@ it("returns the run another engine sharing the store started for the same source
 it("keeps a run's record when its cleanup fails, so pruning it again retries", async () => {
   const state = join(fixture.root, "state");
   const flowDef = step("flow").do(() => "ran");
-  const engine = engineWith({ state });
+  const engine = engineWith({ dataDir: state });
   engine.define(flowDef);
   await engine.start();
   const flow = await engine.launch<string>("flow", {});
@@ -603,27 +609,27 @@ it("keeps a run's record when its cleanup fails, so pruning it again retries", a
 
 it("prunes across engines without returning the same removal twice", async () => {
   const state = join(fixture.root, "shared-prune");
-  const writer = engineWith({ state });
+  const writer = engineWith({ dataDir: state });
   writer.task({ name: "save", run: () => undefined });
   await writer.start();
   const older = await writer.launch("save", {});
   await older.result;
   const newer = await writer.launch("save", {});
   await newer.result;
-  const one = engineWith({ state });
-  const two = engineWith({ state });
+  const one = engineWith({ dataDir: state });
+  const two = engineWith({ dataDir: state });
   await one.start();
   await two.start();
   expect(await one.executions.prune([newer.id])).toHaveLength(1);
   expect(await two.executions.prune([newer.id, older.id])).toHaveLength(1);
-  const later = engineWith({ state });
+  const later = engineWith({ dataDir: state });
   await later.start();
   expect(later.executions.list()).toEqual([]);
 });
 
 it("returns each removal once when two engines prune the same runs at once", async () => {
   const state = join(fixture.root, "racing-prune");
-  const writer = engineWith({ state });
+  const writer = engineWith({ dataDir: state });
   writer.task({ name: "save", run: () => undefined });
   await writer.start();
   const ids: string[] = [];
@@ -632,7 +638,10 @@ it("returns each removal once when two engines prune the same runs at once", asy
     await launched.result;
     ids.push(launched.id);
   }
-  const pruners = [engineWith({ state }), engineWith({ state })];
+  const pruners = [
+    engineWith({ dataDir: state }),
+    engineWith({ dataDir: state }),
+  ];
   for (const pruner of pruners) {
     await pruner.start();
   }
@@ -645,14 +654,14 @@ it("returns each removal once when two engines prune the same runs at once", asy
       .map((entry) => entry.id)
       .sort()
   ).toEqual([...ids].sort());
-  const reader = engineWith({ state });
+  const reader = engineWith({ dataDir: state });
   await reader.start();
   expect(reader.executions.list()).toEqual([]);
 });
 
 it("keeps a suspended run's progress in memory on the engine running it", async () => {
   const state = join(fixture.root, "state");
-  const engine = engineWith({ askable: true, state });
+  const engine = engineWith({ askable: true, dataDir: state });
   engine.define({
     fn: () => run.ask.question({ title: "continue?" }),
     kind: "step",
@@ -668,7 +677,7 @@ it("keeps a suspended run's progress in memory on the engine running it", async 
 
 it("has every change on disk once it is disposed, those it never waited for included", async () => {
   const state = join(fixture.root, "state");
-  const engine = engineWith({ state });
+  const engine = engineWith({ dataDir: state });
   const started: string[] = [];
   const gates = new Map<string, () => void>();
   blockingTask(engine, "build", started, gates);

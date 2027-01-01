@@ -5,7 +5,7 @@ import { expect, it } from "vitest";
 import { initializeDatabase } from "~/database/open";
 import { marblesUsageFacts } from "~/database/tables";
 import { DatabaseUsageStore } from "~/database/usage";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 import { UsageLedger } from "~/lib/usage";
 import { MemoryUsageStore } from "~/lib/usage/store";
 import { describeUsageStore, directFact, runFact } from "./helpers/usage-store";
@@ -22,7 +22,7 @@ describeUsageStore(
 
 async function database() {
   const root = mkdtempSync(join(tmpdir(), "marbles-usage-store-"));
-  const opened = await initializeDatabase(stateDatabase(root));
+  const opened = await initializeDatabase(databasePath(root));
   return {
     close() {
       opened.close();

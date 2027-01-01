@@ -8,7 +8,7 @@ import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { initializeDatabase } from "~/database/open";
 import { TaskStorageError } from "~/database/tasks";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 import { cliArgs } from "./helpers/cli";
 import { type TestHome, testHome } from "./helpers/home";
 import { RecordedStdioTransport } from "./helpers/mcp-stdio";
@@ -50,20 +50,20 @@ async function newerDatabase(state: string): Promise<void> {
     sql: "CREATE TABLE `probe` (`id` text PRIMARY KEY NOT NULL);\n",
   });
   (
-    await initializeDatabase(stateDatabase(state), { migrations: folder })
+    await initializeDatabase(databasePath(state), { migrations: folder })
   ).close();
 }
 
 async function holdWriteLock(home: TestHome): Promise<() => Promise<void>> {
-  const { state } = home.layout;
-  (await initializeDatabase(stateDatabase(state))).close();
+  const { rootDir: state } = home.layout;
+  (await initializeDatabase(databasePath(state))).close();
   const holder = spawn(
     "bun",
     [
       "--no-env-file",
       "-e",
       `import { openDatabase } from ${JSON.stringify(join(SRC, "database/open.ts"))};
-const opened = await openDatabase(${JSON.stringify(stateDatabase(state))});
+const opened = await openDatabase(${JSON.stringify(databasePath(state))});
 if (opened === undefined) {
   throw new Error("missing database");
 }
@@ -202,7 +202,7 @@ describe("a task command the database refuses", { timeout: 60_000 }, () => {
 
   it("says a newer Marbles migrated the database, in one line", async () => {
     const home = testHome();
-    await newerDatabase(home.layout.state);
+    await newerDatabase(home.layout.rootDir);
     for (const argv of [
       ["tasks", "list"],
       ["tasks", "create", "Refused"],

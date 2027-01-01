@@ -15,13 +15,13 @@ import {
 import { artifactBlobs } from "~/database/local-artifacts";
 import { initializeDatabase } from "~/database/open";
 import { ResourceView } from "~/database/resources";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 import { ResourceNotFoundError } from "~/lib/definitions/resources";
 import { feedPublisher } from "~/lib/feed";
 import { FEED_ENTRY_TYPE } from "~/lib/feed/entry";
 import { feedReader } from "~/lib/feed/read";
 import { readProcess } from "~/process/instance";
-import { workspaceState } from "~/state/workspace";
+import { workspaceStorage } from "~/storage/workspace";
 import { cliArgs } from "./helpers/cli";
 import { testHome } from "./helpers/home";
 import { touchWorkspace } from "./helpers/registry";
@@ -33,9 +33,9 @@ const NOT_UTF8 = new Uint8Array([0xff, 0xfe, 0x00, 0x80, 0x0a]);
 async function machine() {
   const home = testHome({ providers: false });
   const root = await realpath(home.path);
-  const { artifacts, state } = home.layout;
-  const one = workspaceState(state, mkdirAt(join(root, "one")));
-  const two = workspaceState(state, mkdirAt(join(root, "two")));
+  const { artifacts, rootDir: state } = home.layout;
+  const one = workspaceStorage(state, mkdirAt(join(root, "one")));
+  const two = workspaceStorage(state, mkdirAt(join(root, "two")));
   const elsewhere = mkdirAt(join(root, "elsewhere"));
   await touchWorkspace(state, one, null);
   await touchWorkspace(state, two, null);
@@ -45,7 +45,7 @@ async function machine() {
       database: Awaited<ReturnType<typeof initializeDatabase>>["database"]
     ) => Promise<T>
   ): Promise<T> => {
-    const opened = await initializeDatabase(stateDatabase(state));
+    const opened = await initializeDatabase(databasePath(state));
     try {
       return await work(
         new Artifacts({

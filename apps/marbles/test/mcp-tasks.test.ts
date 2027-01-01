@@ -220,7 +220,7 @@ it("serves tasks through list, get, create_tasks, update_tasks and remove_task, 
 
 it("commits, returns, and filters tags over a workspace's own records", async () => {
   const state = await mkdtemp(join(tmpdir(), "marbles-mcp-records-"));
-  const engine = testEngine({ state });
+  const engine = testEngine({ dataDir: state });
   open.push(async () => {
     await engine.dispose();
     await rm(state, { force: true, recursive: true });

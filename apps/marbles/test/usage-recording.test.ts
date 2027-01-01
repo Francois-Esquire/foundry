@@ -17,7 +17,7 @@ import type { MarblesDatabase } from "~/database/open";
 import { initializeDatabase, openDatabase } from "~/database/open";
 import { DatabaseSessionStore } from "~/database/sessions";
 import { DatabaseUsageStore } from "~/database/usage";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 import type { SessionRef } from "~/lib/definitions/types";
 import type { Engine } from "~/lib/engine";
 import type { PriceLookup, TurnSource, UsageFact } from "~/lib/usage";
@@ -67,7 +67,7 @@ afterEach(async () => {
 });
 
 async function databaseUsage(): Promise<UsageStore> {
-  const opened = await initializeDatabase(stateDatabase(state));
+  const opened = await initializeDatabase(databasePath(state));
   handles.push(opened);
   return new DatabaseUsageStore({ database: opened.database, scope: "test" });
 }
@@ -412,9 +412,9 @@ it("a run read while it settles, before its file is written, is never counted as
         path: join(state, "artifacts", "records.json"),
       }),
     }),
+    dataDir: state,
     print: () => undefined,
     sessions: durableSessions(state),
-    state,
   });
   registerSetupStep(built);
   const engine = await built.start();
@@ -502,9 +502,9 @@ it("when the fact and its marker both fail, a new engine over the same disk find
   });
   const first = await startEngine({
     collect: [reviewer, two],
+    dataDir: state,
     print: () => undefined,
     sessions: durableSessions(sessions),
-    state,
     usageStore: await failingUsage((write) => write === 2 || write === 3),
   });
   const launched = await first.launch<string>("two", {});
@@ -519,9 +519,9 @@ it("when the fact and its marker both fail, a new engine over the same disk find
   await reportStored(launched.id);
 
   const second = await startEngine({
+    dataDir: state,
     print: () => undefined,
     sessions: durableSessions(sessions),
-    state,
   });
   engines.push(second);
   const records = await second.readUsage();
@@ -574,9 +574,9 @@ const NO_RECORDS = {
 
 async function reader(sessions: SessionStore = durableSessions(state)) {
   const engine = await startEngine({
+    dataDir: state,
     print: () => undefined,
     sessions,
-    state,
   });
   engines.push(engine);
   return engine;
@@ -601,9 +601,9 @@ function snapshotOf(
 
 it("a separate reader sees a direct session's committed but unrecorded turn at once, unattributed, and a turn appended after it cached the transcript on its next read", async () => {
   const writer = await startEngine({
+    dataDir: state,
     print: () => undefined,
     sessions: durableSessions(state),
-    state,
     usageStore: await failingUsage((write) => write >= 2),
   });
   engines.push(writer);
@@ -712,9 +712,9 @@ it("an unreadable or missing transcript a settled run names is owned by nothing:
   });
   const writer = await startEngine({
     collect: [reviewer, two],
+    dataDir: state,
     print: () => undefined,
     sessions: durableSessions(state),
-    state,
     usageStore: await failingUsage((write) => write === 2 || write === 3),
   });
   const launched = await writer.launch<string>("two", {});
@@ -770,9 +770,9 @@ it("an unreadable or missing transcript a settled run names is owned by nothing:
 
 it("a direct session none of whose usage was saved is found through the store's listing, as unattributed consumption beside other direct sessions", async () => {
   const writer = await startEngine({
+    dataDir: state,
     print: () => undefined,
     sessions: durableSessions(state),
-    state,
     usageStore: await failingUsage((write) => write === 2 || write === 3),
   });
   const helper = agent({ name: "helper", prompt: "Help." });
@@ -807,9 +807,9 @@ it("a direct session none of whose usage was saved is found through the store's 
   const elsewhere = await mkdtemp(join(tmpdir(), "marbles-usage-other-"));
   try {
     const other = await startEngine({
+      dataDir: elsewhere,
       print: () => undefined,
       sessions: durableSessions(elsewhere),
-      state: elsewhere,
     });
     engines.push(other);
     expect((await other.readUsage()).facts).toEqual([]);
@@ -825,9 +825,9 @@ it("a direct session none of whose usage was saved is found through the database
   const owned: Engine[] = [];
   try {
     const writer = await startEngine({
+      dataDir: state,
       print: () => undefined,
       sessions: sessionsOf("test"),
-      state,
       usageStore: await failingUsage((write) => write === 2 || write === 3),
     });
     owned.push(writer);
@@ -840,9 +840,9 @@ it("a direct session none of whose usage was saved is found through the database
     await writer.dispose();
 
     const second = await startEngine({
+      dataDir: state,
       print: () => undefined,
       sessions: sessionsOf("test"),
-      state,
     });
     owned.push(second);
     const records = await second.readUsage();
@@ -852,9 +852,9 @@ it("a direct session none of whose usage was saved is found through the database
     ).toMatchObject({ agentId: UNATTRIBUTED, lost: RECOVERED });
     expect(records.unreadableAt.unowned).toBe(0);
     const other = await startEngine({
+      dataDir: temporaryDirectory("marbles-usage-other-"),
       print: () => undefined,
       sessions: sessionsOf("other"),
-      state: temporaryDirectory("marbles-usage-other-"),
     });
     owned.push(other);
     expect((await other.readUsage()).facts).toEqual([]);
@@ -883,9 +883,9 @@ it("a direct turn in a session a workflow only continued is not claimed by the o
   });
   const writer = await startEngine({
     collect: [helper, continues],
+    dataDir: state,
     print: () => undefined,
     sessions: durableSessions(state),
-    state,
     usageStore: await failingUsage((write) => write === 2 || write === 3),
   });
   const direct = await writer.agents.session(helper);
@@ -945,9 +945,9 @@ it("a saved marker's own attribution goes to the recovered leaf, which replaces 
   });
   const writer = await startEngine({
     collect: [helper, continues, computes],
+    dataDir: state,
     print: () => undefined,
     sessions: durableSessions(state),
-    state,
     usageStore: await failingUsage((write) => write === 2 || write === 4),
   });
   const direct = await writer.agents.session(helper);
@@ -1156,9 +1156,9 @@ it("a one-turn call whose usage was lost is recovered for its own agent and its 
   );
   const first = await startEngine({
     collect: [writer, docs],
+    dataDir: state,
     print: () => undefined,
     sessions: durableSessions(state),
-    state,
     usageStore: await failingUsage(() => true),
   });
   const launched = await first.launch<string>("docs.v2", {});
@@ -1189,9 +1189,9 @@ it("a turn the host takes directly in a session a run opened is not claimed by t
   });
   const writer = await startEngine({
     collect: [helper, opens],
+    dataDir: state,
     print: () => undefined,
     sessions: durableSessions(state),
-    state,
     usageStore: await failingUsage((write) => write >= 2),
   });
   const launched = await writer.launch<string>("opens", {});
@@ -1253,20 +1253,20 @@ it("a workflow continuing another workflow's session keeps its unrecorded turn: 
   const usageStore = await failingUsage(() => failing);
   const first = await startEngine({
     collect: [helper, creator, consumer],
+    dataDir: state,
     pools: { default: 2 },
     print: () => undefined,
     sessions,
-    state,
     usageStore,
   });
   const creating = await first.launch<string>("creator", {});
   await wait.ready;
   const other = await startEngine({
     collect: [helper, creator, consumer],
+    dataDir: state,
     pools: { default: 2 },
     print: () => undefined,
     sessions,
-    state,
     usageStore,
   });
   const consuming = await other.launch<string>("consumer", {});
@@ -1320,8 +1320,8 @@ it("a direct session a workflow continues in another engine, whose fact and mark
   const sessions = durableSessions(state);
   const host = await started({
     collect: [helper, consumer()],
+    dataDir: state,
     sessions,
-    state,
   });
   const direct = await host.agents.session(helper);
   await direct.generate("saved direct turn");
@@ -1330,8 +1330,8 @@ it("a direct session a workflow continues in another engine, whose fact and mark
   const fresh = async () =>
     await started({
       collect: [helper, consumer()],
+      dataDir: state,
       sessions: durableSessions(state),
-      state,
     });
   const labelOf = (
     snapshot: ReturnType<typeof snapshotOf>,
@@ -1343,8 +1343,8 @@ it("a direct session a workflow continues in another engine, whose fact and mark
   try {
     const workflowEngine = await started({
       collect: [helper, consumer()],
+      dataDir: state,
       sessions,
-      state,
       usageStore: await failingUsage(() => true),
     });
     const consuming = await workflowEngine.launch<string>("consumer", {});
@@ -1468,7 +1468,7 @@ it("a session one settled run names, which a workflow in another engine continue
     }),
   ];
   const sessions = durableSessions(state);
-  const host = await started({ collect: define(), sessions, state });
+  const host = await started({ collect: define(), dataDir: state, sessions });
   const producing = await host.launch<string>("producer", {});
   await expect(producing.result).resolves.toBe("produced");
   if (!ref) {
@@ -1478,14 +1478,14 @@ it("a session one settled run names, which a workflow in another engine continue
   const fresh = async () =>
     await started({
       collect: define(),
+      dataDir: state,
       sessions: durableSessions(state),
-      state,
     });
   try {
     const workflowEngine = await started({
       collect: define(),
+      dataDir: state,
       sessions,
-      state,
       usageStore: await failingUsage(() => true),
     });
     const consuming = await workflowEngine.launch<string>("consumer", {});
@@ -1552,8 +1552,8 @@ it("damaged stored facts stay with the owner they are filed under: a run's with 
   ];
   const writer = await started({
     collect: define(),
+    dataDir: state,
     sessions: durableSessions(state),
-    state,
   });
   const launched = await writer.launch<string>("priced", {});
   await expect(launched.result).resolves.toBe("done");
@@ -1567,8 +1567,8 @@ it("damaged stored facts stay with the owner they are filed under: a run's with 
 
   const second = await started({
     collect: define(),
+    dataDir: state,
     sessions: durableSessions(state),
-    state,
   });
   const records = await second.readUsage();
   expect(records).toMatchObject({ recovered: 0, unreadable: 2 });
@@ -1597,9 +1597,9 @@ it("one damaged session entry does not hide a healthy orphan already found, or f
       ...(damage.on ? [{ id: "broken-loop", stamp: null }] : []),
     ]);
   const writer = await startEngine({
+    dataDir: state,
     print: () => undefined,
     sessions: durableSessions(state),
-    state,
     usageStore: await failingUsage((write) => write === 2 || write === 3),
   });
   const helper = agent({ name: "helper", prompt: "Help." });
@@ -1675,9 +1675,9 @@ it("a listing that fails on a new reader's first read still reads the named sess
   const idleStep = step("idle").do(() => "no compute");
   const writer = await startEngine({
     collect: [helper, idleStep],
+    dataDir: state,
     print: () => undefined,
     sessions: durableSessions(state),
-    state,
     usageStore: await failingUsage((write) => write === 2 || write === 3),
   });
   const kept = await writer.agents.session(helper);
@@ -1689,11 +1689,11 @@ it("a listing that fails on a new reader's first read still reads the named sess
 
   const second = await startEngine({
     collect: [step("idle").do(() => "no compute")],
+    dataDir: state,
     print: () => undefined,
     sessions: new ListingSessions(state, () => {
       throw new Error("EACCES: permission denied, scandir");
     }),
-    state,
   });
   engines.push(second);
   const records = await second.readUsage();
@@ -1747,8 +1747,8 @@ it("a settled run's record that could not be read is read again, so a repair cou
   const settles = step("settles").do(() => "done");
   const writer = await started({
     collect: [settles],
+    dataDir: state,
     sessions: durableSessions(state),
-    state,
   });
   const launched = await writer.launch<string>("settles", {});
   await expect(launched.result).resolves.toBe("done");
@@ -1765,7 +1765,7 @@ it("a settled run's record that could not be read is read again, so a repair cou
 });
 
 async function recordLedger(runId: string, ledger: SQL): Promise<void> {
-  const opened = await openDatabase(stateDatabase(state));
+  const opened = await openDatabase(databasePath(state));
   if (opened === undefined) {
     throw new Error("no Marbles database");
   }
@@ -1810,8 +1810,8 @@ it("a store that cannot list sessions and outlives the process says every total 
   const sessions = state;
   const helper = agent({ name: "helper", prompt: "Help." });
   const writer = await started({
+    dataDir: state,
     sessions: new UnlistedSessions(sessions),
-    state,
     usageStore: await failingUsage((write) => write <= 2),
   });
   const orphan = await writer.agents.session(helper);
@@ -1823,8 +1823,8 @@ it("a store that cannot list sessions and outlives the process says every total 
   await writer.dispose();
 
   const restarted = await started({
+    dataDir: state,
     sessions: new UnlistedSessions(sessions),
-    state,
   });
   const records = await restarted.readUsage();
   expect(records).toMatchObject({ recovered: 0, unreadable: 1 });
@@ -1841,8 +1841,8 @@ it("a store that cannot list sessions and outlives the process says every total 
 it("a session store or a ledger kept in memory loses nothing a restart could hide from the other, so neither warns", async () => {
   const helper = agent({ name: "helper", prompt: "Help." });
   const inMemorySessions = await started({
+    dataDir: state,
     sessions: new MemorySessionStore(),
-    state,
   });
   await (await inMemorySessions.agents.session(helper)).generate("saved");
   expect(await inMemorySessions.readUsage()).toMatchObject({
@@ -1863,8 +1863,8 @@ it("a running run continuing a session recovers an earlier engine's lost turn im
   const sessions = state;
   const helper = agent({ name: "helper", prompt: "Help." });
   const writer = await started({
+    dataDir: state,
     sessions: durableSessions(sessions),
-    state,
     usageStore: await failingUsage((write) => write <= 2),
   });
   const direct = await writer.agents.session(helper);
@@ -1882,8 +1882,8 @@ it("a running run continuing a session recovers an earlier engine's lost turn im
   });
   const second = await started({
     collect: [helper, continues],
+    dataDir: state,
     sessions: durableSessions(sessions),
-    state,
   });
   const launched = await second.launch<string>("continues", {});
   await wait.ready;

@@ -47,7 +47,7 @@ function runStarter(
   name: string,
   input: unknown
 ): string {
-  const { artifacts, state } = currentHome().layout;
+  const { artifacts, rootDir: state } = currentHome().layout;
   const hostModule = resolve("src/workspace/host.ts");
   const echoProviders = resolve("test/fixtures/echo-providers.ts");
   return execFileSync(
@@ -61,8 +61,8 @@ const host = await hostWorkspace({
   artifacts: ${JSON.stringify(artifacts)},
   directory: ${JSON.stringify(dir)},
   print: () => undefined,
+  rootDir: ${JSON.stringify(state)},
   source: ${JSON.stringify(config)},
-  state: ${JSON.stringify(state)},
 });
 try {
   const result = await host.roll(${JSON.stringify(name)}, ${JSON.stringify(input)});

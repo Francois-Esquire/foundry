@@ -10,14 +10,14 @@ import { opencode as opencodeDialect } from "@foundry/prompts/providers/opencode
 import { createOpencode as createOpencodeUsage } from "@foundry/usage/providers/opencode";
 import { z } from "zod";
 import {
-  createOpencodeGuestDescriptor,
-  createOpencodeGuestDriver,
-} from "~/host/guest/opencode";
-import {
   createLocalOpencodeDriver,
   localOpencodeEnvironment,
   type OpencodeAccount,
 } from "~/host/local/opencode";
+import {
+  createSandboxOpencodeDescriptor,
+  createSandboxOpencodeDriver,
+} from "~/host/sandbox/opencode";
 import { DEFAULT_PROVIDER } from "~/lib/definitions/handles";
 import { configurableProvider } from "~/lib/providers/plugins";
 import { BIN, cli, credentialReference } from "~/providers/cli";
@@ -123,20 +123,7 @@ function buildOpencodeExecution(options: {
   return {
     ...(account.kind === "apiKey" ? { apiKey: account.apiKey } : {}),
     ...(path === null ? {} : { bin: path }),
-    driver: createOpencodeGuestDriver({
-      ...(settings.agent === undefined ? {} : { agent: settings.agent }),
-      ...(account.upstreamProvider === undefined
-        ? {}
-        : { upstreamProvider: account.upstreamProvider }),
-    }),
     env: runtimeEnv,
-    guest: createOpencodeGuestDescriptor({
-      ...(account.kind === "apiKey" ? { envKey: account.envKey } : {}),
-      ...(account.kind === "profile" ? { refuseAmbientEnv: true } : {}),
-      ...(account.upstreamProvider === undefined
-        ? {}
-        : { upstreamProvider: account.upstreamProvider }),
-    }),
     harness: "opencode",
     localDriver: createLocalOpencodeDriver({
       account,
@@ -145,6 +132,19 @@ function buildOpencodeExecution(options: {
       ...(settings.mcpTransport === undefined
         ? {}
         : { mcpTransport: settings.mcpTransport }),
+    }),
+    sandbox: createSandboxOpencodeDescriptor({
+      ...(account.kind === "apiKey" ? { envKey: account.envKey } : {}),
+      ...(account.kind === "profile" ? { refuseAmbientEnv: true } : {}),
+      ...(account.upstreamProvider === undefined
+        ? {}
+        : { upstreamProvider: account.upstreamProvider }),
+    }),
+    sandboxDriver: createSandboxOpencodeDriver({
+      ...(settings.agent === undefined ? {} : { agent: settings.agent }),
+      ...(account.upstreamProvider === undefined
+        ? {}
+        : { upstreamProvider: account.upstreamProvider }),
     }),
   };
 }

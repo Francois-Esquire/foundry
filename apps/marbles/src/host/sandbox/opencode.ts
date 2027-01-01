@@ -8,41 +8,41 @@ import {
   withOpencodePermissionConfig,
 } from "@foundry/models/providers/opencode";
 import { DEFAULT_SANDBOX_WORKING_DIRECTORY } from "@foundry/sandbox";
-import { guestSpawn } from "~/host/guest/drivers";
+import { sandboxSpawn } from "~/host/sandbox/drivers";
 import {
-  GUEST_SECURITY_ENVIRONMENT,
-  type GuestAuthOptions,
-  type GuestDescriptor,
+  SANDBOX_SECURITY_ENVIRONMENT,
+  type SandboxAuthOptions,
+  type SandboxDescriptor,
   TRUSTED_PREPARE_ENVIRONMENT,
 } from "~/lib/managers/cli-harnesses";
-import type { GuestDriver } from "~/lib/sandbox";
+import type { SandboxDriver } from "~/lib/sandbox";
 
 export const OPENCODE_PREBAKED_EXECUTABLE = "/opt/foundry/bin/opencode";
 
 const OPENCODE_RESERVED_ENVIRONMENT: readonly string[] = [
   ...new Set([
     ...OPENCODE_STRIPPED_ACCOUNT_ENV_KEYS,
-    ...GUEST_SECURITY_ENVIRONMENT,
+    ...SANDBOX_SECURITY_ENVIRONMENT,
   ]),
 ];
 
 const MISSING_KEY_ERROR =
   "OpenCode sandbox sessions require an explicit API key (OPENCODE_API_KEY or configured upstream provider key); host auth.json and config files are not mounted or forwarded.";
 
-export interface OpencodeGuestAuth {
+export interface OpencodeSandboxAuth {
   readonly apiKey: string;
   readonly envKey: OpencodeUpstreamEnvKey;
   readonly kind: "apiKey";
 }
 
-export interface OpencodeGuestDescriptorOptions {
+export interface OpencodeSandboxDescriptorOptions {
   readonly envKey?: OpencodeUpstreamEnvKey;
   readonly refuseAmbientEnv?: boolean;
   readonly upstreamProvider?: OpencodeUpstreamProvider;
 }
 
 function preferredEnvKey(
-  options: OpencodeGuestDescriptorOptions
+  options: OpencodeSandboxDescriptorOptions
 ): OpencodeUpstreamEnvKey | undefined {
   if (options.envKey !== undefined) {
     return options.envKey;
@@ -52,10 +52,10 @@ function preferredEnvKey(
     : OPENCODE_UPSTREAM_ENV_KEYS[options.upstreamProvider];
 }
 
-function authenticateOpencodeGuest(
-  descriptorOptions: OpencodeGuestDescriptorOptions,
-  authOptions: GuestAuthOptions
-): OpencodeGuestAuth {
+function authenticateSandboxOpencode(
+  descriptorOptions: OpencodeSandboxDescriptorOptions,
+  authOptions: SandboxAuthOptions
+): OpencodeSandboxAuth {
   if (authOptions.oauthToken !== undefined) {
     throw new Error(
       "OpenCode sandbox sessions do not support oauthToken; supply an explicit API key."
@@ -90,12 +90,12 @@ function authenticateOpencodeGuest(
   throw new Error(MISSING_KEY_ERROR);
 }
 
-export function createOpencodeGuestDescriptor(
-  options: OpencodeGuestDescriptorOptions = {}
-): GuestDescriptor<OpencodeGuestAuth> {
+export function createSandboxOpencodeDescriptor(
+  options: OpencodeSandboxDescriptorOptions = {}
+): SandboxDescriptor<OpencodeSandboxAuth> {
   return {
     authenticate: async (authOptions) =>
-      authenticateOpencodeGuest(options, authOptions),
+      authenticateSandboxOpencode(options, authOptions),
     env: (state, auth) =>
       withOpencodePermissionConfig(
         buildOpencodeEnvironment(
@@ -127,7 +127,7 @@ export function createOpencodeGuestDescriptor(
       );
       if (result.exitCode !== 0) {
         throw new Error(
-          `Failed to prepare guest OpenCode state directories (exit ${result.exitCode}).`
+          `Failed to prepare sandbox OpenCode state directories (exit ${result.exitCode}).`
         );
       }
     },
@@ -137,25 +137,25 @@ export function createOpencodeGuestDescriptor(
   };
 }
 
-export function createOpencodeGuestDriver(options?: {
+export function createSandboxOpencodeDriver(options?: {
   readonly agent?: string;
   readonly upstreamProvider?: OpencodeUpstreamProvider;
-}): GuestDriver<OpencodeGuestAuth> {
-  return async ({ guest, settings }) => {
+}): SandboxDriver<OpencodeSandboxAuth> {
+  return async ({ sandbox, settings }) => {
     const { createOpencodeDriver } = await import(
       "@foundry/models/providers/opencode"
     );
-    const environment = withOpencodePermissionConfig(guest.environment);
+    const environment = withOpencodePermissionConfig(sandbox.environment);
     return createOpencodeDriver({
       ...(options?.agent === undefined ? {} : { agent: options.agent }),
       agentId: settings.agentId,
-      binPath: guest.executable,
+      binPath: sandbox.executable,
       cwd: DEFAULT_SANDBOX_WORKING_DIRECTORY,
       env: environment,
       instructions: settings.instructions,
       mcpTransport: "acp",
       modelId: settings.modelId,
-      spawn: guestSpawn(settings, environment),
+      spawn: sandboxSpawn(settings, environment),
       ...(options?.upstreamProvider === undefined
         ? {}
         : { upstreamProvider: options.upstreamProvider }),

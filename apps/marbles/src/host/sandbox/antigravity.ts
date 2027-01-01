@@ -1,17 +1,21 @@
 import type { AntigravityAuthMethod } from "@foundry/models/drivers/antigravity";
 import { DEFAULT_SANDBOX_WORKING_DIRECTORY } from "@foundry/sandbox";
-import { guestSpawn } from "~/host/guest/drivers";
+import { sandboxSpawn } from "~/host/sandbox/drivers";
 import {
-  GUEST_SECURITY_ENVIRONMENT,
-  type GuestAuthOptions,
-  type GuestDescriptor,
+  SANDBOX_SECURITY_ENVIRONMENT,
+  type SandboxAuthOptions,
+  type SandboxDescriptor,
 } from "~/lib/managers/cli-harnesses";
-import type { GuestDriver } from "~/lib/sandbox";
+import type { SandboxDriver } from "~/lib/sandbox";
 
-export interface AntigravityGuestAuth {
+export interface AntigravitySandboxAuth {
   readonly apiKey: string;
   readonly authMethodId: "gemini-api-key" | "agent-platform";
   readonly kind: "apiKey";
+}
+
+export interface AntigravitySandboxDescriptorOptions {
+  readonly authMethod?: AntigravityAuthMethod;
 }
 
 export const ANTIGRAVITY_RESERVED_ENVIRONMENT = [
@@ -26,16 +30,16 @@ export const ANTIGRAVITY_RESERVED_ENVIRONMENT = [
   "CLOUDSDK_CORE_PROJECT",
   "GEMINI_HOME",
   "AGY_ACP_CCPA_PROJECT",
-  ...GUEST_SECURITY_ENVIRONMENT,
+  ...SANDBOX_SECURITY_ENVIRONMENT,
 ] as const;
 
 const SANDBOX_OAUTH_REFUSED_MESSAGE =
   "Antigravity sandbox sessions refuse host OAuth / Keychain forwarding and require an explicit GEMINI_API_KEY or GOOGLE_API_KEY.";
 
-export function authenticateAntigravityGuest(
-  options: GuestAuthOptions,
+export function authenticateSandboxAntigravity(
+  options: SandboxAuthOptions,
   configuredAuthMethod?: AntigravityAuthMethod
-): Promise<AntigravityGuestAuth> {
+): Promise<AntigravitySandboxAuth> {
   if (
     options.oauthToken !== undefined ||
     configuredAuthMethod === "oauth-personal" ||
@@ -96,12 +100,12 @@ export function authenticateAntigravityGuest(
   return Promise.reject(new Error(SANDBOX_OAUTH_REFUSED_MESSAGE));
 }
 
-export function createAntigravityGuestDescriptor(options?: {
-  readonly authMethod?: AntigravityAuthMethod;
-}): GuestDescriptor<AntigravityGuestAuth> {
+export function createSandboxAntigravityDescriptor(
+  options?: AntigravitySandboxDescriptorOptions
+): SandboxDescriptor<AntigravitySandboxAuth> {
   return {
     authenticate: (authOptions) =>
-      authenticateAntigravityGuest(authOptions, options?.authMethod),
+      authenticateSandboxAntigravity(authOptions, options?.authMethod),
     env: (state, auth) => ({
       AGY_ACP_FORCE_FILE_STORAGE: "1",
       AGY_CLI_DISABLE_AUTO_UPDATE: "true",
@@ -117,20 +121,20 @@ export function createAntigravityGuestDescriptor(options?: {
   };
 }
 
-export function createAntigravityGuestDriver(options?: {
+export function createSandboxAntigravityDriver(options?: {
   readonly thoughtLevel?: string;
-}): GuestDriver<AntigravityGuestAuth> {
-  return async ({ auth, guest, settings }) => {
+}): SandboxDriver<AntigravitySandboxAuth> {
+  return async ({ auth, sandbox, settings }) => {
     const { createAntigravityDriver } = await import(
       "@foundry/models/providers/antigravity"
     );
-    const geminiHome = guest.environment.GEMINI_HOME;
+    const geminiHome = sandbox.environment.GEMINI_HOME;
     return createAntigravityDriver({
       agentId: settings.agentId,
       authMethodId: auth.authMethodId,
-      binPath: guest.executable,
+      binPath: sandbox.executable,
       cwd: DEFAULT_SANDBOX_WORKING_DIRECTORY,
-      env: guest.environment,
+      env: sandbox.environment,
       ...(geminiHome === undefined ? {} : { geminiHome }),
       ...(settings.explicitSkills
         ? { includeDefaultCustomizations: false }
@@ -138,7 +142,7 @@ export function createAntigravityGuestDriver(options?: {
       instructions: settings.instructions,
       mcpTransport: "acp",
       modelId: settings.modelId,
-      spawn: guestSpawn(settings, guest.environment),
+      spawn: sandboxSpawn(settings, sandbox.environment),
       ...(options?.thoughtLevel === undefined
         ? {}
         : { thoughtLevel: options.thoughtLevel }),

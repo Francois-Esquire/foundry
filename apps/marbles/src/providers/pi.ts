@@ -12,7 +12,7 @@ import {
   cli,
   cliUnavailableReason,
   credentialReference,
-  guestOf,
+  sandboxOf,
 } from "~/providers/cli";
 import { credential } from "~/providers/credential";
 
@@ -91,7 +91,7 @@ export const pi = configurableProvider<z.infer<typeof SETTINGS>>(
       return {
         dialect: piDialect,
         execution: {
-          ...guestOf(
+          ...sandboxOf(
             "pi",
             accountEnv,
             path,

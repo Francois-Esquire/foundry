@@ -26,14 +26,14 @@ const talk = step("talk").do(async () => {
   writeFileSync(${JSON.stringify(join(home.path, "ref.json"))}, JSON.stringify(session.ref));
   return (await session.generate("count slowly")).text;
 });
-const kept = openWorkspaceDatabase({ state, workspaceId: "test" });
+const kept = openWorkspaceDatabase({ rootDir: state, workspaceId: "test" });
 const engine = testEngine({
   catalog: Catalog.collect([talk]),
+  dataDir: state,
   hold: ({ prompt }) => prompt.endsWith("count slowly"),
   print: () => undefined,
   reply: ({ prompt }) => "reply to " + prompt.split("\\n").at(-1),
   sessions: kept.sessions,
-  state,
 });
 await engine.start();
 const transcript = kept.sessions;

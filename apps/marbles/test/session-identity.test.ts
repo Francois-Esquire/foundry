@@ -9,7 +9,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { z } from "zod";
 import { Catalog } from "~/authoring/catalog";
 import { createEngine } from "~/create";
-import { providerStoreForState, writeAsHost } from "~/database/open";
+import { providerStoreAt, writeAsHost } from "~/database/open";
 import { marblesIdentityKeys } from "~/database/tables";
 import type { AgentDefinition, SessionRef } from "~/lib/definitions/types";
 import { pluginOf } from "./helpers/plugins";
@@ -73,7 +73,7 @@ async function write(
   extra: object = {}
 ): Promise<void> {
   const configuration = { providers, version: 1, ...extra } as never;
-  await providerStoreForState(state).update("ws1", () =>
+  await providerStoreAt(state).update("ws1", () =>
     scope === "machine"
       ? { machine: configuration }
       : { workspace: configuration }
@@ -89,12 +89,12 @@ async function engine(environment: Record<string, string> = {}) {
 function build(environment: Record<string, string>) {
   return createEngine({
     catalog: new Catalog(),
+    dataDir: workspaceDir,
     environment: { ACCOUNT_HOME: "/accounts/personal", ...environment },
     plugins: [cli],
     print: () => undefined,
     root: process.cwd(),
-    stateDir: workspaceDir,
-    stateRoot: state,
+    rootDir: state,
     workspaceId: "ws1",
   });
 }

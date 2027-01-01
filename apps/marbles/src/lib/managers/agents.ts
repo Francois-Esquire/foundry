@@ -100,7 +100,7 @@ import type {
   TrackedSessionKind,
 } from "~/lib/runs/session-tracker";
 import { turnDeltaOf } from "~/lib/runs/session-tracker";
-import type { SandboxGuestSetup, SandboxSessionOptions } from "~/lib/sandbox";
+import type { SandboxSessionOptions, SandboxSetup } from "~/lib/sandbox";
 import { createSandboxSession } from "~/lib/sandbox";
 import type { HarnessActivities } from "~/lib/sandbox/activities";
 import type { HarnessInteractions } from "~/lib/sandbox/interactions";
@@ -171,7 +171,7 @@ export interface AgentsDeps {
   readonly promptSources?: PromptSourcesResolver;
   readonly requireProviders?: () => void;
   readonly runtimeModeCeiling?: RuntimeMode;
-  readonly sandboxGuest?: SandboxGuestSetup;
+  readonly sandboxSetup?: SandboxSetup;
   readonly sessions: SessionStore;
   readonly skills: (set?: SkillSet, workspace?: string) => Promise<Skill[]>;
   readonly undefinedProvider?: (id: string) => string | undefined;
@@ -1303,14 +1303,14 @@ async function openSandboxSession(
   sandbox: SandboxHandle
 ): Promise<HarnessSession> {
   const { source } = site;
-  const guest = Boolean(
-    execution?.driver ??
-      execution?.guest ??
-      deps.sandboxGuest?.drivers?.[executor.harness] ??
-      deps.sandboxGuest?.guests?.[executor.harness] ??
+  const usesSandboxHarness = Boolean(
+    execution?.sandboxDriver ??
+      execution?.sandbox ??
+      deps.sandboxSetup?.drivers?.[executor.harness] ??
+      deps.sandboxSetup?.descriptors?.[executor.harness] ??
       isCliHarness(executor.harness)
   );
-  if (guest) {
+  if (usesSandboxHarness) {
     resolution.hold();
     site.retain({ close: () => resolution.release() });
   }
@@ -1358,13 +1358,15 @@ async function openSandboxSession(
       ? {}
       : { autoApprovalHook: deps.autoApprovalHook }),
     container: deps.containerOf(sandbox),
-    ...(deps.sandboxGuest?.drivers
-      ? { drivers: deps.sandboxGuest.drivers }
+    ...(deps.sandboxSetup?.descriptors
+      ? { descriptors: deps.sandboxSetup.descriptors }
+      : {}),
+    ...(deps.sandboxSetup?.drivers
+      ? { drivers: deps.sandboxSetup.drivers }
       : {}),
     ...(ensureSession === undefined ? {} : { ensureSession }),
     ...(execution ? { execution } : {}),
     ...(definition.skills === undefined ? {} : { explicitSkills: true }),
-    ...(deps.sandboxGuest?.guests ? { guests: deps.sandboxGuest.guests } : {}),
     harness: executor.harness,
     hostCwd: workingDirectory(site.cwd),
     hostToolsForSession: (sessionId) =>
@@ -1391,15 +1393,15 @@ async function openSandboxSession(
         ),
         { delegated: true }
       ),
-    ...(deps.sandboxGuest?.prepareGuest
-      ? { prepareGuest: deps.sandboxGuest.prepareGuest }
+    ...(deps.sandboxSetup?.prepareSandbox
+      ? { prepareSandbox: deps.sandboxSetup.prepareSandbox }
       : {}),
     provider: executor.provider,
     ...(providerInstanceId === undefined ? {} : { providerInstanceId }),
     ...(deps.runtimeModeCeiling === undefined
       ? {}
       : { runtimeModeCeiling: deps.runtimeModeCeiling }),
-    ...(guest ? {} : { model: heldText(resolution, site) }),
+    ...(usesSandboxHarness ? {} : { model: heldText(resolution, site) }),
     instructions: [prompt, skillRegistry?.instructions]
       .filter(Boolean)
       .join("\n\n"),

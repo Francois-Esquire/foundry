@@ -149,9 +149,9 @@ describe("lib2 through the engine", () => {
       artifacts: feedOne.artifacts,
       askable: true,
       collect: [reviewer, firstRelease],
+      dataDir: state,
       print: () => undefined,
       root,
-      state,
     });
     const launched = await one.launch<boolean>("release", {});
     launched.result.catch(() => undefined);
@@ -196,9 +196,9 @@ describe("lib2 through the engine", () => {
       artifacts: feedTwo.artifacts,
       askable: true,
       collect: [reviewer, secondRelease],
+      dataDir: state,
       print: (line) => lines.push(line),
       root,
-      state,
     });
     const stillOpen = (await feedTwo.read()).find(
       (entry) => entry.id === question.id
@@ -256,9 +256,9 @@ describe("lib2 through the engine", () => {
       artifacts: feedOne.artifacts,
       askable: true,
       collect: define(),
+      dataDir: state,
       print: () => undefined,
       root,
-      state,
     });
     const suspended = await one.launch<boolean>("release", {});
     suspended.result.catch(() => undefined);
@@ -290,9 +290,9 @@ describe("lib2 through the engine", () => {
       artifacts: feedTwo.artifacts,
       askable: true,
       collect: define(),
+      dataDir: state,
       print: (line) => lines.push(line),
       root,
-      state,
     });
     await two.answer(question.id, "reject");
     const done = await openEntry(
@@ -324,9 +324,9 @@ describe("lib2 through the engine", () => {
       artifacts: feedOne.artifacts,
       askable: true,
       collect: [release],
+      dataDir: state,
       print: () => undefined,
       root,
-      state,
     });
     const launched = await one.launch<boolean>("release", {});
     launched.result.catch(() => undefined);
@@ -351,9 +351,9 @@ describe("lib2 through the engine", () => {
           async () => (await run.ask.approval({ title: "Go?" })).approved
         ),
       ],
+      dataDir: state,
       print: () => undefined,
       root,
-      state,
     });
     await quiet.stop();
     await untouched();
@@ -366,9 +366,9 @@ describe("lib2 through the engine", () => {
           async () => (await run.ask.approval({ title: "Go?" })).approved
         ),
       ],
+      dataDir: state,
       print: () => undefined,
       root,
-      state,
     });
     await later.stop();
     await untouched();
@@ -524,9 +524,9 @@ describe("lib2 through the engine", () => {
       artifacts: store.artifacts,
       askable: true,
       collect: [gated],
+      dataDir: state,
       print: () => undefined,
       root,
-      state,
     });
     const launched = await engine.launch<boolean>("gated", {});
     const question = await openEntry(
@@ -572,9 +572,9 @@ describe("lib2 through the engine", () => {
       artifacts: openFeed(feedRoot, { id: "ws", root }).artifacts,
       askable: true,
       collect: define(),
+      dataDir: state,
       print: () => undefined,
       root,
-      state,
     });
     const launched = await one.launch<number>("counting", {});
     launched.result.catch(() => undefined);
@@ -595,9 +595,9 @@ describe("lib2 through the engine", () => {
       artifacts: openFeed(feedRoot, { id: "ws", root }).artifacts,
       askable: true,
       collect: define(),
+      dataDir: state,
       print: () => undefined,
       root,
-      state,
     });
     if (!question) {
       throw new Error("expected an open approval");

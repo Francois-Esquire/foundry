@@ -13,13 +13,13 @@ import { grok as grokDialect } from "@foundry/prompts/providers/grok";
 import { cursor as cursorUsage } from "@foundry/usage/providers/cursor";
 import { z } from "zod";
 import {
-  createCursorGuestDescriptor,
-  createCursorGuestDriver,
-} from "~/host/guest/cursor";
-import {
   createLocalCursorDriver,
   cursorWorkerCommand,
 } from "~/host/local/cursor";
+import {
+  createSandboxCursorDescriptor,
+  createSandboxCursorDriver,
+} from "~/host/sandbox/cursor";
 import { DEFAULT_PROVIDER } from "~/lib/definitions/handles";
 import { configurableProvider } from "~/lib/providers/plugins";
 import {
@@ -127,14 +127,7 @@ export const cursor = configurableProvider<CursorSettings>(
         dialect: grokDialect,
         execution: {
           ...(explicitApiKey === undefined ? {} : { apiKey: explicitApiKey }),
-          driver: createCursorGuestDriver(),
           env,
-          guest: createCursorGuestDescriptor({
-            ...(explicitApiKey === undefined ? {} : { apiKey: explicitApiKey }),
-            ...(settings.credentialsPath === undefined
-              ? {}
-              : { credentialsPath: settings.credentialsPath }),
-          }),
           harness: "cursor",
           localDriver: createLocalCursorDriver({
             ...(explicitApiKey === undefined ? {} : { apiKey: explicitApiKey }),
@@ -145,6 +138,13 @@ export const cursor = configurableProvider<CursorSettings>(
               ? {}
               : { workerPath: settings.workerPath }),
           }),
+          sandbox: createSandboxCursorDescriptor({
+            ...(explicitApiKey === undefined ? {} : { apiKey: explicitApiKey }),
+            ...(settings.credentialsPath === undefined
+              ? {}
+              : { credentialsPath: settings.credentialsPath }),
+          }),
+          sandboxDriver: createSandboxCursorDriver(),
         },
         provider,
         textGenerator,

@@ -28,7 +28,7 @@ it("marks what an exited process was running interrupted, and admits its queue a
   await leftBehind(state, process.ppid, [{ id: "rn-live", input: { n: 9 } }]);
 
   const order: number[] = [];
-  const engine = engineWith({ state });
+  const engine = engineWith({ dataDir: state });
   engine.task<{ n: number }, number>({
     name: "save",
     pool: "system",
@@ -61,7 +61,7 @@ it("marks what an exited process was running interrupted, and admits its queue a
 
 it("keeps queued work across a stop and admits it in the next process's order", async () => {
   const state = join(fixture.root, "state");
-  const first = engineWith({ state });
+  const first = engineWith({ dataDir: state });
   const started: string[] = [];
   const gates = new Map<string, () => void>();
   blockingTask(first, "save", started, gates, "system");
@@ -88,7 +88,7 @@ it("keeps queued work across a stop and admits it in the next process's order", 
     }
   });
 
-  const second = engineWith({ state });
+  const second = engineWith({ dataDir: state });
   const resumed: string[] = [];
   second.task<{ label: string }, string>({
     name: "save",
@@ -121,7 +121,7 @@ it("re-admits a gone process's queued workflow under its recorded id", async () 
     },
   ]);
 
-  const engine = engineWith({ state });
+  const engine = engineWith({ dataDir: state });
   engine.define(flowDef);
   await engine.start();
   await until(
@@ -137,7 +137,10 @@ it("lets one of two engines taking over an exited process's queued run run it", 
   const state = join(fixture.root, "state");
   await leftBehind(state, exitedPid(), [{ id: "rn-queued", input: {} }]);
   const ran: string[] = [];
-  const engines = [engineWith({ state }), engineWith({ state })];
+  const engines = [
+    engineWith({ dataDir: state }),
+    engineWith({ dataDir: state }),
+  ];
   for (const engine of engines) {
     engine.task({
       name: "save",

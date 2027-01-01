@@ -218,7 +218,7 @@ async function useHome(providers: boolean) {
   const home = testHome({ providers });
   vi.stubEnv("FOUNDRY_ROOT", home.path);
   vi.stubEnv(SPAWN_RECORD_ENV, home.env[SPAWN_RECORD_ENV]);
-  ({ state } = home.layout);
+  ({ rootDir: state } = home.layout);
   captured.updates.length = 0;
   captured.attachOptions = [];
   captured.connectCalls = 0;

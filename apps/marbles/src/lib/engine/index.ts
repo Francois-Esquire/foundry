@@ -110,7 +110,7 @@ import {
   TERMINAL_RUN_STATUSES,
 } from "~/lib/runs/store";
 import type { TaskDefinition } from "~/lib/runs/tasks";
-import type { SandboxGuestSetup } from "~/lib/sandbox";
+import type { SandboxSetup } from "~/lib/sandbox";
 import type { ActivityStore } from "~/lib/sandbox/activities";
 import { HarnessActivities } from "~/lib/sandbox/activities";
 import type { HarnessInteractions } from "~/lib/sandbox/interactions";
@@ -147,6 +147,7 @@ export interface EngineOptions {
   /** @internal */
   readonly createQueueClient?: RunQueueOptions["createClient"];
   readonly cwd?: string;
+  readonly dataDir?: string;
   readonly defaults?: ExecutionDefaults;
   readonly ensureWorktreeDir?: (path: string) => void;
   readonly environment?: Readonly<Record<string, string>>;
@@ -177,12 +178,11 @@ export interface EngineOptions {
   readonly root: string;
   readonly runs?: RunStore;
   readonly runtimeModeCeiling?: RuntimeMode;
-  readonly sandboxGuest?: SandboxGuestSetup;
+  readonly sandboxSetup?: SandboxSetup;
   readonly sessions: SessionStore;
   readonly skills?: (set?: SkillSet, workspace?: string) => Promise<Skill[]>;
   readonly spawned?: string;
   readonly stageCopyOnWrite?: CopyOnWriteStager;
-  readonly state?: string;
   readonly stopOrphans?: CrashRecoveryOptions["stopOrphans"];
   readonly triggers?: TriggerStore;
   readonly usageStore?: UsageStore;
@@ -200,6 +200,7 @@ export class Engine {
   readonly automations: AutomationService;
   readonly bindings: Bindings;
   readonly context: ExecutionContext;
+  readonly dataDir: string | undefined;
   readonly executions: ExecutionRuns;
   readonly feed: FeedReader;
   readonly interactions: HarnessInteractions;
@@ -211,7 +212,6 @@ export class Engine {
   readonly sandboxes: SandboxesManager;
   readonly scopes: ReadonlyRunScopes;
   readonly sessions: SessionStore;
-  readonly state: string | undefined;
   readonly triggers: TriggerStore;
   readonly usage: UsageLedger;
   readonly taskStore: TaskStore;
@@ -273,18 +273,18 @@ export class Engine {
   readonly #unwatchRecords: () => void;
   readonly #prices: PriceFeed | undefined;
 
-  static worktreesFor(state: string): string {
-    return joinPath(state, "worktrees");
+  static worktreesFor(dataDir: string): string {
+    return joinPath(dataDir, "worktrees");
   }
 
-  static persistence(options: Pick<EngineOptions, "spawned" | "state">): {
+  static persistence(options: Pick<EngineOptions, "dataDir" | "spawned">): {
+    readonly dataDir?: string;
     readonly spawned?: string;
-    readonly state?: string;
   } {
-    const { spawned, state } = options;
+    const { dataDir, spawned } = options;
     return {
+      ...(dataDir === undefined ? {} : { dataDir }),
       ...(spawned === undefined ? {} : { spawned }),
-      ...(state === undefined ? {} : { state }),
     };
   }
 
@@ -310,7 +310,7 @@ export class Engine {
 
   constructor(options: EngineOptions) {
     const { models, root, sessions, workspaceId } = options;
-    const { spawned, state } = Engine.persistence(options);
+    const { dataDir, spawned } = Engine.persistence(options);
     const print = options.print ?? (() => undefined);
     const askable = options.askable ?? false;
     const { containers } = options;
@@ -335,7 +335,7 @@ export class Engine {
       scopes: this.#scopes,
     });
     this.sessions = sessions;
-    this.state = state;
+    this.dataDir = dataDir;
     this.#automationStore = automations;
     this.triggers = triggers;
     this.#usageStore = usage;
@@ -380,7 +380,7 @@ export class Engine {
     );
     this.worktrees =
       options.worktrees ??
-      (state === undefined ? "" : Engine.worktreesFor(state));
+      (dataDir === undefined ? "" : Engine.worktreesFor(dataDir));
     this.#createQueueClient = options.createQueueClient;
     this.#leaseTtlMs = options.leaseTtlMs;
     this.#recoveryIntervalMs = options.recoveryIntervalMs;
@@ -698,7 +698,7 @@ export class Engine {
   }
 
   async #start(): Promise<this> {
-    const { state } = this;
+    const { dataDir } = this;
     const askable = this.#askable;
     const feed = this.#publisher;
     const print = this.#print;
@@ -714,6 +714,7 @@ export class Engine {
         ...(this.#createQueueClient === undefined
           ? {}
           : { createQueueClient: this.#createQueueClient }),
+        dataDir,
         durable: this.#runs.durable,
         executions: this.#executions,
         feed,
@@ -731,7 +732,6 @@ export class Engine {
         registered: (name) => this.#definitions.registered(name),
         retiring: () => this.#retiring,
         scopes: this.#scopes,
-        state,
         store,
       });
       await this.interactions.restore();

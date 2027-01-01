@@ -155,7 +155,7 @@ const GLOBAL_FLAGS_HELP: readonly UsageEntry[] = [
 const RUNTIME_NOTES = `One Marbles process per machine hosts every attached workspace, all in one engine
 process it replaces on a source edit, and keeps their triggers running after the dashboard
 closes; marbles, start, and trigger start it when none runs. Everything lives under the
-Foundry root ($FOUNDRY_ROOT, else ~/.foundry): every workspace's record, tasks, agent
+base directory ($FOUNDRY_ROOT, else ~/.foundry): every workspace's record, tasks, agent
 sessions, runs and providers are in marbles/marbles.db. Run transcripts are in marbles/output/,
 workspace worktrees are in marbles/<id>/worktrees/, and artifact files are under artifacts/.`;
 
@@ -335,14 +335,14 @@ function scanArgv(argv: readonly string[]): ScannedArgs {
     }
   }
 
-  const { artifacts, state } = layout();
+  const { artifacts, rootDir } = layout();
   const flags: GlobalFlags = {
     artifacts,
     config: config ?? DEFAULT_SOURCE,
     directory: process.cwd(),
     json,
+    rootDir,
     ...(config === undefined ? {} : { sourceExplicit: true }),
-    state,
   };
   return { command, flags, help, positional, showVersion };
 }
@@ -435,7 +435,7 @@ export async function runCli(
       await setupProviders({
         confirm: askYes,
         print: ctx.io.print,
-        state: args.state,
+        rootDir: args.rootDir,
         workspace: {
           dir: workspace.dir,
           id: workspace.id,

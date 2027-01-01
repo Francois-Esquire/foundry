@@ -7,8 +7,8 @@ import {
 import { claudeCode as claudeCodeDialect } from "@foundry/prompts/providers/claude-code";
 import { anthropic } from "@foundry/usage/providers/anthropic";
 import { z } from "zod";
-import { createClaudeCodeGuestDriver } from "~/host/guest/drivers";
 import { createLocalClaudeCodeDriver } from "~/host/local/drivers";
+import { createSandboxClaudeCodeDriver } from "~/host/sandbox/drivers";
 import { DEFAULT_PROVIDER } from "~/lib/definitions/handles";
 import { configurableProvider } from "~/lib/providers/plugins";
 import {
@@ -17,7 +17,7 @@ import {
   cliUnavailableReason,
   createCatalogTextGenerator,
   credentialReference,
-  guestOf,
+  sandboxOf,
   withoutVariables,
 } from "~/providers/cli";
 import { credential, optionalCredential } from "~/providers/credential";
@@ -175,7 +175,7 @@ export const claudeCode = configurableProvider<ClaudeSettings>(
       return {
         dialect: claudeCodeDialect,
         execution: {
-          ...guestOf(
+          ...sandboxOf(
             "claude-code",
             env,
             path,
@@ -184,7 +184,7 @@ export const claudeCode = configurableProvider<ClaudeSettings>(
               ...driverOptions,
             })
           ),
-          driver: createClaudeCodeGuestDriver(driverOptions),
+          sandboxDriver: createSandboxClaudeCodeDriver(driverOptions),
           ...(assertAccount
             ? {
                 assertAccount: (_modelId, context) =>

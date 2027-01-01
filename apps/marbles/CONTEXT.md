@@ -82,7 +82,7 @@ bind-mount an ephemeral per-run worktree or use a `copy-on-write` mount.
 **Copy-on-write mount**:
 A non-destructive sandbox workspace mount (`access: "copy-on-write"`) that
 stages a host-side shallow copy of the workspace for one container lifetime,
-allowing full guest writes without modifying the host source and exposing a
+allowing full sandbox writes without modifying the host source and exposing a
 changed-file diff before disposal.
 
 **Session activity**:
@@ -161,7 +161,7 @@ runs, escalating to a cancelling stop only if explicitly signalled.
 ## Daemon and durable resources
 
 **Daemon (Stateless Steward)**:
-The single local process per state root that holds the process claim, owns the
+The single local process per root directory that holds the process claim, owns the
 control socket, supervises generation lifecycles ("changing of the guard"), and
 relays client requests, peer calls, and notifications without holding domain
 state. _Avoid_: treating the daemon as owner of durable workspace or run state.

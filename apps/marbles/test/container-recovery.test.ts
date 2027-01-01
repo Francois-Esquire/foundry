@@ -74,7 +74,7 @@ async function fixture() {
   return { ours, recovery, runtime, stores, theirs };
 }
 
-it("takes back the rows a gone process held, with their VMs, and keeps those a live one holds", async () => {
+it("takes back the rows a gone process held, with their sandbox instances, and keeps those a live one holds", async () => {
   const { ours, recovery, runtime, stores, theirs } = await fixture();
   const left = await theirs.start(SPEC);
   const mine = ours();
@@ -97,7 +97,7 @@ it("takes back the rows a gone process held, with their VMs, and keeps those a l
   const { report } = await recovery(next, lines).recover(RUNS);
 
   expect(lines).toEqual([
-    "[recovery] containers: done, 1 container(s) removed, 0 VM(s) swept",
+    "[recovery] containers: done, 1 container(s) removed, 0 sandbox instance(s) swept",
   ]);
   expect(report.steps.find((step) => step.step === "containers")?.outcome).toBe(
     "done"
@@ -105,7 +105,9 @@ it("takes back the rows a gone process held, with their VMs, and keeps those a l
   expect((await stores.containers.list()).map((row) => row.id)).toEqual([
     held.id,
   ]);
-  const removed = new Map(runtime.handles.map((vm) => [vm.id, vm.removed]));
+  const removed = new Map(
+    runtime.handles.map((instance) => [instance.id, instance.removed])
+  );
   expect(removed.get(`${left.id}-1`)).toBe(true);
   expect(removed.get(`${held.id}-1`)).toBe(false);
 
@@ -117,30 +119,30 @@ it("takes back the rows a gone process held, with their VMs, and keeps those a l
   await next.shutdown();
 });
 
-it("leaves a VM a live container records though it carries a gone one's id, and names it in the report", async () => {
+it("leaves a sandbox instance a live container records though it carries a gone one's id, and names it in the report", async () => {
   const { ours, recovery, runtime, stores, theirs } = await fixture();
   const left = await theirs.start(SPEC);
   const mine = ours();
   const held = await mine.start(SPEC);
-  const vm = `${left.id}-1`;
+  const instanceId = `${left.id}-1`;
   const heldRow = await stores.containers.get(held.id);
   if (heldRow === null) {
     throw new Error("no row");
   }
   await stores.containers.commit({
-    putContainers: [{ ...heldRow, nativeId: vm }],
+    putContainers: [{ ...heldRow, nativeId: instanceId }],
   });
 
   const { report } = await recovery(ours(), []).recover(RUNS);
 
   expect(report.steps.find((step) => step.step === "containers")).toEqual({
-    detail: `0 container(s) removed, 0 VM(s) swept; 1 container(s) whose VM would not go kept, removing, for the next start to retry; the VM(s) ${vm} bear the id or name of one but are not provably its (another container records them, they carry no label of this store, or their name and label disagree), so they were left alone; one no engine owns: remove container resource "<name>" through your configured driver`,
+    detail: `0 container(s) removed, 0 sandbox instance(s) swept; 1 container(s) whose sandbox instance would not go kept, removing, for the next start to retry; the sandbox instance(s) ${instanceId} bear the id or name of one but are not provably its (another container records them, they carry no label of this store, or their name and label disagree), so they were left alone; one no engine owns: remove container resource "<name>" through your configured driver`,
     outcome: "failed",
     step: "containers",
   });
-  expect(runtime.handles.find((i) => i.id === vm)?.removed).toBe(false);
+  expect(runtime.handles.find((i) => i.id === instanceId)?.removed).toBe(false);
   expect(await stores.containers.get(held.id)).toMatchObject({
-    nativeId: vm,
+    nativeId: instanceId,
   });
   await held.close().catch(() => undefined);
   await mine.shutdown().catch(() => undefined);
@@ -173,7 +175,7 @@ it("keeps a row whose holder cannot be read, and names it on every start", async
   );
 });
 
-it("names, in its report, the VMs its sweep passed over as not provably this engine's", async () => {
+it("names, in its report, the sandbox instances its sweep passed over as not provably this engine's", async () => {
   const { ours, recovery, runtime, theirs } = await fixture();
   await theirs.start(SPEC);
   const other = createContainers({
@@ -186,7 +188,7 @@ it("names, in its report, the VMs its sweep passed over as not provably this eng
   expect(
     report.steps.find((step) => step.step === "containers")?.detail
   ).toContain(
-    `1 VM(s) passed over, not provably this engine's: ${held.row.nativeId}`
+    `1 sandbox instance(s) passed over, not provably this engine's: ${held.row.nativeId}`
   );
   expect(runtime.handles.find((i) => i.id === held.row.nativeId)?.removed).toBe(
     false
@@ -195,7 +197,7 @@ it("names, in its report, the VMs its sweep passed over as not provably this eng
   await other.shutdown();
 });
 
-it("reports a row whose VM would not go as failed, keeps it, and the next start removes it", async () => {
+it("reports a row whose sandbox instance would not go as failed, keeps it, and the next start removes it", async () => {
   const { ours, recovery, runtime, stores, theirs } = await fixture();
   const left = await theirs.start(SPEC);
   const stop = runtime.stopResource.bind(runtime);
@@ -211,7 +213,7 @@ it("reports a row whose VM would not go as failed, keeps it, and the next start 
   const { report } = await recovery(first, []).recover(RUNS);
   expect(report.steps.find((step) => step.step === "containers")).toEqual({
     detail:
-      "0 container(s) removed, 0 VM(s) swept; 1 container(s) whose VM would not go kept, removing, for the next start to retry",
+      "0 container(s) removed, 0 sandbox instance(s) swept; 1 container(s) whose sandbox instance would not go kept, removing, for the next start to retry",
     outcome: "failed",
     step: "containers",
   });
@@ -244,7 +246,7 @@ it("reports a row whose VM would not go as failed, keeps it, and the next start 
   });
   await recovery(later, lines).recover(RUNS);
   expect(lines).toEqual([
-    "[recovery] containers: done, 1 container(s) removed, 0 VM(s) swept",
+    "[recovery] containers: done, 1 container(s) removed, 0 sandbox instance(s) swept",
   ]);
   expect(await stores.containers.list()).toEqual([]);
   expect(runtime.handles[0]?.removed).toBe(true);
@@ -252,7 +254,7 @@ it("reports a row whose VM would not go as failed, keeps it, and the next start 
   await later.shutdown();
 });
 
-it("takes back only its own workspace's rows and VMs, beside another workspace in the same process", async () => {
+it("takes back only its own workspace's rows and sandbox instances, beside another workspace in the same process", async () => {
   const machine = await testMachine();
   machines.push(machine);
   const runtime = createFakeDriver();
@@ -289,9 +291,11 @@ it("takes back only its own workspace's rows and VMs, beside another workspace i
   }).recover(RUNS);
 
   expect(lines).toEqual([
-    "[recovery] containers: done, 1 container(s) removed, 0 VM(s) swept",
+    "[recovery] containers: done, 1 container(s) removed, 0 sandbox instance(s) swept",
   ]);
-  const removed = new Map(runtime.handles.map((vm) => [vm.id, vm.removed]));
+  const removed = new Map(
+    runtime.handles.map((instance) => [instance.id, instance.removed])
+  );
   expect(removed.get(`${betaLeft.id}-1`)).toBe(true);
   expect(removed.get(`${alphaHeld.id}-1`)).toBe(false);
   expect(removed.get(`${alphaLeft.id}-1`)).toBe(false);
@@ -305,7 +309,7 @@ it("takes back only its own workspace's rows and VMs, beside another workspace i
   await betaNext.shutdown();
 });
 
-it("keeps the names of passed-over VMs in the report and logs them", async () => {
+it("keeps the names of passed-over sandbox instances in the report and logs them", async () => {
   const { ours, runtime, stores, theirs } = await fixture();
   await theirs.start(SPEC);
   const other = createContainers({
@@ -417,7 +421,7 @@ it("preserves live persistent containers across crash recovery after a process r
   await recovery.recover(RUNS);
 
   expect(lines).toEqual([
-    "[recovery] containers: done, 1 container(s) removed, 0 VM(s) swept",
+    "[recovery] containers: done, 1 container(s) removed, 0 sandbox instance(s) swept",
   ]);
   expect((await stores.containers.list()).map((row) => row.id)).toEqual([
     firstShared.containerId,

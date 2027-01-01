@@ -1501,11 +1501,11 @@ describe("top-level git and worktree resources", () => {
     });
     const sqliteEngine = createEngine({
       catalog: Catalog.collect([sqliteObserver, sqliteStep]),
+      dataDir: stateDir,
       print: (line) => {
         warnings.push(line);
       },
       root,
-      stateDir,
       workspaceId: "sqlite-wt-test",
     });
     engines.push(sqliteEngine);

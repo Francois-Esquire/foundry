@@ -15,7 +15,7 @@ import {
   cli,
   cliUnavailableReason,
   createCatalogTextGenerator,
-  guestOf,
+  sandboxOf,
   withoutVariables,
 } from "~/providers/cli";
 import { credential } from "~/providers/credential";
@@ -84,7 +84,7 @@ export const codex = configurableProvider<CodexSettings>(
       );
       return {
         dialect: codexDialect,
-        execution: guestOf(
+        execution: sandboxOf(
           "codex",
           env,
           path,

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CliIo } from "~/cli/context";
 import { parseArgs, runCli } from "~/cli/index";
-import { providerStoreForState } from "~/database/open";
+import { providerStoreAt } from "~/database/open";
 import {
   discoverProviderSetup,
   inspectProviders,
@@ -284,7 +284,7 @@ describe("marbles providers CLI", () => {
 
     // Reserve claude-code at workspace scope, then add claude + codex CLIs
     const state = join(root, "marbles");
-    await providerStoreForState(state).update("ws-1", () => ({
+    await providerStoreAt(state).update("ws-1", () => ({
       workspace: {
         providers: [
           { enabled: true, id: "claude-code", plugin: "claude-code" },
@@ -337,7 +337,7 @@ describe("marbles providers CLI", () => {
 
   it("handles concurrent setup races and custom/workspace-configured plugins accurately", async () => {
     const state = join(root, "marbles");
-    const store = providerStoreForState(state);
+    const store = providerStoreAt(state);
 
     // 1. Custom machine entry id and workspace-configured plugin are excluded from unavailable
     await store.update("ws-only", () => ({
@@ -353,7 +353,7 @@ describe("marbles providers CLI", () => {
       },
     }));
     vi.stubEnv("PATH", bin);
-    const report = await inspectProviders({ state });
+    const report = await inspectProviders({ rootDir: state });
     expect(
       report.unavailable.map((entry) => entry.id),
       "configured plugins (custom id + workspace scope) excluded from unavailable"
@@ -367,10 +367,10 @@ describe("marbles providers CLI", () => {
       fakeCodex(bin);
       const discovered = await discoverProviderSetup({
         recheck: true,
-        state: raceState,
+        rootDir: raceState,
       });
       expect(discovered.configured, "before concurrent init").toBe(false);
-      await providerStoreForState(raceState).update(undefined, () => ({
+      await providerStoreAt(raceState).update(undefined, () => ({
         machine: {
           providers: [{ enabled: true, id: "codex", plugin: "codex" }],
           version: 1,
@@ -394,7 +394,7 @@ describe("marbles providers CLI", () => {
           return {
             ...setup,
             async save() {
-              await providerStoreForState(raceState).update("ws-racer", () => ({
+              await providerStoreAt(raceState).update("ws-racer", () => ({
                 workspace: {
                   providers: [
                     {

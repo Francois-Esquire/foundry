@@ -10,7 +10,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { readDatabase } from "~/database/open";
 import { marblesEvents, marblesObservers } from "~/database/tables";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 import { connect } from "~/process/client";
 import type { Daemon } from "~/process/daemon";
 import { startDaemon } from "~/process/daemon";
@@ -76,7 +76,7 @@ import { openHostDatabase } from ${JSON.stringify(join(SRC, "database/open.ts"))
 import { tasks } from ${JSON.stringify(join(SRC, "authoring/tasks.ts"))};
 const report = {};
 const open = async (source, state) => {
-  const args = { artifacts: ${JSON.stringify(join(root, "artifacts"))}, config: source, state };
+  const args = { artifacts: ${JSON.stringify(join(root, "artifacts"))}, config: source, rootDir: state };
   const opened = await openWorkspace(args, { print: () => undefined });
   const database = await openHostDatabase(state);
   const engine = await hostEngine(args, opened, { database, print: () => undefined });
@@ -104,7 +104,7 @@ async function stored(state: string): Promise<{
   readonly observers: readonly { readonly name: string }[];
   readonly titles: readonly string[];
 }> {
-  const read = await readDatabase(stateDatabase(state), async (database) => {
+  const read = await readDatabase(databasePath(state), async (database) => {
     const observers = await database
       .select({ name: marblesObservers.name })
       .from(marblesObservers)
@@ -260,7 +260,7 @@ process.stdout.write(JSON.stringify({ refused }) + "\\n");
     });
   await Promise.all([run("a"), run("b")]);
 
-  const after = await readDatabase(stateDatabase(state), async (database) => {
+  const after = await readDatabase(databasePath(state), async (database) => {
     const records = new DatabaseWorkspaceRecords({
       database,
       scope: "shared",
@@ -327,7 +327,7 @@ it("binds tasks to the workspace a generation hosts, and hands its records to th
     );
     await vi.waitFor(
       async () => {
-        const now = await stored(machine.state);
+        const now = await stored(machine.rootDir);
         expect(now.observers).toEqual([{ name: "seenTitles" }]);
         expect(now.deliveries).toBe(0);
       },
@@ -358,10 +358,10 @@ it("binds tasks to the workspace a generation hosts, and hands its records to th
       { interval: 100, timeout: 30_000 }
     );
     await client.detach(summary.id);
-    expect(existsSync(join(machine.state, summary.id, "locks", "tasks"))).toBe(
-      false
-    );
-    expect((await stored(machine.state)).titles).toEqual([
+    expect(
+      existsSync(join(machine.rootDir, summary.id, "locks", "tasks"))
+    ).toBe(false);
+    expect((await stored(machine.rootDir)).titles).toEqual([
       "hosted",
       "reloaded",
     ]);

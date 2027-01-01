@@ -8,7 +8,7 @@ This page covers the advanced options of `agent.session(definition, options)` (a
 
 The contracts come from [Agents](https://github.com/Francois-Esquire/foundry/blob/main/packages/agents/README.md),
 with provider resolution from [Models](https://github.com/Francois-Esquire/foundry/blob/main/packages/models/README.md)
-and guest commands and tools from [Sandbox](https://github.com/Francois-Esquire/foundry/blob/main/packages/sandbox/README.md).
+and sandbox commands and tools from [Sandbox](https://github.com/Francois-Esquire/foundry/blob/main/packages/sandbox/README.md).
 Marbles binds their lifetime to the owning step. Read
 [Durability](/marbles/concepts/durability#replay-is-different-from-retry)
 for the difference between continuing a conversation, replaying a step,
@@ -36,7 +36,7 @@ instance's API key, or their subscription login when no key is configured.
 Pi uses the instance’s API key or resolves the selected model’s saved credential on the host.
 A native CLI session can supply an explicit `apiKey`. A Claude Code session
 can instead supply the selected subscription’s `oauthToken`.
-Only the selected credential enters the guest process. Host login directories
+Only the selected credential enters the sandbox process. Host login directories
 and subscription refresh credentials remain on the host. See
 [Named provider instances](/marbles/core/agents/providers#named-provider-instances).
 
@@ -82,8 +82,8 @@ export const fixFixture = step("fix-fixture").do(async () => {
 ```
 
 Network access defaults to disabled, and executable workspace mounts are opt-in.
-Native session history currently resumes only while the same guest remains
-alive; reopening against a replacement guest fails explicitly. Scheduled
+Native session history currently resumes only while the same container remains
+alive; reopening against a replacement container fails explicitly. Scheduled
 approval requests are recorded and denied for that invocation.
 
 ## Tool approvals and model questions
@@ -134,7 +134,7 @@ restart recovery; the default runtime persists its grants locally.
 
 Embedding hosts register network providers on the `Models` they hand the
 engine.
-These use the built-in coding loop with scoped guest tools, a step limit, and
+These use the built-in coding loop with scoped sandbox tools, a step limit, and
 compaction. The existing OpenAI-compatible gateway provider also supports
 OpenRouter configuration. Sessions without `sandbox` keep the host execution
 path; they accept a permission `profile` like sandbox sessions, but the

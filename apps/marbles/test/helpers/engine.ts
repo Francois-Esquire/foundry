@@ -17,11 +17,11 @@ import { Engine as DatabaseEngine } from "~/entries/engine";
 import { commandRunner } from "~/host/command";
 import { environmentSnapshot } from "~/host/environment";
 import { readFeedMedia, resolveFeedMedia } from "~/host/feed-media";
-import { GUEST_HARNESSES } from "~/host/guest/credentials";
-import { FIRST_PARTY_DRIVERS } from "~/host/guest/drivers";
-import { prepareGuest } from "~/host/guest/prepare";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { workspacePromptSources } from "~/host/prompt-sources";
+import { SANDBOX_HARNESSES } from "~/host/sandbox/credentials";
+import { FIRST_PARTY_DRIVERS } from "~/host/sandbox/drivers";
+import { prepareSandbox } from "~/host/sandbox/prepare";
 import { skillResolver } from "~/host/skills";
 import { ensureWorktreeDir, nodeGitAt } from "~/host/workspaces";
 import { Registry } from "~/lib/definitions/registry";
@@ -29,7 +29,7 @@ import type { EngineOptions } from "~/lib/engine";
 import { Engine } from "~/lib/engine";
 import { MemoryWorkspaceRecords } from "~/lib/events/records";
 import type { TurnExecutorRef } from "~/lib/managers/cli-harnesses";
-import { FileRunOutputSink } from "~/state/output";
+import { FileRunOutputSink } from "~/storage/output";
 import type { MockOptions, Reply } from "./echo";
 import { CLAUDE_CODE, CODEX } from "./harnesses";
 import { mockModels } from "./mock";
@@ -121,9 +121,9 @@ export function testEngine(options: TestEngineOptions = {}): Engine {
     gitAt: nodeGitAt(instances.git),
     home,
     liveness: NODE_OWNER_LIVENESS,
-    ...(given.state === undefined
+    ...(given.dataDir === undefined
       ? {}
-      : { outputSink: new FileRunOutputSink(given.state) }),
+      : { outputSink: new FileRunOutputSink(given.dataDir) }),
     ...(given.priceFeed === undefined
       ? {
           priceFeed: createModelsDevFeed(
@@ -135,23 +135,23 @@ export function testEngine(options: TestEngineOptions = {}): Engine {
     readFeedMedia,
     resolveFeedMedia,
     root,
-    sandboxGuest: {
+    sandboxSetup: {
+      descriptors: SANDBOX_HARNESSES,
       drivers: FIRST_PARTY_DRIVERS,
-      guests: GUEST_HARNESSES,
-      prepareGuest,
+      prepareSandbox,
     },
     skills: skillResolver({ home, workspace: root }),
     stageCopyOnWrite,
     stopOrphans,
     workspaceId,
-    worktrees: DatabaseEngine.worktreesFor(given.state),
+    worktrees: DatabaseEngine.worktreesFor(given.dataDir),
     ...given,
     ...(hasDefaults ? { defaults: mergedDefaults } : {}),
     ...instances,
   };
-  const { state } = engineOptions;
+  const { dataDir } = engineOptions;
   const engine =
-    state === undefined
+    dataDir === undefined
       ? new Engine(engineOptions)
       : new DatabaseEngine({
           records: new MemoryWorkspaceRecords({

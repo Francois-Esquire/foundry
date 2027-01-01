@@ -16,11 +16,11 @@ import {
   readDatabase,
 } from "~/database/open";
 import { WorkspaceRegistry } from "~/database/workspaces";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 import { type Daemon, startDaemon } from "~/process/daemon";
 import { recordSpawned } from "~/process/spawned";
-import { acquireLock, DB_INIT_LOCK, PROCESS_LOCK } from "~/state/locks";
-import { insideState, workspaceState } from "~/state/workspace";
+import { acquireLock, DB_INIT_LOCK, PROCESS_LOCK } from "~/storage/locks";
+import { isInsideRootDir, workspaceStorage } from "~/storage/workspace";
 import { testHome } from "./helpers/home";
 import { withProbeMigrationFolder } from "./helpers/migrations";
 import { readWorkspace, recordWorkspace } from "./helpers/registry";
@@ -59,7 +59,7 @@ async function applied(
   state: string,
   folder: string = MIGRATIONS
 ): Promise<number> {
-  const opened = await initializeDatabase(stateDatabase(state), {
+  const opened = await initializeDatabase(databasePath(state), {
     migrations: folder,
   });
   try {
@@ -73,7 +73,7 @@ async function applied(
 }
 
 async function current(state: string): Promise<void> {
-  (await initializeDatabase(stateDatabase(state))).close();
+  (await initializeDatabase(databasePath(state))).close();
 }
 
 describe("a program hosting a workspace itself", () => {
@@ -89,8 +89,8 @@ describe("a program hosting a workspace itself", () => {
       `import { hostWorkspace } from ${JSON.stringify(join(SRC, "workspace/host.ts"))};
 const host = await hostWorkspace({
   artifacts: ${JSON.stringify(join(root, "artifacts"))},
+  rootDir: ${JSON.stringify(state)},
   source: ${JSON.stringify(join(workspace, "marbles.ts"))},
-  state: ${JSON.stringify(state)},
 });
 await host.close();
 `
@@ -101,7 +101,7 @@ await host.close();
       timeout: 60_000,
     });
     expect(hosted.status, hosted.stderr).toBe(0);
-    const { id } = workspaceState(state, workspace);
+    const { id } = workspaceStorage(state, workspace);
     expect(await readWorkspace(state, id)).toMatchObject({ hosted: false, id });
     expect(lockHolder(processLock(state))).toBeUndefined();
     expect(lockHolder(dbInitLock(state))).toBeUndefined();
@@ -111,14 +111,14 @@ await host.close();
     const state = join(scratch(), "state");
     await current(state);
     const next = newerBuild(scratch());
-    const workspace = workspaceState(state, scratch());
+    const workspace = workspaceStorage(state, scratch());
     await recordWorkspace(state, workspace, null, { migrations: next });
     expect(await applied(state, next)).toBe(journalLength(next));
     const record = await readDatabase(
-      stateDatabase(state),
+      databasePath(state),
       (database) =>
         new WorkspaceRegistry({
-          acceptWorkspace: (workspaceId) => insideState(state, workspaceId),
+          acceptWorkspace: (workspaceId) => isInsideRootDir(state, workspaceId),
           database,
         }).read(workspace.id),
       { migrations: next }
@@ -130,7 +130,7 @@ await host.close();
 
   it("releases locks/db-init before returning and does not touch locks/process", async () => {
     const state = join(scratch(), "state");
-    const workspace = workspaceState(state, scratch());
+    const workspace = workspaceStorage(state, scratch());
     const seen: { dbInit: number | undefined; process: number | undefined }[] =
       [];
     const { touch } = WorkspaceRegistry.prototype;
@@ -176,7 +176,7 @@ setInterval(() => undefined, 1000);
       });
       const next = newerBuild(scratch());
       await expect(
-        recordWorkspace(state, workspaceState(state, scratch()), null, {
+        recordWorkspace(state, workspaceStorage(state, scratch()), null, {
           migrations: next,
           wait: 200,
         })
@@ -205,7 +205,7 @@ setInterval(() => undefined, 1000);
     writeFileSync(
       script,
       `import { existsSync } from "node:fs";
-import { acquireLock, DB_INIT_LOCK } from ${JSON.stringify(join(SRC, "state/locks.ts"))};
+import { acquireLock, DB_INIT_LOCK } from ${JSON.stringify(join(SRC, "storage/locks.ts"))};
 const lock = acquireLock(${JSON.stringify(state)}, DB_INIT_LOCK);
 if (!("release" in lock)) {
   throw new Error("locks/db-init was not free");
@@ -229,11 +229,11 @@ lock.release();
         holder.once("exit", (code) => failed(new Error(`exited ${code}`)));
       });
       await expect(
-        recordWorkspace(state, workspaceState(state, scratch()), null, {
+        recordWorkspace(state, workspaceStorage(state, scratch()), null, {
           wait: 150,
         })
       ).rejects.toBeInstanceOf(IncompatibleDatabaseError);
-      const workspace = workspaceState(state, scratch());
+      const workspace = workspaceStorage(state, scratch());
       const recording = recordWorkspace(state, workspace, null, { wait: 5000 });
       await new Promise((settle) => setTimeout(settle, 150));
       writeFileSync(release, "");
@@ -257,13 +257,13 @@ lock.release();
         script,
         `import { existsSync } from "node:fs";
 import { recordWorkspace } from ${JSON.stringify(resolve("test/helpers/registry.ts"))};
-import { workspaceState } from ${JSON.stringify(join(SRC, "state/workspace.ts"))};
+import { workspaceStorage } from ${JSON.stringify(join(SRC, "storage/workspace.ts"))};
 process.stdout.write("ready\\n");
 while (!existsSync(${JSON.stringify(go)})) {
   await new Promise((settle) => setTimeout(settle, 5));
 }
 const state = ${JSON.stringify(state)};
-await recordWorkspace(state, workspaceState(state, ${JSON.stringify(workspace)}), null);
+await recordWorkspace(state, workspaceStorage(state, ${JSON.stringify(workspace)}), null);
 `
       );
       const child = spawn("bun", [script], {
@@ -297,7 +297,7 @@ await recordWorkspace(state, workspaceState(state, ${JSON.stringify(workspace)})
       expect(code, stderr).toBe(0);
     }
     for (const host of hosts) {
-      const { id } = workspaceState(state, host.workspace);
+      const { id } = workspaceStorage(state, host.workspace);
       expect((await readWorkspace(state, id))?.id).toBe(id);
     }
     expect(await applied(state)).toBe(journalLength(MIGRATIONS));
@@ -309,12 +309,12 @@ await recordWorkspace(state, workspaceState(state, ${JSON.stringify(workspace)})
     const machine = testHome({ providers: false }).layout;
     const daemon = await startDaemon({ layout: machine });
     daemons.push(daemon);
-    const workspace = workspaceState(machine.state, scratch());
-    await recordWorkspace(machine.state, workspace, null);
-    expect((await readWorkspace(machine.state, workspace.id))?.id).toBe(
+    const workspace = workspaceStorage(machine.rootDir, scratch());
+    await recordWorkspace(machine.rootDir, workspace, null);
+    expect((await readWorkspace(machine.rootDir, workspace.id))?.id).toBe(
       workspace.id
     );
-    expect(lockHolder(processLock(machine.state))).toBe(process.pid);
+    expect(lockHolder(processLock(machine.rootDir))).toBe(process.pid);
   });
 
   it("never bypasses locks/db-init within the same process and serializes concurrent opens per root", async () => {

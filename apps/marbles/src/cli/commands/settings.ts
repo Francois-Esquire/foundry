@@ -196,7 +196,7 @@ export const settingsCommand = defineCommand({
       ctx.output({ themes: THEME_NAMES }, ({ themes }) => themes.join("\n"));
       return;
     }
-    const path = settingsPath(ctx.flags.state);
+    const path = settingsPath(ctx.flags.rootDir);
     if (args.action === "set") {
       try {
         if (args.key === "usageAccess") {

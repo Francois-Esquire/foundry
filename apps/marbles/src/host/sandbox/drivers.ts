@@ -8,15 +8,15 @@ import {
   type SandboxWritable,
 } from "@foundry/sandbox";
 import { prepareSandboxProcess } from "@foundry/sandbox/node";
-import { codexSubscriptionTokens } from "~/host/guest/credentials";
+import { codexSubscriptionTokens } from "~/host/sandbox/credentials";
 import {
   assertSafeContainerEnvironment,
   type CliHarness,
-  type GuestAuth,
   reservedEnvironmentFor,
+  type SandboxAuth,
   TRUSTED_PREPARE_ENVIRONMENT,
 } from "~/lib/managers/cli-harnesses";
-import type { GuestDriver, SandboxSessionSettings } from "~/lib/sandbox";
+import type { SandboxDriver, SandboxSessionSettings } from "~/lib/sandbox";
 
 function requireSpawn(settings: SandboxSessionSettings) {
   const spawn = settings.container.processes?.spawn;
@@ -178,7 +178,7 @@ function sandboxProcessToCliProcess(child: SandboxPipedProcess): CliProcess {
   };
 }
 
-interface GuestSpawnRequest {
+interface SandboxSpawnRequest {
   readonly argv: readonly string[];
   readonly cwd?: string;
   readonly env?: Readonly<Record<string, string>>;
@@ -191,19 +191,22 @@ function assertSafeSpawnEnvironment(
   driverEnvironment?: Readonly<Record<string, string>>
 ): void {
   const reserved = [
-    ...(settings.execution?.guest?.reservedEnvironment ?? []),
-    ...(settings.guests?.[settings.harness]?.reservedEnvironment ?? []),
+    ...(settings.execution?.sandbox?.reservedEnvironment ?? []),
+    ...(settings.descriptors?.[settings.harness]?.reservedEnvironment ?? []),
   ];
-  const guest =
+  const descriptor =
     reserved.length > 0 ? { reservedEnvironment: reserved } : undefined;
-  const reservedEnvironment = reservedEnvironmentFor(settings.harness, guest);
+  const reservedEnvironment = reservedEnvironmentFor(
+    settings.harness,
+    descriptor
+  );
   if (reservedEnvironment.length === 0) {
     return;
   }
   assertSafeContainerEnvironment(
     settings.harness,
     settings.container.env,
-    guest
+    descriptor
   );
   if (!driverEnvironment) {
     return;
@@ -221,12 +224,12 @@ function assertSafeSpawnEnvironment(
   }
 }
 
-function createGuestSpawner(
+function createSandboxSpawner(
   settings: SandboxSessionSettings,
   baseEnvironment: Readonly<Record<string, string>>
 ) {
   const spawn = requireSpawn(settings);
-  return (request: GuestSpawnRequest): Promise<SandboxPipedProcess> => {
+  return (request: SandboxSpawnRequest): Promise<SandboxPipedProcess> => {
     assertSafeSpawnEnvironment(settings, baseEnvironment, request.env);
     return spawn(request.argv, {
       cwd: request.cwd || DEFAULT_SANDBOX_WORKING_DIRECTORY,
@@ -238,25 +241,25 @@ function createGuestSpawner(
   };
 }
 
-export function guestSpawn(
+export function sandboxSpawn(
   settings: SandboxSessionSettings,
   environment: Readonly<Record<string, string>>
 ): CliSpawn {
-  const spawn = createGuestSpawner(settings, environment);
+  const spawn = createSandboxSpawner(settings, environment);
   return async (argv, { cwd, env, signal }) =>
     sandboxProcessToCliProcess(await spawn({ argv, cwd, env, signal }));
 }
 
-const GUEST_CLAUDE_FORWARDED_ENV = [
+const SANDBOX_CLAUDE_FORWARDED_ENV = [
   "CLAUDE_CODE_PROMPT_CACHE_TTL",
   "MCP_CONNECTION_NONBLOCKING",
 ] as const;
 
-function guestClaudeRuntimeEnv(
+function sandboxClaudeRuntimeEnv(
   requested: Readonly<Record<string, string | undefined>>
 ): Record<string, string> {
   const env: Record<string, string> = {};
-  for (const key of GUEST_CLAUDE_FORWARDED_ENV) {
+  for (const key of SANDBOX_CLAUDE_FORWARDED_ENV) {
     const value = requested[key];
     if (value !== undefined) {
       env[key] = value;
@@ -265,12 +268,12 @@ function guestClaudeRuntimeEnv(
   return env;
 }
 
-export function createClaudeCodeGuestDriver(options?: {
+export function createSandboxClaudeCodeDriver(options?: {
   readonly effort?: "low" | "medium" | "high" | "xhigh" | "max";
   readonly promptCacheTtl?: "5m" | "1h";
-}): GuestDriver {
-  return async ({ guest, settings }) => {
-    const spawn = createGuestSpawner(settings, guest.environment);
+}): SandboxDriver {
+  return async ({ sandbox, settings }) => {
+    const spawn = createSandboxSpawner(settings, sandbox.environment);
     const { createClaudeCodeDriver } = await import(
       "@foundry/models/providers/claude-code"
     );
@@ -283,8 +286,8 @@ export function createClaudeCodeGuestDriver(options?: {
         : { promptCacheTtl: options.promptCacheTtl }),
       settings: {
         ...(options?.effort === undefined ? {} : { effort: options.effort }),
-        env: { ...guest.environment },
-        pathToClaudeCodeExecutable: guest.executable,
+        env: { ...sandbox.environment },
+        pathToClaudeCodeExecutable: sandbox.executable,
         systemPrompt: settings.instructions
           ? {
               append: settings.instructions,
@@ -301,9 +304,9 @@ export function createClaudeCodeGuestDriver(options?: {
       spawnClaudeCodeProcess: (request) =>
         prepareSandboxProcess(() =>
           spawn({
-            argv: [guest.executable, ...request.args],
+            argv: [sandbox.executable, ...request.args],
             cwd: DEFAULT_SANDBOX_WORKING_DIRECTORY,
-            env: guestClaudeRuntimeEnv(request.env),
+            env: sandboxClaudeRuntimeEnv(request.env),
             signal: request.signal,
           })
         ),
@@ -312,16 +315,16 @@ export function createClaudeCodeGuestDriver(options?: {
 }
 
 export const FIRST_PARTY_DRIVERS: {
-  readonly [H in CliHarness]: GuestDriver<GuestAuth<H>>;
+  readonly [H in CliHarness]: SandboxDriver<SandboxAuth<H>>;
 } = {
-  "claude-code": createClaudeCodeGuestDriver(),
-  codex: async ({ auth, guest, settings }) => {
+  "claude-code": createSandboxClaudeCodeDriver(),
+  codex: async ({ auth, sandbox, settings }) => {
     const { createCodexDriver } = await import("@foundry/models/drivers/codex");
     return createCodexDriver({
       agentId: settings.agentId,
-      binPath: guest.executable,
+      binPath: sandbox.executable,
       cwd: DEFAULT_SANDBOX_WORKING_DIRECTORY,
-      env: guest.environment,
+      env: sandbox.environment,
       instructions: settings.instructions,
       modelId: settings.modelId,
       ...(auth.kind === "chatgpt"
@@ -331,22 +334,22 @@ export const FIRST_PARTY_DRIVERS: {
               codexSubscriptionTokens(settings.execution?.env),
           }
         : {}),
-      spawn: guestSpawn(settings, guest.environment),
+      spawn: sandboxSpawn(settings, sandbox.environment),
     });
   },
-  pi: async ({ guest, settings }) => {
+  pi: async ({ sandbox, settings }) => {
     const { createPiDriver } = await import("@foundry/models/drivers/pi");
     return createPiDriver({
       agentId: settings.agentId,
-      binPath: guest.executable,
+      binPath: sandbox.executable,
       cwd: DEFAULT_SANDBOX_WORKING_DIRECTORY,
-      env: guest.environment,
+      env: sandbox.environment,
       instructions: settings.instructions,
       modelId: settings.modelId,
-      sessionDirectory: `${guest.environment.PI_CODING_AGENT_DIR}/sessions`,
-      spawn: guestSpawn(settings, guest.environment),
+      sessionDirectory: `${sandbox.environment.PI_CODING_AGENT_DIR}/sessions`,
+      spawn: sandboxSpawn(settings, sandbox.environment),
       async writeExtension(source) {
-        const path = `${guest.environment.PI_CODING_AGENT_DIR}/foundry-tools.mjs`;
+        const path = `${sandbox.environment.PI_CODING_AGENT_DIR}/foundry-tools.mjs`;
         await settings.container.files.copyIn({
           [path]: new TextEncoder().encode(source),
         });

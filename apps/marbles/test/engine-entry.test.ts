@@ -7,15 +7,15 @@ import { Catalog } from "~/authoring/catalog";
 import { createEngine } from "~/create";
 import { fileIdentity, queuedFiles } from "~/database/client";
 import { openWorkspaceRecords } from "~/database/managed";
-import { providerStoreForState } from "~/database/open";
+import { providerStoreAt } from "~/database/open";
 import { Engine } from "~/entries/engine";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 import { Engine as PortableEngine } from "~/lib/engine";
 import { MemoryWorkspaceRecords } from "~/lib/events/records";
 import { Engine as LibEntryEngine } from "~/lib/index";
 import { claimProcess, readProcess } from "~/process/instance";
-import { saveSettings, settingsPath } from "~/state/settings";
-import { workspaceState } from "~/state/workspace";
+import { saveSettings, settingsPath } from "~/storage/settings";
+import { workspaceStorage } from "~/storage/workspace";
 import { testInstances } from "./helpers/engine";
 
 const roots: string[] = [];
@@ -42,7 +42,7 @@ function published(
     ...testInstances({ root }),
     root,
     workspaceId,
-    ...(state === undefined ? {} : { state }),
+    ...(state === undefined ? {} : { dataDir: state }),
     ...extra,
   });
 }
@@ -69,24 +69,24 @@ describe("the published Engine", () => {
     const state = join(scratch(), "app-state");
     const { read } = await across(() => published(state, "my-app"));
     expect(read).toBe("Kept");
-    expect(existsSync(stateDatabase(state))).toBe(true);
+    expect(existsSync(databasePath(state))).toBe(true);
   });
 
   it("keeps the tasks of an engine over a Marbles workspace dir in its state root's database, the CLI's", async () => {
     const stateRoot = join(scratch(), "marbles");
-    const workspace = workspaceState(stateRoot, scratch());
+    const workspace = workspaceStorage(stateRoot, scratch());
     mkdirSync(workspace.dir, { recursive: true });
     const { read } = await across(() =>
       published(workspace.dir, workspace.id, { root: workspace.root })
     );
     expect(read).toBe("Kept");
-    expect(existsSync(stateDatabase(stateRoot))).toBe(true);
-    expect(existsSync(stateDatabase(workspace.dir))).toBe(false);
+    expect(existsSync(databasePath(stateRoot))).toBe(true);
+    expect(existsSync(databasePath(workspace.dir))).toBe(false);
   });
 
   it("saves an embedded workspace run's transcript beside the shared database", async () => {
     const stateRoot = scratch();
-    const workspace = workspaceState(stateRoot, scratch());
+    const workspace = workspaceStorage(stateRoot, scratch());
     const engine = published(workspace.dir, workspace.id, {
       root: workspace.root,
     });
@@ -111,8 +111,8 @@ describe("the published Engine", () => {
       const root = scratch();
       return new Engine({
         ...testInstances({ root }),
+        dataDir: state,
         root,
-        state,
         workspaceId: "lib-app",
       });
     };
@@ -124,10 +124,10 @@ describe("the published Engine", () => {
     expect(Object.keys(lib)).not.toContain("DatabaseProviderStore");
     expect(Object.keys(lib)).not.toContain("FileRunOutputSink");
     const state = join(scratch(), "provider-state");
-    await providerStoreForState(state).update(undefined, () => ({
+    await providerStoreAt(state).update(undefined, () => ({
       machine: { providers: [], version: 1 },
     }));
-    expect((await providerStoreForState(state).read()).machine).toEqual({
+    expect((await providerStoreAt(state).read()).machine).toEqual({
       providers: [],
       version: 1,
     });
@@ -137,7 +137,7 @@ describe("the published Engine", () => {
     const state = join(scratch(), "closing");
     const engine = published(state, "closing");
     await new Tasks({ store: engine.taskStore }).create({ title: "Open" });
-    const identity = fileIdentity(stateDatabase(state));
+    const identity = fileIdentity(databasePath(state));
     expect(queuedFiles()).toContain(identity);
     await engine.dispose();
     expect(queuedFiles()).not.toContain(identity);
@@ -147,7 +147,7 @@ describe("the published Engine", () => {
     const state = join(scratch(), "same-name");
     const { read } = await across(() => published(state, "same-name"));
     expect(read).toBe("Kept");
-    expect(existsSync(stateDatabase(state))).toBe(true);
+    expect(existsSync(databasePath(state))).toBe(true);
   });
 
   it("keeps tasks in memory when told to, or with no state", async () => {
@@ -161,7 +161,7 @@ describe("the published Engine", () => {
         )
       ).read
     ).toBeUndefined();
-    expect(existsSync(stateDatabase(state))).toBe(false);
+    expect(existsSync(databasePath(state))).toBe(false);
     expect(
       (await across(() => published(undefined, "none"))).read
     ).toBeUndefined();
@@ -172,12 +172,12 @@ describe("the published Engine", () => {
     const make = () =>
       published(undefined, "hosted", {
         records: openWorkspaceRecords({
-          state: stateRoot,
+          rootDir: stateRoot,
           workspaceId: "hosted",
         }),
       });
     expect((await across(make)).read).toBe("Kept");
-    expect(existsSync(stateDatabase(stateRoot))).toBe(true);
+    expect(existsSync(databasePath(stateRoot))).toBe(true);
   });
 
   it("keeps its tasks while the host holds its state dir's claim, as the docs say to", async () => {
@@ -252,7 +252,7 @@ describe("the published Engine", () => {
     const stateRoot = join(scratch(), "ws-state-root");
     mkdirSync(stateRoot, { recursive: true });
     saveSettings(settingsPath(stateRoot), { usageAccess: false });
-    const ws = workspaceState(stateRoot, scratch());
+    const ws = workspaceStorage(stateRoot, scratch());
     mkdirSync(ws.dir, { recursive: true });
 
     const limitsSpy = vi.fn(async () => ({ limits: [] }));

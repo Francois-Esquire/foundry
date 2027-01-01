@@ -38,7 +38,7 @@ import type { StoreDatabase } from "~/database/types";
 import { WorkspaceRegistry } from "~/database/workspaces";
 import type { ResourceKind, ResourceRef } from "~/lib/definitions/resources";
 import type { RunFilter } from "~/lib/runs/resource";
-import type { WorkspaceRecord } from "~/state/workspace";
+import type { WorkspaceRecord } from "~/storage/workspace";
 
 export type { RunResource } from "~/database/resource-runs";
 export const ALL_WORKSPACES = "all";

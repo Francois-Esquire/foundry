@@ -18,7 +18,7 @@ export async function runDurableProcess(
       return readFileSync(log, "utf8").trim().split("\n").length;
     })
   );
-  const engine = testEngine({ state });
+  const engine = testEngine({ dataDir: state });
   engine.define(read);
   try {
     await engine.start();

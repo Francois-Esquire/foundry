@@ -64,7 +64,7 @@ not share one writable `$FOUNDRY_ROOT` across multiple hosts.
   `interrupted`.
 - Ephemeral containers lose history unless `$FOUNDRY_ROOT` is mounted on a
   persistent volume.
-- Sandbox guests, mounts, and network allowlists must be supported by the
+- Sandbox containers, mounts, and network allowlists must be supported by the
   target host runtime.
 - External schedulers calling `marbles trigger <name>` or
   `marbles trigger <name> --async --key <k>` should target workflows that do

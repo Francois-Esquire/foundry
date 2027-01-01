@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { containsPath, nearestEnclosingWorkspace } from "~/lib/events/paths";
 import { sha256HexSync } from "~/lib/shared/hash";
 import type { WorkspaceState } from "~/model/connection";
-import { realPathOf, workspaceState } from "~/state/workspace";
+import { realPathOf, workspaceStorage } from "~/storage/workspace";
 import { resolveSource, sourceFiles, sourceRoot } from "~/workspace/source";
 
 const GITDIR_LINE = /^gitdir:\s*(.+)$/m;
@@ -30,10 +30,10 @@ export interface WorkspaceInventoryEntry {
 interface WorkspaceResolutionInput {
   readonly cwd?: string;
   readonly homeDir?: string;
+  readonly rootDir?: string;
   readonly roots?: readonly string[];
   readonly selector?: string;
   readonly source?: string;
-  readonly stateRoot?: string;
 }
 
 type MatchKind =
@@ -78,7 +78,7 @@ type WorkspaceResolutionResult =
 
 interface WalkOpts {
   readonly homeDir: string;
-  readonly stateRoot?: string;
+  readonly rootDir?: string;
 }
 interface Worktree {
   readonly primaryRoot: string;
@@ -129,7 +129,7 @@ function disc(
 ): ResolvedWorkspace {
   const c = canon(root);
   const id = existsSync(c)
-    ? workspaceState("", c).id
+    ? workspaceStorage("", c).id
     : sha256HexSync(c).slice(0, 12);
   return { config, id, kind: "discovered", matchedBy, root: c };
 }
@@ -161,20 +161,20 @@ function* ancestors(start: string, stopAt?: string): Generator<string> {
 
 const walkOpts = (i?: {
   readonly homeDir?: string;
-  readonly stateRoot?: string;
+  readonly rootDir?: string;
 }): WalkOpts => ({
   homeDir: canon(i?.homeDir ?? homedir()),
-  ...(i?.stateRoot ? { stateRoot: canon(i.stateRoot) } : {}),
+  ...(i?.rootDir ? { rootDir: canon(i.rootDir) } : {}),
 });
 
-const isState = (p: string, o: WalkOpts): boolean => {
+const isRootDir = (p: string, o: WalkOpts): boolean => {
   const c = canon(p);
-  return c === join(o.homeDir, ".foundry", "marbles") || c === o.stateRoot;
+  return c === join(o.homeDir, ".foundry", "marbles") || c === o.rootDir;
 };
 
 function detectSourceAt(dir: string, o: WalkOpts): string | undefined {
   const def = join(dir, ".foundry", "marbles");
-  if (existsSync(def) && !isState(def, o)) {
+  if (existsSync(def) && !isRootDir(def, o)) {
     return def;
   }
   const legacy = join(dir, "marbles.config.ts");
@@ -223,7 +223,7 @@ export function canonicalWorkspacePlacement(
   options?: {
     readonly exactSource?: boolean;
     readonly homeDir?: string;
-    readonly stateRoot?: string;
+    readonly rootDir?: string;
   }
 ): {
   readonly config: string | null;
@@ -237,7 +237,7 @@ export function canonicalWorkspacePlacement(
   const configPath = resolveSource(source, root ?? dirname(source));
   const canonicalConfigPath = canon(configPath);
   const config =
-    !isState(canonicalConfigPath, o) && sourceFiles(configPath) !== undefined
+    !isRootDir(canonicalConfigPath, o) && sourceFiles(configPath) !== undefined
       ? configPath
       : null;
   const derived = canon(
@@ -257,7 +257,7 @@ export function canonicalWorkspacePlacement(
       ? canon(toPrimary(wt, canonicalConfigPath))
       : configPath;
   const pCfg =
-    !isState(pPath, o) && sourceFiles(pPath) !== undefined
+    !isRootDir(pPath, o) && sourceFiles(pPath) !== undefined
       ? pPath
       : detectSourceAt(pRoot, o);
   if (config === null || pCfg !== undefined) {

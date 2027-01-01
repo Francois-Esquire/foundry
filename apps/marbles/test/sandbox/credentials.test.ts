@@ -11,9 +11,9 @@ import { expect, it, vi } from "vitest";
 import {
   claudeLoginLocation,
   claudeSubscriptionToken,
-  guestAuth,
   piCredential,
-} from "~/host/guest/credentials";
+  sandboxAuth,
+} from "~/host/sandbox/credentials";
 
 it("selects the active subscription access token without returning refresh credentials", async () => {
   const readCredentials = vi.fn();
@@ -74,12 +74,12 @@ it("rejects blank Pi credentials and redacts CLI failures", async () => {
   await expect(failure).rejects.not.toThrow("private-key-in-cli-output");
 });
 
-it("takes a guest's Claude login from the provider instance's environment, never the host process's", async () => {
+it("takes a sandbox's Claude login from the provider instance's environment, never the host process's", async () => {
   const saved = process.env.CLAUDE_CODE_OAUTH_TOKEN;
   process.env.CLAUDE_CODE_OAUTH_TOKEN = "host-process-token";
   try {
     await expect(
-      guestAuth("claude-code", {
+      sandboxAuth("claude-code", {
         env: { CLAUDE_CODE_OAUTH_TOKEN: "instance-token" },
       })
     ).resolves.toEqual({ kind: "oauth", token: "instance-token" });
@@ -104,22 +104,22 @@ it("keeps a configured Claude API key with its endpoint and rejects unsupported 
     ANTHROPIC_BASE_URL: "https://claude.example.test",
     CLAUDE_CODE_OAUTH_TOKEN: "subscription",
   };
-  await expect(guestAuth("claude-code", { env })).resolves.toEqual({
+  await expect(sandboxAuth("claude-code", { env })).resolves.toEqual({
     apiKey: "instance-key",
     baseURL: env.ANTHROPIC_BASE_URL,
     kind: "apiKey",
   });
   await expect(
-    guestAuth("claude-code", {
+    sandboxAuth("claude-code", {
       env: { ...env, CLAUDE_CODE_USE_VERTEX: "true" },
     })
   ).rejects.toThrow("unsupported");
   await expect(
-    guestAuth("claude-code", { env: { ...env, ANTHROPIC_API_KEY: "" } })
+    sandboxAuth("claude-code", { env: { ...env, ANTHROPIC_API_KEY: "" } })
   ).rejects.toThrow("custom Claude Code endpoint");
 });
 
-it("takes a guest's Codex login from the instance's CODEX_HOME, else its HOME", async () => {
+it("takes a sandbox's Codex login from the instance's CODEX_HOME, else its HOME", async () => {
   const root = mkdtempSync(join(tmpdir(), "marbles-codex-login-"));
   const login = (dir: string, token: string) => {
     mkdirSync(dir, { recursive: true });
@@ -134,13 +134,13 @@ it("takes a guest's Codex login from the instance's CODEX_HOME, else its HOME", 
     login(join(root, "work"), "work-token");
     login(join(root, "home", ".codex"), "home-token");
     await expect(
-      guestAuth("codex", { env: { CODEX_HOME: join(root, "work") } })
+      sandboxAuth("codex", { env: { CODEX_HOME: join(root, "work") } })
     ).resolves.toMatchObject({ tokens: { accessToken: "work-token" } });
     await expect(
-      guestAuth("codex", { env: { HOME: join(root, "home") } })
+      sandboxAuth("codex", { env: { HOME: join(root, "home") } })
     ).resolves.toMatchObject({ tokens: { accessToken: "home-token" } });
     await expect(
-      guestAuth("codex", { env: { CODEX_HOME: join(root, "missing") } })
+      sandboxAuth("codex", { env: { CODEX_HOME: join(root, "missing") } })
     ).rejects.toThrow("Codex subscription login is unavailable");
   } finally {
     rmSync(root, { force: true, recursive: true });
@@ -194,7 +194,7 @@ it("asks the instance's configured Pi binary for its key", async () => {
   chmodSync(bin, 0o755);
   try {
     await expect(
-      guestAuth("pi", { bin, env: { PATH: "/nonexistent" } })
+      sandboxAuth("pi", { bin, env: { PATH: "/nonexistent" } })
     ).resolves.toEqual({ apiKey: "configured-pi-key", kind: "apiKey" });
   } finally {
     rmSync(root, { force: true, recursive: true });

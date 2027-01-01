@@ -5,8 +5,8 @@ import { createContainers, prepareSandboxProcess } from "@foundry/sandbox/node";
 import { createMicrosandboxDriver } from "@foundry/sandbox/providers/microsandbox";
 import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
 import { beforeAll, describe, expect, it } from "vitest";
-import { guestAuth } from "~/host/guest/credentials";
-import { prepareGuest } from "~/host/guest/prepare";
+import { sandboxAuth } from "~/host/sandbox/credentials";
+import { prepareSandbox } from "~/host/sandbox/prepare";
 import { claudeCode } from "~/providers/claude-code";
 
 function requireSpawn(target: Container) {
@@ -49,13 +49,13 @@ describe("pinned native CLI control protocols in MicroSandbox", () => {
 
   it("installs the standalone Pi binary and answers a state request without inference", async () => {
     const abort = new AbortController();
-    const guest = await prepareGuest(container, {
+    const prepared = await prepareSandbox(container, {
       auth: { apiKey: "offline", kind: "apiKey" },
       harness: "pi",
       sessionId: "offline-pi",
       signal: abort.signal,
     });
-    const directory = guest.environment.PI_CODING_AGENT_DIR;
+    const directory = prepared.environment.PI_CODING_AGENT_DIR;
     await container.files.copyIn({
       [`${directory}/auth.json`]: new TextEncoder().encode(
         JSON.stringify({
@@ -65,7 +65,7 @@ describe("pinned native CLI control protocols in MicroSandbox", () => {
     });
     const saved = await container.commands.exec(
       [
-        guest.executable,
+        prepared.executable,
         "auth",
         "print-api-key",
         "--model",
@@ -73,7 +73,7 @@ describe("pinned native CLI control protocols in MicroSandbox", () => {
       ],
       {
         environment: {
-          ...guest.environment,
+          ...prepared.environment,
           ANTHROPIC_API_KEY: "offline-other",
           PI_OFFLINE: "1",
         },
@@ -85,7 +85,7 @@ describe("pinned native CLI control protocols in MicroSandbox", () => {
     const child = prepareSandboxProcess(() =>
       requireSpawn(container)(
         [
-          guest.executable,
+          prepared.executable,
           "--mode",
           "rpc",
           "--no-session",
@@ -95,7 +95,7 @@ describe("pinned native CLI control protocols in MicroSandbox", () => {
         ],
         {
           cwd: "/workspace",
-          environment: { ...guest.environment, PI_OFFLINE: "1" },
+          environment: { ...prepared.environment, PI_OFFLINE: "1" },
           signal: abort.signal,
         }
       )
@@ -120,8 +120,8 @@ describe("pinned native CLI control protocols in MicroSandbox", () => {
 
   it("recognizes a subscription token in Claude and completes its control handshake without a model turn", async () => {
     const abort = new AbortController();
-    const guest = await prepareGuest(container, {
-      auth: await guestAuth("claude-code", {
+    const prepared = await prepareSandbox(container, {
+      auth: await sandboxAuth("claude-code", {
         env: { CLAUDE_CODE_OAUTH_TOKEN: "offline-subscription-token" },
       }),
       harness: "claude-code",
@@ -129,13 +129,13 @@ describe("pinned native CLI control protocols in MicroSandbox", () => {
       signal: abort.signal,
     });
     const version = await container.commands.exec([
-      guest.executable,
+      prepared.executable,
       "--version",
     ]);
     expect(version.stdout).toContain("2.1.330");
     const status = await container.commands.exec(
-      [guest.executable, "auth", "status"],
-      { environment: guest.environment, signal: abort.signal }
+      [prepared.executable, "auth", "status"],
+      { environment: prepared.environment, signal: abort.signal }
     );
     expect(status.exitCode).toBe(0);
     expect(JSON.parse(status.stdout)).toMatchObject({
@@ -145,7 +145,7 @@ describe("pinned native CLI control protocols in MicroSandbox", () => {
     const child = prepareSandboxProcess(() =>
       requireSpawn(container)(
         [
-          guest.executable,
+          prepared.executable,
           "--input-format",
           "stream-json",
           "--output-format",
@@ -158,7 +158,7 @@ describe("pinned native CLI control protocols in MicroSandbox", () => {
         ],
         {
           cwd: "/workspace",
-          environment: guest.environment,
+          environment: prepared.environment,
           signal: abort.signal,
         }
       )
@@ -183,7 +183,7 @@ describe("pinned native CLI control protocols in MicroSandbox", () => {
   });
 
   it.each(["configured", "override"] as const)(
-    "sends the %s Claude API key to the selected Messages endpoint from inside the VM",
+    "sends the %s Claude API key to the selected Messages endpoint from inside the sandbox",
     async (source) => {
       const abort = new AbortController();
       const endpoint = prepareSandboxProcess(() =>
@@ -231,13 +231,13 @@ describe("pinned native CLI control protocols in MicroSandbox", () => {
           },
         });
         expect.assert(execution);
-        const guest = await prepareGuest(container, {
-          auth: await guestAuth("claude-code", {
+        const prepared = await prepareSandbox(container, {
+          auth: await sandboxAuth("claude-code", {
             apiKey: override,
             env: execution.env,
           }),
           harness: "claude-code",
-          sessionId: `guest-api-key-${source}`,
+          sessionId: `sandbox-api-key-${source}`,
           signal: abort.signal,
         });
         const observed = nextJson(
@@ -247,7 +247,7 @@ describe("pinned native CLI control protocols in MicroSandbox", () => {
         const child = prepareSandboxProcess(() =>
           requireSpawn(container)(
             [
-              guest.executable,
+              prepared.executable,
               "-p",
               "--model",
               "sonnet",
@@ -257,7 +257,7 @@ describe("pinned native CLI control protocols in MicroSandbox", () => {
             ],
             {
               cwd: "/workspace",
-              environment: guest.environment,
+              environment: prepared.environment,
               signal: abort.signal,
             }
           )
@@ -281,7 +281,7 @@ describe("pinned native CLI control protocols in MicroSandbox", () => {
 
   it("installs pinned Codex and initializes a native thread without sending inference input", async () => {
     const abort = new AbortController();
-    const guest = await prepareGuest(container, {
+    const prepared = await prepareSandbox(container, {
       auth: {
         kind: "chatgpt",
         tokens: { accessToken: "offline", chatgptAccountId: "offline" },
@@ -291,14 +291,14 @@ describe("pinned native CLI control protocols in MicroSandbox", () => {
       signal: abort.signal,
     });
     const version = await container.commands.exec([
-      guest.executable,
+      prepared.executable,
       "--version",
     ]);
     expect(version.stdout).toContain("0.166.0");
     const child = prepareSandboxProcess(() =>
-      requireSpawn(container)([guest.executable, "app-server"], {
+      requireSpawn(container)([prepared.executable, "app-server"], {
         cwd: "/workspace",
-        environment: guest.environment,
+        environment: prepared.environment,
         signal: abort.signal,
       })
     );

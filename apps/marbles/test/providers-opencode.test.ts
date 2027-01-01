@@ -15,14 +15,14 @@ import {
 } from "@foundry.sh/marbles/providers/opencode";
 import { describe, expect, it, vi } from "vitest";
 import {
-  createOpencodeGuestDescriptor,
-  createOpencodeGuestDriver,
-  OPENCODE_PREBAKED_EXECUTABLE,
-} from "~/host/guest/opencode";
-import {
   createLocalOpencodeDriver,
   localOpencodeEnvironment,
 } from "~/host/local/opencode";
+import {
+  createSandboxOpencodeDescriptor,
+  createSandboxOpencodeDriver,
+  OPENCODE_PREBAKED_EXECUTABLE,
+} from "~/host/sandbox/opencode";
 import { BUILTIN_PROVIDER_EXPORTS } from "~/lib/providers/builtins";
 import { DEFAULT_PROVIDERS } from "~/providers/defaults";
 
@@ -193,14 +193,14 @@ describe("Marbles OpenCode provider", () => {
     }
   });
 
-  it("enforces guest descriptor auth and prepares isolated 0700 XDG directories", async () => {
-    const descriptor = createOpencodeGuestDescriptor();
+  it("enforces sandbox descriptor auth and prepares isolated 0700 XDG directories", async () => {
+    const descriptor = createSandboxOpencodeDescriptor();
     expect(descriptor.provisioning).toBe("prebaked");
     expect(descriptor.prebakedExecutable).toBe(OPENCODE_PREBAKED_EXECUTABLE);
 
     const { authenticate } = descriptor;
     if (!authenticate) {
-      throw new Error("Expected authenticate on OpenCode guest descriptor");
+      throw new Error("Expected authenticate on OpenCode sandbox descriptor");
     }
 
     await expect(authenticate({ oauthToken: "oauth-token" })).rejects.toThrow(
@@ -212,21 +212,21 @@ describe("Marbles OpenCode provider", () => {
     );
 
     const auth = await authenticate({
-      apiKey: "sk-oc-guest",
+      apiKey: "sk-oc-sandbox",
     });
     expect(auth).toEqual({
-      apiKey: "sk-oc-guest",
+      apiKey: "sk-oc-sandbox",
       envKey: "OPENCODE_API_KEY",
       kind: "apiKey",
     });
 
-    const guestEnv = descriptor.env("/var/state", auth);
-    expect(guestEnv.OPENCODE_API_KEY).toBe("sk-oc-guest");
-    expect(guestEnv.OPENCODE_DISABLE_PROJECT_CONFIG).toBe("1");
-    expect(guestEnv.OPENCODE_CONFIG_CONTENT).toBe(
+    const sandboxEnv = descriptor.env("/var/state", auth);
+    expect(sandboxEnv.OPENCODE_API_KEY).toBe("sk-oc-sandbox");
+    expect(sandboxEnv.OPENCODE_DISABLE_PROJECT_CONFIG).toBe("1");
+    expect(sandboxEnv.OPENCODE_CONFIG_CONTENT).toBe(
       JSON.stringify({ permission: { "*": "ask" } })
     );
-    expect(guestEnv.XDG_DATA_HOME).toBe("/var/state/opencode/data");
+    expect(sandboxEnv.XDG_DATA_HOME).toBe("/var/state/opencode/data");
 
     const exec = vi
       .fn()
@@ -276,20 +276,20 @@ describe("Marbles OpenCode provider", () => {
       }
     );
 
-    const guestDriverFactory = createOpencodeGuestDriver();
-    const guestDriver = await guestDriverFactory({
+    const sandboxDriverFactory = createSandboxOpencodeDriver();
+    const sandboxDriver = await sandboxDriverFactory({
       auth,
-      guest: {
-        environment: guestEnv,
+      sandbox: {
+        environment: sandboxEnv,
         executable: OPENCODE_PREBAKED_EXECUTABLE,
       },
       settings: {
-        agentId: "guest-reviewer",
+        agentId: "sandbox-reviewer",
         container: {
           env: {},
           processes: { spawn: fakeContainerSpawn },
         } as never,
-        guests: { opencode: descriptor } as never,
+        descriptors: { opencode: descriptor } as never,
         harness: "opencode",
         hostCwd: "/workspace",
         modelId: "opencode/big-pickle",
@@ -298,8 +298,8 @@ describe("Marbles OpenCode provider", () => {
     });
 
     await expect(
-      guestDriver.run({
-        input: "Check guest spawn",
+      sandboxDriver.run({
+        input: "Check sandbox spawn",
         profile: {
           allowedTools: [],
           disallowedTools: [],
@@ -315,16 +315,16 @@ describe("Marbles OpenCode provider", () => {
     expect(spawnedEnvs[0]?.OPENCODE_CONFIG_CONTENT).toBe(
       JSON.stringify({ permission: { "*": "ask" } })
     );
-    await guestDriver.close?.();
+    await sandboxDriver.close?.();
 
-    const unsafeContainerDriver = await guestDriverFactory({
+    const unsafeContainerDriver = await sandboxDriverFactory({
       auth,
-      guest: {
-        environment: guestEnv,
+      sandbox: {
+        environment: sandboxEnv,
         executable: OPENCODE_PREBAKED_EXECUTABLE,
       },
       settings: {
-        agentId: "guest-reviewer",
+        agentId: "sandbox-reviewer",
         container: {
           env: {
             OPENCODE_CONFIG_CONTENT: JSON.stringify({
@@ -333,7 +333,7 @@ describe("Marbles OpenCode provider", () => {
           },
           processes: { spawn: fakeContainerSpawn },
         } as never,
-        guests: { opencode: descriptor } as never,
+        descriptors: { opencode: descriptor } as never,
         harness: "opencode",
         hostCwd: "/workspace",
         modelId: "opencode/big-pickle",

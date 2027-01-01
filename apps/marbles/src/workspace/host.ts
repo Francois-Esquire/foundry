@@ -31,8 +31,8 @@ import {
   isUsageAccessAllowed,
   loadSettings,
   settingsPath,
-} from "~/state/settings";
-import type { Workspace } from "~/state/workspace";
+} from "~/storage/settings";
+import type { Workspace } from "~/storage/workspace";
 import { BackgroundRuns } from "~/workspace/background-runs";
 import { Diagnostics, hostOutput } from "~/workspace/diagnostics";
 import { workspaceFeed } from "~/workspace/feed";
@@ -67,9 +67,9 @@ export interface HostWorkspaceOptions {
   readonly prepare?: (engine: Engine) => void;
   readonly print?: (line: string) => void;
   readonly read?: (file: string) => void;
+  readonly rootDir: string;
   readonly source: string;
   readonly spawned?: string;
-  readonly state: string;
 }
 
 export interface WorkspaceHost extends WorkspaceConnection {
@@ -164,8 +164,8 @@ export async function stageWorkspace(
     ...(options.directory === undefined
       ? {}
       : { directory: options.directory }),
+    rootDir: options.rootDir,
     ...(options.spawned === undefined ? {} : { spawned: options.spawned }),
-    state: options.state,
   };
   const loaded = await openWorkspace(hostOptions, {
     ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
@@ -195,7 +195,7 @@ export async function stageWorkspace(
   try {
     own =
       shared === undefined
-        ? await openHostDatabase(hostOptions.state)
+        ? await openHostDatabase(hostOptions.rootDir)
         : undefined;
     opened = await asRegistered(
       shared ?? own,
@@ -265,7 +265,7 @@ export async function stageWorkspace(
                   artifacts: hostOptions.artifacts,
                   database: database.database,
                   own: engine.feed,
-                  state: hostOptions.state,
+                  rootDir: hostOptions.rootDir,
                   workspace: opened.workspace.id,
                 }),
           ...(database === undefined
@@ -273,7 +273,7 @@ export async function stageWorkspace(
             : {
                 others: otherWorkspaces({
                   database: database.database,
-                  state: hostOptions.state,
+                  rootDir: hostOptions.rootDir,
                   workspace: opened.workspace.id,
                 }),
               }),
@@ -281,10 +281,10 @@ export async function stageWorkspace(
             ? {}
             : { onClose: options.onClose }),
           print,
+          rootDir: hostOptions.rootDir,
           setStatus: (line) => {
             status = line;
           },
-          state: hostOptions.state,
           status: () => status,
         });
       } catch (error) {
@@ -304,8 +304,8 @@ interface Status {
   readonly onClose?: (closing: Promise<void>) => void;
   readonly others?: (now: number) => Promise<OtherWorkspaces>;
   readonly print: (line: string) => void;
+  readonly rootDir: string;
   readonly setStatus: (line: string) => void;
-  readonly state: string;
   readonly status: () => string;
 }
 
@@ -416,8 +416,8 @@ function hosted(
     onClose,
     others,
     print,
+    rootDir,
     setStatus,
-    state,
     status,
   }: Status
 ): GenerationHost {
@@ -562,7 +562,8 @@ function hosted(
     models: engine.models,
     ...(engine.priceFeed === undefined ? {} : { priceFeed: engine.priceFeed }),
     usage: engine.providerUsage,
-    usageAccess: () => isUsageAccessAllowed(loadSettings(settingsPath(state))),
+    usageAccess: () =>
+      isUsageAccessAllowed(loadSettings(settingsPath(rootDir))),
   });
 
   let closing: Promise<void> | undefined;

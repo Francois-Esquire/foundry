@@ -20,7 +20,7 @@ import {
   type WorkspaceLoadEntry,
 } from "~/process/protocol";
 import { errorMessage } from "~/process/transport";
-import type { WorkspaceRecord } from "~/state/workspace";
+import type { WorkspaceRecord } from "~/storage/workspace";
 
 type PrintTarget = Pick<WorkspaceRecord, "config" | "id" | "root">;
 

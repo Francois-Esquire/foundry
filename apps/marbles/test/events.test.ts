@@ -98,7 +98,11 @@ function engineWith(
     ...extra,
     print,
     ...(state
-      ? { records: machine.records(state), state, workspaceId: basename(state) }
+      ? {
+          dataDir: state,
+          records: machine.records(state),
+          workspaceId: basename(state),
+        }
       : {}),
   });
   for (const [name, entry] of Object.entries(observers)) {
@@ -1371,11 +1375,11 @@ it("reclaims and resumes delivery after losing the claim mid-run", async () => {
 it("wakes standalone ManagedWorkspaceRecords across separate handles on the same database", async () => {
   const { root } = machine;
   const owner = openWorkspaceRecords({
-    state: root,
+    rootDir: root,
     workspaceId: "ws-m-owner",
   });
   const writer = openWorkspaceRecords({
-    state: root,
+    rootDir: root,
     workspaceId: "ws-m-writer",
   });
   let wakes = 0;

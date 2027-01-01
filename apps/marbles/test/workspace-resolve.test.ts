@@ -16,7 +16,7 @@ import {
   resolveWorkspace,
   type WorkspaceInventoryEntry,
 } from "~/process/resolve";
-import { realPathOf, workspaceState } from "~/state/workspace";
+import { realPathOf, workspaceStorage } from "~/storage/workspace";
 import { DEFAULT_SOURCE } from "~/workspace/source";
 
 const tempRoots: string[] = [];
@@ -409,7 +409,7 @@ describe("resolveWorkspace", () => {
       resolveWorkspace([], {
         cwd: customSub,
         homeDir: fakeHome,
-        stateRoot: customStateDir,
+        rootDir: customStateDir,
       }),
       "custom stateRoot is skipped during upward discovery"
     ).toMatchObject({
@@ -438,7 +438,7 @@ describe("resolveWorkspace", () => {
     git(primaryRoot, ["worktree", "add", "-b", "feat-external", externalWt]);
 
     const stateDir = join(base, "state");
-    const expectedPrimaryId = workspaceState(stateDir, primaryRoot).id;
+    const expectedPrimaryId = workspaceStorage(stateDir, primaryRoot).id;
     const primaryEntry = entryFor(primaryRoot, {
       config: primaryConfig,
       id: expectedPrimaryId,

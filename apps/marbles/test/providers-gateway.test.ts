@@ -23,7 +23,7 @@ import type { MarblesDatabase } from "~/database/open";
 import { initializeDatabase } from "~/database/open";
 import { DatabaseProviderStore } from "~/database/providers";
 import { marblesProviderConfigurations } from "~/database/tables";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 import type { Engine } from "~/lib/engine";
 import { ProviderConfiguration } from "~/lib/providers";
 import type { ProviderPlugin } from "~/lib/providers/plugins";
@@ -110,7 +110,7 @@ beforeEach(async () => {
   hang = false;
   failing = false;
   state = mkdtempSync(join(tmpdir(), "providers-gateway-"));
-  opened = await initializeDatabase(stateDatabase(state));
+  opened = await initializeDatabase(databasePath(state));
 });
 
 afterEach(() => {
@@ -360,7 +360,7 @@ it("lists the gateway's models when the engine starts", async () => {
     plugins: [pluginOf(gatewayPlugin), pluginOf(other)],
     print: () => undefined,
     root: state,
-    stateRoot: state,
+    rootDir: state,
     workspaceId: "ws",
   });
   try {
@@ -397,7 +397,7 @@ function engineOver(print: (line: string) => void): Engine {
     plugins: [pluginOf(gatewayPlugin), pluginOf(other)],
     print,
     root: state,
-    stateRoot: state,
+    rootDir: state,
     workspaceId: "ws",
   });
 }
@@ -436,9 +436,7 @@ it("starts when its provider configuration became unreadable after the engine wa
 
 it("lists the gateway's models for definitions called outside a run", async () => {
   const home = join(state, "home");
-  const machine = await initializeDatabase(
-    stateDatabase(join(home, "marbles"))
-  );
+  const machine = await initializeDatabase(databasePath(join(home, "marbles")));
   try {
     await machineProviders(
       [
@@ -460,7 +458,7 @@ it("lists the gateway's models for definitions called outside a run", async () =
     catalog: Catalog.collect([defineProvider(gatewayPlugin)]),
     print: () => undefined,
     root: state,
-    stateRoot: join(home, "marbles"),
+    rootDir: join(home, "marbles"),
     workspaceId: "ws",
   });
   try {

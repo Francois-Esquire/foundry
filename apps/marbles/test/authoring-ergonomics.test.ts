@@ -59,7 +59,7 @@ describe("authoring ergonomics", () => {
       {
         artifacts: join(root, "artifacts"),
         config,
-        state: join(root, "state"),
+        rootDir: join(root, "state"),
       },
       { cwd: root, print: (line) => printed.push(line) }
     );
@@ -312,7 +312,7 @@ describe("authoring ergonomics", () => {
       {
         artifacts: join(root, "artifacts"),
         config,
-        state: join(root, "state"),
+        rootDir: join(root, "state"),
       },
       { cwd: root, print: (line) => cleanPrinted.push(line) }
     );
@@ -377,7 +377,7 @@ describe("authoring ergonomics", () => {
       {
         artifacts: join(second.root, "artifacts"),
         config: second.config,
-        state: join(second.root, "state"),
+        rootDir: join(second.root, "state"),
       },
       { cwd: second.root, print: (line) => warnPrinted.push(line) }
     );

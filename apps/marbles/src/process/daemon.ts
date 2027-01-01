@@ -20,7 +20,7 @@ import {
 import {
   claimProcess,
   readProcessGenerations,
-  STATE_MODE,
+  STORAGE_MODE,
 } from "~/process/instance";
 import {
   DAEMON_METHODS,
@@ -126,11 +126,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     } catch {}
   };
   const script = options.generationEntry ?? defaultEntry();
-  mkdirSync(dirname(layout.state), { mode: STATE_MODE, recursive: true });
-  mkdirSync(layout.state, { mode: STATE_MODE, recursive: true });
-  chmodSync(layout.state, STATE_MODE);
-  const priorGenerations = readProcessGenerations(layout.state);
-  const claim = claimProcess(layout.state, {
+  mkdirSync(dirname(layout.rootDir), { mode: STORAGE_MODE, recursive: true });
+  mkdirSync(layout.rootDir, { mode: STORAGE_MODE, recursive: true });
+  chmodSync(layout.rootDir, STORAGE_MODE);
+  const priorGenerations = readProcessGenerations(layout.rootDir);
+  const claim = claimProcess(layout.rootDir, {
     artifacts: layout.artifacts,
     host: "daemon",
     socket: layout.socket,
@@ -170,14 +170,14 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   let startRetryCount = 0;
   let turn: Promise<unknown> = Promise.resolve();
   let ensuring: Promise<GenerationProcess> | undefined;
-  const lockPath = join(layout.state, "locks", "process");
+  const lockPath = join(layout.rootDir, "locks", "process");
 
   const hello: HelloResult = {
     artifacts: layout.artifacts,
     pid: process.pid,
     protocol: PROTOCOL,
     startedAt: claim.startedAt,
-    state: layout.state,
+    state: layout.rootDir,
     version,
   };
 
@@ -228,7 +228,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (holdsLock(lockPath)) {
       return false;
     }
-    safePrint("[marbles] the claim at the state root is gone; stopping");
+    safePrint("[marbles] the claim at the root directory is gone; stopping");
     close({ claimLost: true }).catch(() => undefined);
     return true;
   };
@@ -239,7 +239,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     }
     try {
       if (!claim.updateGenerations(liveSnapshots())) {
-        safePrint("[marbles] the claim at the state root is gone; stopping");
+        safePrint(
+          "[marbles] the claim at the root directory is gone; stopping"
+        );
         close({ claimLost: true }).catch(() => undefined);
       }
       // biome-ignore lint/suspicious/noEmptyBlockStatements: mirroring to process.json is best-effort.
@@ -336,8 +338,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const id = String(nextId);
     nextId += 1;
     const gen = spawnGenerationProcess({
-      cwd: layout.state,
-      home: layout.home,
+      baseDir: layout.baseDir,
+      cwd: layout.rootDir,
       id,
       onExit,
       safePrint,

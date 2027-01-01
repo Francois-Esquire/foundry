@@ -3,9 +3,9 @@ import type { HarnessTurnDriver } from "@foundry/agents/harness";
 import { MemorySessionStore } from "@foundry/agents/store/memory";
 import type { Container } from "@foundry/sandbox";
 import { beforeEach, expect, it, vi } from "vitest";
-import { GUEST_HARNESSES } from "~/host/guest/credentials";
-import { FIRST_PARTY_DRIVERS } from "~/host/guest/drivers";
-import { prepareGuest } from "~/host/guest/prepare";
+import { SANDBOX_HARNESSES } from "~/host/sandbox/credentials";
+import { FIRST_PARTY_DRIVERS } from "~/host/sandbox/drivers";
+import { prepareSandbox } from "~/host/sandbox/prepare";
 import type { SandboxHandle } from "~/lib/definitions/types";
 import type { Execution } from "~/lib/providers/plugins";
 import { createSandboxSession } from "~/lib/sandbox";
@@ -33,26 +33,26 @@ vi.mock("@foundry/models/drivers/codex", async (importOriginal) => ({
     return { first: "party" };
   },
 }));
-vi.mock("~/host/guest/prepare", () => ({
-  prepareGuest: async () => ({
-    environment: { HOME: "/guest" },
+vi.mock("~/host/sandbox/prepare", () => ({
+  prepareSandbox: async () => ({
+    environment: { HOME: "/sandbox" },
     executable: "/opt/foundry/bin/codex",
   }),
 }));
 vi.mock("~/lib/sandbox/session-state", () => ({
-  assertGuestSessionState: async () => undefined,
+  assertSandboxSessionState: async () => undefined,
 }));
 
-const testGuests = {
+const testDescriptors = {
   "claude-code": {
-    ...GUEST_HARNESSES["claude-code"],
+    ...SANDBOX_HARNESSES["claude-code"],
     authenticate: async (options: unknown) => {
       seen.auth.push(options);
       return { apiKey: "key", kind: "apiKey" as const };
     },
   },
   codex: {
-    ...GUEST_HARNESSES.codex,
+    ...SANDBOX_HARNESSES.codex,
     authenticate: async (options: unknown) => {
       seen.auth.push(options);
       return { apiKey: "key", kind: "apiKey" as const };
@@ -63,16 +63,16 @@ const testGuests = {
 const container = {
   env: {},
   processes: { spawn: vi.fn() },
-  row: { nativeId: "guest-1" },
+  row: { nativeId: "box-1" },
 } as unknown as Container;
 
 function open(execution?: Execution, wireModelId?: string) {
   return createSandboxSession({
     agentId: "coder",
     container,
+    descriptors: testDescriptors,
     drivers: FIRST_PARTY_DRIVERS,
     ...(execution ? { execution } : {}),
-    guests: testGuests,
     harness: "codex",
     hostCwd: process.cwd(),
     instructions: "inspect",
@@ -81,7 +81,7 @@ function open(execution?: Execution, wireModelId?: string) {
       authority: { authorization: createMemoryAuthorization() },
       sandbox: {} as SandboxHandle,
     },
-    prepareGuest,
+    prepareSandbox,
     provider: "work-codex",
     sessionId: "session",
     signal: new AbortController().signal,
@@ -100,7 +100,7 @@ function codex(id: string, env: Record<string, string>): Execution {
     settings: {},
   });
   if (!execution) {
-    throw new Error("Codex instances run in a guest");
+    throw new Error("Codex instances run in a sandbox");
   }
   return execution;
 }
@@ -125,18 +125,18 @@ it("uses the selected wire ID while keeping the sandbox session route", async ()
   ]);
 });
 
-it("drives a guest CLI with the provider instance's own driver and environment", async () => {
+it("drives a sandbox CLI with the provider instance's own driver and environment", async () => {
   const driver = { custom: true } as unknown as HarnessTurnDriver;
   const execution: Execution = {
     ...codex("work-codex", { CODEX_HOME: "/work" }),
-    driver: vi.fn(() => driver),
+    sandboxDriver: vi.fn(() => driver),
   };
   await open(execution);
-  expect(execution.driver).toHaveBeenCalledWith(
+  expect(execution.sandboxDriver).toHaveBeenCalledWith(
     expect.objectContaining({
       auth: { apiKey: "key", kind: "apiKey" },
-      guest: {
-        environment: { HOME: "/guest" },
+      sandbox: {
+        environment: { HOME: "/sandbox" },
         executable: "/opt/foundry/bin/codex",
       },
     })
@@ -153,7 +153,7 @@ it("gives a first-party instance the first-party driver", async () => {
   expect(seen.codex).toEqual([
     expect.objectContaining({
       binPath: "/opt/foundry/bin/codex",
-      env: { HOME: "/guest" },
+      env: { HOME: "/sandbox" },
     }),
   ]);
 });
@@ -172,14 +172,14 @@ it("does not override a per-session Claude OAuth token with an execution API key
   await createSandboxSession({
     agentId: "coder",
     container,
+    descriptors: testDescriptors,
     drivers: FIRST_PARTY_DRIVERS,
     execution: {
       ...codex("claude-work", {}),
       apiKey: "execution-key",
-      driver: vi.fn(() => driver),
       harness: "claude-code",
+      sandboxDriver: vi.fn(() => driver),
     },
-    guests: testGuests,
     harness: "claude-code",
     hostCwd: process.cwd(),
     instructions: "inspect",
@@ -189,7 +189,7 @@ it("does not override a per-session Claude OAuth token with an execution API key
       oauthToken: "session-oauth-token",
       sandbox: {} as SandboxHandle,
     },
-    prepareGuest,
+    prepareSandbox,
     provider: "claude-work",
     sessionId: "session",
     signal: new AbortController().signal,

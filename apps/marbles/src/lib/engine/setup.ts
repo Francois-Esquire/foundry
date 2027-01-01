@@ -209,9 +209,9 @@ export function agentsOf(
     ...(options.runtimeModeCeiling === undefined
       ? {}
       : { runtimeModeCeiling: options.runtimeModeCeiling }),
-    ...(options.sandboxGuest === undefined
+    ...(options.sandboxSetup === undefined
       ? {}
-      : { sandboxGuest: options.sandboxGuest }),
+      : { sandboxSetup: options.sandboxSetup }),
     sessions,
     skills: options.skills ?? (() => Promise.resolve([])),
     undefinedProvider: (id) => providers?.undefinedProvider(id),

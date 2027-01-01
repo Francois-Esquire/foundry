@@ -247,7 +247,7 @@ describe("marbles setup CLI", () => {
       readonly sourceExplicit?: boolean;
     }) => {
       const captured = captureIo();
-      const { artifacts, state } = layout();
+      const { artifacts, rootDir } = layout();
       const ctx = createCliContext({
         argv: ["start"],
         flags: {
@@ -255,8 +255,8 @@ describe("marbles setup CLI", () => {
           config: DEFAULT_SOURCE,
           directory: options.directory,
           json: options.json,
+          rootDir,
           ...(options.sourceExplicit ? { sourceExplicit: true } : {}),
-          state,
         },
         interactive: false,
         io: captured.io,

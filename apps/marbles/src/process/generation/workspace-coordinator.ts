@@ -34,10 +34,10 @@ import {
 } from "~/process/routes/workspaces";
 import { errorMessage } from "~/process/transport";
 import {
-  insideState,
+  isInsideRootDir,
   type Workspace,
   type WorkspaceRecord,
-} from "~/state/workspace";
+} from "~/storage/workspace";
 import type { GenerationHost, WorkspaceHost } from "~/workspace/host";
 import {
   HostedWorkspaces,
@@ -106,13 +106,13 @@ export class WorkspaceCoordinator {
   }
 
   readonly acceptWorkspace = (id: string): boolean =>
-    insideState(this.#machine.state, id);
+    isInsideRootDir(this.#machine.rootDir, id);
   get artifactsRoot(): string {
     return this.#machine.artifacts;
   }
 
-  get stateRoot(): string {
-    return this.#machine.state;
+  get rootDir(): string {
+    return this.#machine.rootDir;
   }
   liveHost(id: string): GenerationHost | undefined {
     return this.#hosted?.find(id);
@@ -148,8 +148,8 @@ export class WorkspaceCoordinator {
           this.#watcher.recordOutsideRead(id, file, Date.now());
         }
       },
+      rootDir: this.#machine.rootDir,
       spawned: this.#machine.spawned,
-      state: this.#machine.state,
     }).then(
       (opened) => {
         this.#hosted = opened;
@@ -340,7 +340,7 @@ export class WorkspaceCoordinator {
     }
     const placement = canonicalWorkspacePlacement(source, root, {
       ...(exactSource ? { exactSource: true } : {}),
-      stateRoot: this.#machine.state,
+      rootDir: this.#machine.rootDir,
     });
     const workspace = this.#machine.workspace(placement.root);
     return this.#queue.run(workspace.id, async () => {
@@ -571,7 +571,7 @@ export class WorkspaceCoordinator {
     }
     if (!this.acceptWorkspace(workspace.id)) {
       throw new Error(
-        `the state of workspace ${workspace.id} at ${workspace.dir} links out of the state root; it is not hosted`
+        `the state of workspace ${workspace.id} at ${workspace.dir} links out of the root directory; it is not hosted`
       );
     }
   }

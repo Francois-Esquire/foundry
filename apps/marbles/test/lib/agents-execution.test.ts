@@ -26,7 +26,7 @@ vi.mock("~/lib/sandbox", () => ({
 }));
 
 const host = testEngine();
-const sandbox = { id: "guest" } as unknown as SandboxHandle;
+const sandbox = { id: "sandbox" } as unknown as SandboxHandle;
 const coder: AgentDefinition = {
   id: "coder",
   kind: "agent",
@@ -76,7 +76,7 @@ it("runs a configured provider with no execution on the built-in harness, whatev
   expect(settings?.model).toBeDefined();
 });
 
-it("runs a configured CLI provider's own execution in the guest", async () => {
+it("runs a configured CLI provider's own execution in the sandbox", async () => {
   const { execution } = codexPlugin.create({
     env: { CODEX_HOME: "/work" },
     id: "codex",
@@ -89,7 +89,7 @@ it("runs a configured CLI provider's own execution in the guest", async () => {
   expect(settings?.execution).toBe(execution);
 });
 
-it("passes the resolved wire ID to a guest while keeping the model selection", async () => {
+it("passes the resolved wire ID to a sandbox while keeping the model selection", async () => {
   const { execution, provider } = codexPlugin.create({
     env: { CODEX_HOME: "/work" },
     id: "codex",

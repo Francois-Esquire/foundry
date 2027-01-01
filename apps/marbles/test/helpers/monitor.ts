@@ -23,7 +23,7 @@ import { bindLaunch } from "./launch";
 
 type HostedMonitor = MonitorHost & {
   readonly triggers: TriggerStore;
-} & Pick<EngineOptions, "root" | "state" | "workspaces">;
+} & Pick<EngineOptions, "dataDir" | "root" | "workspaces">;
 
 export function createMonitorHarness() {
   const catalogues: LocalWorkspaces[] = [];
@@ -51,23 +51,23 @@ export function createMonitorHarness() {
     get hosted() {
       return hosted;
     },
-    hostIn(root: string, state?: string) {
+    hostIn(root: string, dataDir?: string) {
       const lines: string[] = [];
       const log = createLog((_level, message) => lines.push(message));
       const { signal } = new AbortController();
       const catalogue = new Workspaces().extend(directory(), git());
       catalogues.push(catalogue);
-      const stateOption = state === undefined ? {} : { state };
+      const dataDirOption = dataDir === undefined ? {} : { dataDir };
       const triggers =
-        state === undefined
+        dataDir === undefined
           ? new MemoryTriggerStore()
-          : defaultWorkspaceTriggers(state, root, "test");
+          : defaultWorkspaceTriggers(dataDir, root, "test");
       hosted = {
         catalogue,
         root,
         triggers,
         workspaces: catalogue,
-        ...stateOption,
+        ...dataDirOption,
       };
       hostedLog = log;
       hostedSignal = signal;
@@ -77,7 +77,7 @@ export function createMonitorHarness() {
           root,
           triggers,
           workspaces: catalogue,
-          ...stateOption,
+          ...dataDirOption,
         }).bindings
       );
       return { lines, log, signal };

@@ -92,7 +92,7 @@ it.each(["publication", "cleanup"] as const)(
 
 it("a start that fails leaves a suspended run as it was, for the next engine to answer", async () => {
   const state = await mkdtemp(join(tmpdir(), "marbles-lifecycle-"));
-  const first = testEngine({ askable: true, state });
+  const first = testEngine({ askable: true, dataDir: state });
   const definition = {
     fn: () => run.ask.question({ title: "continue?" }),
     kind: "step" as const,
@@ -108,12 +108,12 @@ it("a start that fails leaves a suspended run as it was, for the next engine to 
   await first.dispose();
   const saved = await storedRun(state, launched.id);
   expect(saved).toMatchObject({ owner: null, status: "suspended" });
-  const failed = testEngine({ askable: true, state });
+  const failed = testEngine({ askable: true, dataDir: state });
   failed.define(definition);
   vi.spyOn(failed.interactions, "restore").mockRejectedValue(
     new Error("recovery failed")
   );
-  const next = testEngine({ askable: true, state });
+  const next = testEngine({ askable: true, dataDir: state });
   next.define(definition);
   try {
     await expect(failed.start()).rejects.toThrow("recovery failed");

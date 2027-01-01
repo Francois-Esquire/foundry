@@ -4,7 +4,7 @@ import { makeSqliteScheduleStore } from "@foundry/scheduling/store/sqlite";
 import { describe, expect, it } from "vitest";
 import { initializeDatabase, readStoredSchedules } from "~/database/open";
 import { marblesMonitorStates } from "~/database/tables";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 import { runStoreEffect } from "~/lib/runs/records";
 import { readStatus } from "~/process/status";
 import { otherWorkspaces } from "~/workspace/others";
@@ -54,7 +54,7 @@ async function machine(): Promise<string> {
       owner: row.running ? process.pid : null,
     }))
   );
-  const opened = await initializeDatabase(stateDatabase(state));
+  const opened = await initializeDatabase(databasePath(state));
   try {
     for (const row of ROWS.filter(({ pending }) => pending)) {
       await opened.database.insert(marblesMonitorStates).values({
@@ -79,7 +79,7 @@ describe("a stored schedule", () => {
       const status = (await readStatus(state)).workspaces
         .find(({ id }) => id === "ws2")
         ?.schedules.find((schedule) => schedule.key === key);
-      const opened = await initializeDatabase(stateDatabase(state));
+      const opened = await initializeDatabase(databasePath(state));
       let shown:
         | Awaited<
             ReturnType<ReturnType<typeof otherWorkspaces>>
@@ -107,7 +107,7 @@ describe("a stored schedule", () => {
 
   it("reads a dispatched run's own end when no scheduler recorded it, and a refused launch as failed", async () => {
     const state = await machine();
-    const opened = await initializeDatabase(stateDatabase(state));
+    const opened = await initializeDatabase(databasePath(state));
     try {
       const store = makeSqliteScheduleStore({
         database: opened.database,

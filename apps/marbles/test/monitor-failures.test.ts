@@ -9,7 +9,7 @@ import { z } from "zod";
 import { rollSchedule } from "~/lib/schedule";
 import type { Fetch, MonitorSpec } from "~/lib/schedule/monitor";
 import { detector } from "~/lib/schedule/monitor";
-import { NotStorableError } from "~/state/json";
+import { NotStorableError } from "~/storage/json";
 import { triggerRows } from "~/tui/state/dashboard-rows";
 import { hostWorkspace } from "~/workspace/host";
 
@@ -860,7 +860,7 @@ export const broken = monitor("*.md").name("broken").retries(1).do(() => {
 });
 `
     );
-    const host = await hostWorkspace({ artifacts, source, state });
+    const host = await hostWorkspace({ artifacts, rootDir: state, source });
     try {
       await expect(host.roll("broken")).rejects.toThrow("handler exploded");
       const described = await host.describe();

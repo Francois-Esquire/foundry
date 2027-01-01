@@ -13,17 +13,17 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { execFileRecorded } from "@foundry/lib/node/spawn-record";
 import type { Container } from "@foundry/sandbox";
 import { z } from "zod";
-import { GUEST_HARNESSES } from "~/host/guest/credentials";
+import { SANDBOX_HARNESSES } from "~/host/sandbox/credentials";
 import {
   assertSafeContainerEnvironment,
   CLI_HARNESSES,
   type CliHarness,
-  type GuestArchive,
-  type GuestArtifact,
-  type GuestDescriptor,
-  type GuestProvisioningMode,
   isCliHarness,
-  isGuestArchitecture,
+  isSandboxArchitecture,
+  type SandboxArchive,
+  type SandboxArtifact,
+  type SandboxDescriptor,
+  type SandboxProvisioningMode,
   TRUSTED_PREPARE_ENVIRONMENT,
 } from "~/lib/managers/cli-harnesses";
 
@@ -40,18 +40,18 @@ const manifestSchema = z.object({
   }),
 });
 
-export function guestArtifact(
-  harness: CliHarness | Pick<GuestDescriptor<unknown>, "artifact">,
+export function sandboxArtifact(
+  harness: CliHarness | Pick<SandboxDescriptor<unknown>, "artifact">,
   architecture: string
-): GuestArtifact {
+): SandboxArtifact {
   const machine = architecture.trim();
-  if (!isGuestArchitecture(machine)) {
-    throw new Error(`Unsupported guest architecture: ${machine}`);
+  if (!isSandboxArchitecture(machine)) {
+    throw new Error(`Unsupported sandbox architecture: ${machine}`);
   }
   const descriptor =
     typeof harness === "string" ? CLI_HARNESSES[harness] : harness;
   if (descriptor.artifact === undefined) {
-    throw new Error("Guest harness descriptor does not define an artifact.");
+    throw new Error("Sandbox harness descriptor does not define an artifact.");
   }
   return descriptor.artifact(machine);
 }
@@ -91,15 +91,15 @@ function isInsideDirectory(root: string, target: string): boolean {
   );
 }
 
-async function downloadGuestCli(
-  artifact: GuestArtifact,
+async function downloadSandboxCli(
+  artifact: SandboxArtifact,
   signal: AbortSignal,
   releaseBaseURL?: string
 ): Promise<Readonly<Record<string, Uint8Array>>> {
   const members = artifact.files.map((file) =>
     assertValidArchiveMember(file.member)
   );
-  const archive = await fetchGuestArchive(artifact, signal, releaseBaseURL);
+  const archive = await fetchSandboxArchive(artifact, signal, releaseBaseURL);
   if (artifact.files.length === 0) {
     return {};
   }
@@ -141,7 +141,7 @@ async function downloadGuestCli(
   }
 }
 
-function parseArchiveChecksum(archive: GuestArchive): {
+function parseArchiveChecksum(archive: SandboxArchive): {
   readonly algorithm: "sha256" | "sha512";
   readonly encoding: "hex" | "base64";
   readonly expected: string;
@@ -204,8 +204,8 @@ function isAllowedReleaseUrl(source: URL, releaseBaseURL?: string): boolean {
   return source.pathname.startsWith(basePath);
 }
 
-async function fetchGuestArchive(
-  artifact: GuestArtifact,
+async function fetchSandboxArchive(
+  artifact: SandboxArtifact,
   signal: AbortSignal,
   releaseBaseURL?: string
 ): Promise<Uint8Array> {
@@ -258,24 +258,24 @@ async function fetchGuestArchive(
   return archive;
 }
 
-export interface PreparedGuest {
+export interface PreparedSandbox {
   readonly environment: Readonly<Record<string, string>>;
   readonly executable: string;
 }
 
-export interface PrepareGuestOptions<Auth = unknown> {
+export interface PrepareSandboxOptions<Auth = unknown> {
   readonly auth: Auth;
-  readonly download?: typeof downloadGuestCli;
-  readonly guest?: GuestDescriptor<Auth>;
+  readonly descriptor?: SandboxDescriptor<Auth>;
+  readonly download?: typeof downloadSandboxCli;
   readonly harness: string;
   readonly preinstalledExecutable?: string;
-  readonly provisioning?: GuestProvisioningMode;
+  readonly provisioning?: SandboxProvisioningMode;
   readonly sessionId: string;
   readonly signal: AbortSignal;
 }
 
 interface CachedExecutable {
-  readonly descriptor: GuestDescriptor<unknown>;
+  readonly descriptor: SandboxDescriptor<unknown>;
   readonly executable: string;
   readonly paths: readonly string[];
 }
@@ -316,7 +316,7 @@ function invalidatePreparedPaths(
 
 function getCachedPreparedExecutable(
   container: Container,
-  descriptor: GuestDescriptor<unknown>,
+  descriptor: SandboxDescriptor<unknown>,
   cacheKey: string
 ): string | undefined {
   const cached = preparedHarnesses.get(container)?.entries.get(cacheKey);
@@ -325,7 +325,7 @@ function getCachedPreparedExecutable(
 
 function cachePreparedExecutable(
   container: Container,
-  descriptor: GuestDescriptor<unknown>,
+  descriptor: SandboxDescriptor<unknown>,
   cacheKey: string,
   executable: string,
   expectedEpoch: number,
@@ -344,7 +344,7 @@ function assertValidStateDir(stateDir: string): void {
     stateDir.startsWith("/") ||
     stateDir.split("/").some((segment) => segment === "" || segment === "..")
   ) {
-    throw new Error(`Invalid guest state directory: "${stateDir}".`);
+    throw new Error(`Invalid sandbox state directory: "${stateDir}".`);
   }
 }
 
@@ -359,19 +359,19 @@ function assertValidExecutablePath(
     executable.includes("\r")
   ) {
     throw new Error(
-      `Invalid guest executable path for "${harness}": "${executable}".`
+      `Invalid sandbox executable path for "${harness}": "${executable}".`
     );
   }
   return executable;
 }
 
-async function preparePrebakedGuest(
+async function preparePrebakedSandbox(
   container: Container,
-  descriptor: GuestDescriptor<unknown>,
+  descriptor: SandboxDescriptor<unknown>,
   executable: string,
   options: {
     readonly harness: string;
-    readonly provisioning: GuestProvisioningMode;
+    readonly provisioning: SandboxProvisioningMode;
     readonly signal: AbortSignal;
     readonly state: string;
   },
@@ -401,7 +401,7 @@ async function preparePrebakedGuest(
       : { exitCode: 1 };
   if (regularFile.exitCode !== 0 || executableFile.exitCode !== 0) {
     throw new Error(
-      `Pre-baked guest CLI for "${options.harness}" is missing or not executable (regular file required) at "${validExecutable}".`
+      `Pre-baked sandbox CLI for "${options.harness}" is missing or not executable (regular file required) at "${validExecutable}".`
     );
   }
   if (descriptor.expectedVersion !== undefined) {
@@ -414,7 +414,7 @@ async function preparePrebakedGuest(
       !matchesExpectedVersion(version.stdout, descriptor.expectedVersion)
     ) {
       throw new Error(
-        `Pre-baked guest CLI for "${options.harness}" does not match expected version ${descriptor.expectedVersion}.`
+        `Pre-baked sandbox CLI for "${options.harness}" does not match expected version ${descriptor.expectedVersion}.`
       );
     }
   }
@@ -428,13 +428,13 @@ async function preparePrebakedGuest(
   return validExecutable;
 }
 
-async function prepareArtifactGuest(
+async function prepareArtifactSandbox(
   container: Container,
-  descriptor: GuestDescriptor<unknown>,
+  descriptor: SandboxDescriptor<unknown>,
   options: {
-    readonly download?: typeof downloadGuestCli;
+    readonly download?: typeof downloadSandboxCli;
     readonly harness: string;
-    readonly provisioning: GuestProvisioningMode;
+    readonly provisioning: SandboxProvisioningMode;
     readonly signal: AbortSignal;
     readonly state: string;
   },
@@ -448,7 +448,7 @@ async function prepareArtifactGuest(
   }
 
   let validatedEpoch = containerCache(container).epoch;
-  const artifact = guestArtifact(descriptor, await exec(["uname", "-m"]));
+  const artifact = sandboxArtifact(descriptor, await exec(["uname", "-m"]));
   const expectedVersion = descriptor.expectedVersion ?? artifact.version;
   await exec([
     "mkdir",
@@ -484,10 +484,10 @@ async function prepareArtifactGuest(
   ) {
     if (options.provisioning === "prebaked") {
       throw new Error(
-        `Pre-baked guest CLI for "${options.harness}" is missing or does not match expected version ${expectedVersion}.`
+        `Pre-baked sandbox CLI for "${options.harness}" is missing or does not match expected version ${expectedVersion}.`
       );
     }
-    const files = await (options.download ?? downloadGuestCli)(
+    const files = await (options.download ?? downloadSandboxCli)(
       artifact,
       options.signal,
       descriptor.releaseBaseURL
@@ -509,7 +509,7 @@ async function prepareArtifactGuest(
       )
     ) {
       throw new Error(
-        "Guest CLI version does not match the pinned host transport."
+        "Sandbox CLI version does not match the pinned host transport."
       );
     }
   }
@@ -524,10 +524,10 @@ async function prepareArtifactGuest(
   return artifact.executable;
 }
 
-export async function prepareGuest<Auth = unknown>(
+export async function prepareSandbox<Auth = unknown>(
   container: Container,
-  options: PrepareGuestOptions<Auth>
-): Promise<PreparedGuest> {
+  options: PrepareSandboxOptions<Auth>
+): Promise<PreparedSandbox> {
   const exec = async (argv: string[]) => {
     const result = await container.commands.exec(argv, {
       environment: TRUSTED_PREPARE_ENVIRONMENT,
@@ -535,30 +535,32 @@ export async function prepareGuest<Auth = unknown>(
     });
     if (result.exitCode !== 0) {
       throw new Error(
-        `Guest preparation command failed (${argv[0]}, exit ${result.exitCode}).`
+        `Sandbox preparation command failed (${argv[0]}, exit ${result.exitCode}).`
       );
     }
     return result.stdout;
   };
-  const provided = options.guest as GuestDescriptor<unknown> | undefined;
+  const provided = options.descriptor as SandboxDescriptor<unknown> | undefined;
   if (
     isCliHarness(options.harness) &&
     provided !== undefined &&
-    provided !== (CLI_HARNESSES[options.harness] as GuestDescriptor<unknown>) &&
-    provided !== (GUEST_HARNESSES[options.harness] as GuestDescriptor<unknown>)
+    provided !==
+      (CLI_HARNESSES[options.harness] as SandboxDescriptor<unknown>) &&
+    provided !==
+      (SANDBOX_HARNESSES[options.harness] as SandboxDescriptor<unknown>)
   ) {
     throw new Error(
-      `Built-in harness "${options.harness}" cannot be paired with a foreign guest descriptor.`
+      `Built-in harness "${options.harness}" cannot be paired with a foreign sandbox descriptor.`
     );
   }
   const descriptor =
     provided ??
     (isCliHarness(options.harness)
-      ? (CLI_HARNESSES[options.harness] as GuestDescriptor<unknown>)
+      ? (CLI_HARNESSES[options.harness] as SandboxDescriptor<unknown>)
       : undefined);
   if (descriptor === undefined) {
     throw new Error(
-      `Guest harness "${options.harness}" requires a guest descriptor.`
+      `Sandbox harness "${options.harness}" requires a sandbox descriptor.`
     );
   }
   assertSafeContainerEnvironment(options.harness, container.env, descriptor);
@@ -579,7 +581,7 @@ export async function prepareGuest<Auth = unknown>(
     );
     await exec(["mkdir", "-p", `${state}/${descriptor.stateDir}`]);
   } else if (provisioning === "prebaked" && explicitPrebaked !== undefined) {
-    executable = await preparePrebakedGuest(
+    executable = await preparePrebakedSandbox(
       container,
       descriptor,
       explicitPrebaked,
@@ -594,11 +596,11 @@ export async function prepareGuest<Auth = unknown>(
   } else if (descriptor.artifact === undefined) {
     throw new Error(
       provisioning === "prebaked"
-        ? `Pre-baked guest harness "${options.harness}" requires prebakedExecutable, executable, or artifact.`
-        : `Guest harness "${options.harness}" requires an artifact builder for "${provisioning}" provisioning.`
+        ? `Pre-baked sandbox harness "${options.harness}" requires prebakedExecutable, executable, or artifact.`
+        : `Sandbox harness "${options.harness}" requires an artifact builder for "${provisioning}" provisioning.`
     );
   } else {
-    executable = await prepareArtifactGuest(
+    executable = await prepareArtifactSandbox(
       container,
       descriptor,
       {

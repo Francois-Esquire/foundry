@@ -23,7 +23,7 @@ import { gc } from "bun";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readDatabase } from "~/database/open";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
-import { type Layout, layout, stateDatabase } from "~/layout";
+import { databasePath, type Layout, layout } from "~/layout";
 import type {
   DispatchOptions,
   WorkspaceState,
@@ -146,7 +146,7 @@ async function daemonFor(machine: Layout, lines: string[] = []) {
 }
 
 async function storedTasks(machine: Layout, id: string) {
-  return await readDatabase(stateDatabase(machine.state), async (database) => {
+  return await readDatabase(databasePath(machine.rootDir), async (database) => {
     const records = new DatabaseWorkspaceRecords({
       database,
       scope: id,
@@ -170,7 +170,7 @@ describe("the Marbles process", () => {
     writeFileSync(source, greeter("greet"));
     const lines: string[] = [];
     await daemonFor(machine, lines);
-    expect(readProcess(machine.state)).toMatchObject({
+    expect(readProcess(machine.rootDir)).toMatchObject({
       alive: true,
       host: "daemon",
       pid: process.pid,
@@ -187,7 +187,7 @@ describe("the Marbles process", () => {
       id: machine.workspace(root).id,
       state: "ready",
     });
-    expect(await readWorkspace(machine.state, summary.id)).toMatchObject({
+    expect(await readWorkspace(machine.rootDir, summary.id)).toMatchObject({
       config: source,
       hosted: true,
     });
@@ -230,7 +230,7 @@ describe("the Marbles process", () => {
 
     await client.detach(summary.id);
     expect(await client.workspaces()).toEqual([]);
-    expect((await readWorkspace(machine.state, summary.id))?.hosted).toBe(
+    expect((await readWorkspace(machine.rootDir, summary.id))?.hosted).toBe(
       false
     );
     await expect(workspace.describe()).rejects.toThrow(RemoteError);
@@ -405,7 +405,7 @@ describe("the Marbles process", () => {
     const summary = await client.attach(source);
     client.close();
     await first.close();
-    expect(readProcess(machine.state)?.alive).not.toBe(true);
+    expect(readProcess(machine.rootDir)?.alive).not.toBe(true);
 
     await daemonFor(machine);
     await withClient(machine, (again) => waitReady(again, summary.id));
@@ -444,7 +444,7 @@ describe("the Marbles process", () => {
         const config = join(root, "marbles.config.ts");
         writeFileSync(config, greeter(name));
         const workspace = machine.workspace(root);
-        await touchWorkspace(machine.state, workspace, config, {
+        await touchWorkspace(machine.rootDir, workspace, config, {
           hosted: true,
         });
         return workspace;
@@ -471,7 +471,7 @@ describe("the Marbles process", () => {
   it("stops itself once the claim at the state root is gone, leaving a successor's socket", async () => {
     const { machine } = fixture();
     const daemon = await daemonFor(machine);
-    rmSync(join(machine.state, "locks", "process"));
+    rmSync(join(machine.rootDir, "locks", "process"));
     rmSync(machine.socket);
     const successor = createServer((socket) => socket.destroy());
     await new Promise<void>((resolve) =>
@@ -523,7 +523,7 @@ describe("the Marbles process", () => {
     const hello = await stopProcess({ layout: machine });
     expect(hello?.pid).toBe(process.pid);
     expect(stopped).toBe(true);
-    expect(readProcess(machine.state)?.alive).not.toBe(true);
+    expect(readProcess(machine.rootDir)?.alive).not.toBe(true);
     expect(await stopProcess({ layout: machine })).toBeUndefined();
   }, 60_000);
 
@@ -607,7 +607,7 @@ export const hold = step("hold").do(async () => {
     const { home, machine } = fixture();
     await daemonFor(machine);
     const elsewhere = {
-      ...layout({ home }),
+      ...layout({ baseDir: home }),
       artifacts: join(home, "elsewhere"),
     };
     const refused = connect({ layout: elsewhere, start: false });
@@ -661,7 +661,9 @@ export const hold = step("hold").do(async () => {
     expect(await client.workspaces()).toEqual([
       expect.objectContaining({ id: summary.id, state: "ready" }),
     ]);
-    expect((await readWorkspace(machine.state, summary.id))?.hosted).toBe(true);
+    expect((await readWorkspace(machine.rootDir, summary.id))?.hosted).toBe(
+      true
+    );
     client.close();
   }, 60_000);
 
@@ -700,7 +702,7 @@ export const hold = step("hold").do(async () => {
         expect(await client.workspaces()).toEqual([
           expect.objectContaining({ id: summary.id, state: "ready" }),
         ]);
-        expect((await readWorkspace(machine.state, summary.id))?.hosted).toBe(
+        expect((await readWorkspace(machine.rootDir, summary.id))?.hosted).toBe(
           true
         );
       } finally {
@@ -716,7 +718,7 @@ export const hold = step("hold").do(async () => {
   it("refuses to host a workspace whose state links out of the state root", async () => {
     const { home, machine, root, source } = fixture();
     writeFileSync(source, greeter("greet"));
-    mkdirSync(machine.state, { recursive: true });
+    mkdirSync(machine.rootDir, { recursive: true });
     const outside = join(home, "outside");
     mkdirSync(outside);
     symlinkSync(outside, machine.workspace(root).dir);
@@ -724,7 +726,7 @@ export const hold = step("hold").do(async () => {
     const client = await connect({ layout: machine, start: false });
     try {
       await expect(client.attach(source)).rejects.toThrow(
-        "links out of the state root"
+        "links out of the root directory"
       );
       expect(await client.workspaces()).toEqual([]);
       expect(readdirSync(outside)).toEqual([]);
@@ -742,7 +744,7 @@ export const hold = step("hold").do(async () => {
       const summary = await client.attach(source);
       await Promise.all([client.detach(summary.id), client.detach(summary.id)]);
       expect(await client.workspaces()).toEqual([]);
-      expect((await readWorkspace(machine.state, summary.id))?.hosted).toBe(
+      expect((await readWorkspace(machine.rootDir, summary.id))?.hosted).toBe(
         false
       );
     } finally {
@@ -759,7 +761,7 @@ export const hold = step("hold").do(async () => {
     const started = Date.now();
     await expect(startDaemon({ layout: deaf })).rejects.toThrow();
     expect(Date.now() - started).toBeLessThan(5000);
-    expect(readProcess(machine.state)?.alive).not.toBe(true);
+    expect(readProcess(machine.rootDir)?.alive).not.toBe(true);
     expect(existsSync(machine.database)).toBe(false);
     const daemon = await daemonFor(machine);
     expect(daemon.pid).toBe(process.pid);
@@ -782,7 +784,7 @@ export const hold = step("hold").do(async () => {
     );
     expect(failure).toBeInstanceOf(Error);
     expect(String(failure)).not.toContain("print failed");
-    expect(readProcess(machine.state)?.alive).not.toBe(true);
+    expect(readProcess(machine.rootDir)?.alive).not.toBe(true);
     expect(existsSync(machine.database)).toBe(false);
     const daemon = await daemonFor(machine);
     expect(daemon.pid).toBe(process.pid);
@@ -802,7 +804,7 @@ export const hold = step("hold").do(async () => {
     printing.fails = true;
     await expect(daemon.close()).rejects.toThrow("print failed");
     await daemon.closed;
-    expect(readProcess(machine.state)?.alive).not.toBe(true);
+    expect(readProcess(machine.rootDir)?.alive).not.toBe(true);
     expect(existsSync(machine.socket)).toBe(false);
     const next = await daemonFor(machine);
     expect(next.pid).toBe(process.pid);
@@ -829,7 +831,7 @@ export const hold = step("hold").do(async () => {
       chmodSync(sockets, 0o700);
     }
     await daemon.closed;
-    expect(readProcess(machine.state)?.alive).not.toBe(true);
+    expect(readProcess(machine.rootDir)?.alive).not.toBe(true);
   }, 30_000);
 
   it("kills a generation and its group that would not stop even when saying so fails", async () => {
@@ -868,7 +870,7 @@ export const hold = step("hold").do(async () => {
       await vi.waitFor(() => expect(processAlive(pid)).toBe(false), {
         timeout: 5000,
       });
-      expect(readProcess(machine.state)?.alive).not.toBe(true);
+      expect(readProcess(machine.rootDir)?.alive).not.toBe(true);
     } finally {
       vi.restoreAllMocks();
       if (processAlive(pid)) {
@@ -942,11 +944,11 @@ export const hold = step("hold").do(async () => {
     // biome-ignore lint/suspicious/noBitwiseOperators: the permission bits of a mode.
     const mode = (path: string) => statSync(path).mode & 0o777;
     const daemon = await daemonFor(machine);
-    expect(mode(machine.state)).toBe(0o700);
+    expect(mode(machine.rootDir)).toBe(0o700);
     await daemon.close();
-    chmodSync(machine.state, 0o755);
+    chmodSync(machine.rootDir, 0o755);
     await daemonFor(machine);
-    expect(mode(machine.state)).toBe(0o700);
+    expect(mode(machine.rootDir)).toBe(0o700);
     expect(mode(machine.socket)).toBe(0o600);
   });
 
@@ -1030,7 +1032,7 @@ export const hold = step("hold").do(async () => {
         process.execPath,
         [realGenerationEntry, "--socket", fakeSocket],
         {
-          env: { ...process.env, FOUNDRY_ROOT: machine.home },
+          env: { ...process.env, FOUNDRY_ROOT: machine.baseDir },
           stdio: ["pipe", "pipe", "pipe"],
         }
       );
@@ -1046,7 +1048,7 @@ export const hold = step("hold").do(async () => {
         process.execPath,
         [realGenerationEntry, "--socket", fakeSocket, "--token", expectedToken],
         {
-          env: { ...process.env, FOUNDRY_ROOT: machine.home },
+          env: { ...process.env, FOUNDRY_ROOT: machine.baseDir },
           stdio: ["ignore", "pipe", "pipe"],
         }
       );
@@ -1072,7 +1074,7 @@ writeFileSync(${JSON.stringify(loading)}, "");
 while (!existsSync(${JSON.stringify(loaded)})) await new Promise((resolve) => setTimeout(resolve, 20));
 ${greeter("greet")}`
     );
-    await touchWorkspace(machine.state, machine.workspace(root), source, {
+    await touchWorkspace(machine.rootDir, machine.workspace(root), source, {
       hosted: true,
     });
     await daemonFor(machine);
@@ -1080,7 +1082,7 @@ ${greeter("greet")}`
       interval: 20,
       timeout: 60_000,
     });
-    const rows = readProcessGenerations(machine.state);
+    const rows = readProcessGenerations(machine.rootDir);
     expect(rows).toHaveLength(1);
     const [row] = rows;
     expect(row?.role).toBe("candidate");

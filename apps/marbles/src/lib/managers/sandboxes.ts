@@ -122,7 +122,7 @@ function applyStartOptions(
 
 const KIND = "sandboxes.start";
 
-export function guestFiles(
+export function sandboxFiles(
   files: Readonly<Record<string, string>>
 ): Record<string, string> {
   return Object.fromEntries(
@@ -662,7 +662,7 @@ export class SandboxesManager implements Sandboxes {
   ): Promise<void> {
     if ("files" in sandbox) {
       await container.files
-        .copyIn(guestFiles(sandbox.files))
+        .copyIn(sandboxFiles(sandbox.files))
         .catch((error: unknown) =>
           closeAfterFailure(error, container, containers, options.persistent)
         );

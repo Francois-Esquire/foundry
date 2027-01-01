@@ -7,14 +7,14 @@ import { afterEach, describe, expect, it } from "vitest";
 import { initializeDatabase } from "~/database/open";
 import { marblesMonitorStates } from "~/database/tables";
 import { DatabaseTriggerStore, storedSchedules } from "~/database/triggers";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 import { runStoreEffect as run } from "~/lib/runs/records";
 import {
   MemoryTriggerStore,
   type MonitorState,
   type TriggerStore,
 } from "~/lib/schedule/store";
-import { NotStorableError } from "~/state/json";
+import { NotStorableError } from "~/storage/json";
 
 interface TriggerStoreFixture {
   close(): Promise<void>;
@@ -274,7 +274,7 @@ describeTriggerStore(
 
 async function database() {
   const root = mkdtempSync(join(tmpdir(), "marbles-trigger-store-"));
-  const opened = await initializeDatabase(stateDatabase(root));
+  const opened = await initializeDatabase(databasePath(root));
   return {
     close() {
       opened.close();
@@ -291,7 +291,7 @@ describeTriggerStore("DatabaseTriggerStore", database, { shared: true });
 describe("DatabaseTriggerStore corrupt failure degradation", () => {
   it("ignores malformed failure payloads when reading state, failures, and stored schedules", async () => {
     const root = mkdtempSync(join(tmpdir(), "marbles-trigger-corrupt-"));
-    const opened = await initializeDatabase(stateDatabase(root));
+    const opened = await initializeDatabase(databasePath(root));
     const triggers = new DatabaseTriggerStore({
       database: opened.database,
       scope: "ws",

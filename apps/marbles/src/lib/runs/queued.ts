@@ -29,6 +29,7 @@ import { PAUSE_KIND } from "~/lib/runs/scope";
 export interface QueuedWorkflowsOptions {
   readonly askable: boolean;
   readonly createQueueClient?: RunQueueOptions["createClient"];
+  readonly dataDir: string | undefined;
   readonly durable: boolean;
   readonly executions: Pick<Executions, "progress">;
   readonly feed: FeedPublisher;
@@ -42,7 +43,6 @@ export interface QueuedWorkflowsOptions {
   readonly registered: (name: string) => boolean;
   readonly retiring?: () => boolean;
   readonly scopes: RunScopes;
-  readonly state: string | undefined;
   readonly store: QueueStoreService;
 }
 
@@ -70,6 +70,7 @@ export class QueuedWorkflows {
     const {
       askable,
       createQueueClient,
+      dataDir,
       durable,
       executions,
       feed,
@@ -78,7 +79,6 @@ export class QueuedWorkflows {
       outputSink,
       print,
       scopes,
-      state,
       store,
     } = options;
     this.#options = options;
@@ -104,6 +104,7 @@ export class QueuedWorkflows {
       queue: this.queue,
     });
     this.#followed = new FollowedRuns({
+      dataDir,
       durable,
       executions,
       ...(liveness === undefined ? {} : { liveness }),
@@ -113,7 +114,6 @@ export class QueuedWorkflows {
       ...(options.retiring === undefined ? {} : { retiring: options.retiring }),
       router: this.#router,
       scopes,
-      state,
     });
     this.#listing = new RunListing(store);
   }

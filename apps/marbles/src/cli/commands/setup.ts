@@ -10,7 +10,7 @@ import { installMarblesSkill } from "~/setup/skills";
 import type { StarterKind } from "~/setup/starters";
 import type { McpTargetState, SetupScope, SetupSnapshot } from "~/setup/types";
 import { scaffoldWorkspace } from "~/setup/workspace";
-import { workspaceAt } from "~/state/workspace";
+import { workspaceAt } from "~/storage/workspace";
 import { DEFAULT_DRAFT } from "~/workspace/templates";
 
 type SetupAction = "hub" | "providers" | "workspace" | "mcp" | "skills";
@@ -279,7 +279,7 @@ function formatSetupStatus(snapshot: SetupSnapshot): string {
   const lines: string[] = [
     "Marbles Setup Status",
     `Workspace: ${workspace.root}`,
-    `Global state: ${snapshot.state}`,
+    `Root directory: ${snapshot.rootDir}`,
     "",
     ...formatProviderLines(snapshot),
     "",
@@ -316,18 +316,18 @@ async function runSetupProviders(
   const snapshot = await inspectSetup({
     config: ctx.flags.config,
     directory: ctx.flags.directory,
-    state: ctx.flags.state,
+    rootDir: ctx.flags.rootDir,
   });
   const providerWorkspace = workspaceAt(
-    ctx.flags.state,
+    ctx.flags.rootDir,
     snapshot.workspace.workspaceId,
     snapshot.workspace.root
   );
 
   if (args.yes) {
     const result = await applyDetectedProviders({
+      rootDir: ctx.flags.rootDir,
       scope,
-      state: ctx.flags.state,
       workspace: providerWorkspace,
     });
     ctx.output(result, (value) => value.message);
@@ -379,8 +379,8 @@ async function runSetupProviders(
     )
   ) {
     const result = await applyDetectedProviders({
+      rootDir: ctx.flags.rootDir,
       scope,
-      state: ctx.flags.state,
       workspace: providerWorkspace,
     });
     ctx.io.print(result.message);
@@ -399,7 +399,7 @@ async function runSetupWorkspace(
   const snapshot = await inspectSetup({
     config: ctx.flags.config,
     directory: ctx.flags.directory,
-    state: ctx.flags.state,
+    rootDir: ctx.flags.rootDir,
   });
   const draft = {
     instructions: args.instructions ?? DEFAULT_DRAFT.instructions,
@@ -421,7 +421,7 @@ async function runSetupMcp(ctx: CliContext, args: SetupArgs): Promise<void> {
   const snapshot = await inspectSetup({
     config: ctx.flags.config,
     directory: ctx.flags.directory,
-    state: ctx.flags.state,
+    rootDir: ctx.flags.rootDir,
   });
   const { root } = snapshot.workspace;
 
@@ -468,7 +468,7 @@ async function runSetupSkills(ctx: CliContext, args: SetupArgs): Promise<void> {
   const snapshot = await inspectSetup({
     config: ctx.flags.config,
     directory: ctx.flags.directory,
-    state: ctx.flags.state,
+    rootDir: ctx.flags.rootDir,
   });
   if (!args.yes && (!ctx.interactive || ctx.flags.json)) {
     throw new UsageError(
@@ -522,7 +522,7 @@ export const setupCommand = defineCommand({
       const snapshot = await inspectSetup({
         config: ctx.flags.config,
         directory: ctx.flags.directory,
-        state: ctx.flags.state,
+        rootDir: ctx.flags.rootDir,
       });
       ctx.io.print(formatSetupStatus(snapshot));
       return;
@@ -554,7 +554,7 @@ export const setupCommand = defineCommand({
       const snapshot = await inspectSetup({
         config: ctx.flags.config,
         directory: ctx.flags.directory,
-        state: ctx.flags.state,
+        rootDir: ctx.flags.rootDir,
       });
       ctx.output(
         { ...snapshot, needsAutoSetup: needsAutoSetup(snapshot) },
@@ -566,8 +566,8 @@ export const setupCommand = defineCommand({
       const result = await runNonInteractiveSetup({
         config: ctx.flags.config,
         directory: ctx.flags.directory,
+        rootDir: ctx.flags.rootDir,
         ...(args.scope === undefined ? {} : { scope: args.scope }),
-        state: ctx.flags.state,
       });
       ctx.output(result, (value) => {
         const mcpLines =
@@ -588,7 +588,7 @@ export const setupCommand = defineCommand({
     const snapshot = await inspectSetup({
       config: ctx.flags.config,
       directory: ctx.flags.directory,
-      state: ctx.flags.state,
+      rootDir: ctx.flags.rootDir,
     });
     ctx.output({ ...snapshot, needsAutoSetup: needsAutoSetup(snapshot) }, () =>
       formatSetupStatus(snapshot)

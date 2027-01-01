@@ -27,7 +27,7 @@ export async function startSuiteRun(
   mkdirSync(user);
   writeFileSync(
     join(user, ".foundry"),
-    "Not a directory: Marbles tests name their Foundry home with FOUNDRY_ROOT.\n"
+    "Not a directory: Marbles tests name their base directory with FOUNDRY_ROOT.\n"
   );
   const template = await makeProvidersTemplate(run.root);
   project.config.env = {
