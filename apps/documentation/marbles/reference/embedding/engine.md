@@ -219,10 +219,10 @@ keeps them in a Marbles database, opened at the first task call and
 closed by `dispose()`:
 
 - When `dataDir` is the directory Marbles itself keeps the workspace at
-  `root` in (`<rootDir>/<workspace id>`, the id Marbles derives from
-  `root`, and `workspaceId` that id), it is the database of that root
-  directory, `<rootDir>/marbles.db`: the tasks the CLI and the MCP server see
-  for that workspace.
+  `root` in (`<workspacesDir>/<workspace id>`, the id Marbles derives from
+  `root`, and `workspaceId` that id), it resolves to the sibling Marbles
+  directory's database, `<marblesDir>/marbles.db`: the tasks the CLI and the MCP
+  server see for that workspace.
 - Otherwise it is a database of the engine's own, `<dataDir>/marbles.db`.
 
 The database is made and migrated only by a process holding

@@ -79,7 +79,7 @@ const KINDS: readonly {
       const state = mkdtempSync(join(tmpdir(), "marbles-managed-"));
       return Promise.resolve(
         perScope((workspaceId) =>
-          openWorkspaceRecords({ rootDir: state, workspaceId })
+          openWorkspaceRecords({ marblesDir: state, workspaceId })
         )
       );
     },

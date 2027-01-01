@@ -5,5 +5,4 @@ export {
   isUsageAccessEnabled,
   loadSettings,
   saveSettings,
-  settingsPath,
 } from "~/storage/settings";

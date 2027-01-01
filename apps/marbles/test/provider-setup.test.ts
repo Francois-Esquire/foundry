@@ -71,9 +71,9 @@ it("writes what was detected, in order, only once confirmed", async () => {
   const lines: string[] = [];
   await setupProviders({
     confirm: () => Promise.resolve(true),
+    marblesDir: state,
     plugins: PLUGINS,
     print: (line) => lines.push(line),
-    rootDir: state,
   });
   expect(await machineIds()).toEqual(["codex", "claude-code"]);
   expect(lines).toContain("  1. codex (CODEX)");
@@ -83,24 +83,24 @@ it("writes nothing when declined, and asks nothing once configured", async () =>
   const confirm = vi.fn(() => Promise.resolve(false));
   await setupProviders({
     confirm,
+    marblesDir: state,
     plugins: PLUGINS,
     print: () => undefined,
-    rootDir: state,
   });
   expect(await machineIds()).toBeUndefined();
 
   await setupProviders({
     confirm: () => Promise.resolve(true),
+    marblesDir: state,
     plugins: PLUGINS,
     print: () => undefined,
-    rootDir: state,
   });
   confirm.mockClear();
   await setupProviders({
     confirm,
+    marblesDir: state,
     plugins: PLUGINS,
     print: () => undefined,
-    rootDir: state,
   });
   expect(confirm).not.toHaveBeenCalled();
 });
@@ -110,18 +110,18 @@ it("adds newly detected adapters without replacing the providers already configu
   const confirm = vi.fn(() => Promise.resolve(true));
   await setupProviders({
     confirm,
+    marblesDir: state,
     plugins: PLUGINS,
     print: () => undefined,
-    rootDir: state,
   });
   expect(confirm).toHaveBeenCalledOnce();
   expect(await machineIds()).toEqual(["codex", "claude-code"]);
   confirm.mockClear();
   await setupProviders({
     confirm,
+    marblesDir: state,
     plugins: PLUGINS,
     print: () => undefined,
-    rootDir: state,
   });
   expect(confirm).not.toHaveBeenCalled();
 });
@@ -132,9 +132,9 @@ it("leaves out an id a workspace already uses, and never fails on it", async () 
   for (const _run of [1, 2]) {
     await setupProviders({
       confirm: () => Promise.resolve(false),
+      marblesDir: state,
       plugins: [detected("claude-code", true)],
       print: (line) => lines.push(line),
-      rootDir: state,
     });
   }
   expect(await machineIds()).toBeUndefined();
@@ -144,9 +144,9 @@ it("leaves out an id a workspace already uses, and never fails on it", async () 
   expect(lines).toContain("Nothing else to offer for the whole machine.");
   await setupProviders({
     confirm: () => Promise.resolve(true),
+    marblesDir: state,
     plugins: PLUGINS,
     print: () => undefined,
-    rootDir: state,
   });
   expect(await machineIds()).toEqual(["codex"]);
 });
@@ -159,9 +159,9 @@ it("reports providers saved before a later id is reserved during confirmation", 
       await configure(["pi"], "other");
       return true;
     },
+    marblesDir: state,
     plugins: [detected("claude-code", true), detected("pi", true)],
     print: (line) => lines.push(line),
-    rootDir: state,
   });
   expect(await machineIds()).toEqual(["codex", "claude-code"]);
   expect(lines.at(-1)).toContain("Saved claude-code");
@@ -176,9 +176,9 @@ it("keeps a configuration another process wrote while the question was open", as
       await configure(["pi"]);
       return true;
     },
+    marblesDir: state,
     plugins: PLUGINS,
     print: (line) => lines.push(line),
-    rootDir: state,
   });
   expect(await machineIds()).toEqual(["pi"]);
   expect(lines.at(-1)).toContain("were configured meanwhile");
@@ -190,9 +190,9 @@ it("asks nothing when the workspace being run has its own providers", async () =
   const confirm = vi.fn(() => Promise.resolve(true));
   await setupProviders({
     confirm,
+    marblesDir: state,
     plugins: PLUGINS,
     print: () => undefined,
-    rootDir: state,
     workspace: { dir, id: "ws1", root: "/repo" },
   });
   expect(confirm).not.toHaveBeenCalled();
@@ -206,9 +206,9 @@ it("saves nothing when a workspace takes an offered id while the question is ope
       await configure(["codex"], "other");
       return true;
     },
+    marblesDir: state,
     plugins: PLUGINS,
     print: (line) => lines.push(line),
-    rootDir: state,
   });
   expect(await machineIds()).toBeUndefined();
   expect(lines.at(-1)).toContain("Nothing saved");
@@ -224,7 +224,7 @@ it("offers installed Claude Code, Codex and Pi adapters with their CLIs on PATH"
     writeFileSync(pi, "#!/bin/sh\n");
     chmodSync(pi, 0o755);
     vi.stubEnv("PATH", bin);
-    const setup = await discoverProviderSetup({ rootDir: state });
+    const setup = await discoverProviderSetup({ marblesDir: state });
     expect(setup.offered.map((entry) => entry.id).sort()).toEqual([
       "claude-code",
       "codex",

@@ -1,5 +1,7 @@
 export const FOUNDRY_ROOT_ENV = "FOUNDRY_ROOT";
 
+export const FOUNDRY_PROCESSES_DIR_ENV = "FOUNDRY_PROCESSES_DIR";
+
 export const FOUNDRY_ROOT_DIR = ".foundry";
 
 export const FOUNDRY_PATHS = {
@@ -9,6 +11,7 @@ export const FOUNDRY_PATHS = {
   processes: "{FOUNDRY_ROOT}/processes",
   skills: "{FOUNDRY_ROOT}/skills",
   spyglass: "{FOUNDRY_ROOT}/spyglass",
+  workspaces: "{FOUNDRY_ROOT}/workspaces",
 } as const;
 
 export type FoundryPaths = {

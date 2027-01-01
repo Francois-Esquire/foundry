@@ -61,8 +61,8 @@ function machine(found: boolean) {
       directory: workspace,
       env: { HOME: homeDir, PATH: "/usr/bin:/bin" },
       homeDir,
+      marblesDir: state,
       plugins: [plugin("claude-code", found), plugin("pi", false)],
-      rootDir: state,
     });
   };
   return { inspect, root, state, workspace };
@@ -86,7 +86,7 @@ import { createEngine } from ${JSON.stringify(join(SOURCE, "create.ts"))};
 const state = ${JSON.stringify(root)};
 const root = ${JSON.stringify(dirname(dirname(config)))};
 try {
-  const opened = await openWorkspace({ artifacts: state + "/artifacts", config: ${JSON.stringify(config)}, rootDir: state + "/state" }, { cwd: root, print: () => {} });
+  const opened = await openWorkspace({ artifacts: state + "/artifacts", config: ${JSON.stringify(config)}, marblesDir: state + "/state" }, { cwd: root, print: () => {} });
   const engine = createEngine({ catalog: opened.catalog, root, workspaceId: "ws", print: () => {} });
   try {
     await engine.start();
@@ -241,8 +241,8 @@ describe("the Marbles Wizard", () => {
     });
 
     await applyDetectedProviders({
+      marblesDir: state,
       plugins: [plugin("claude-code", true)],
-      rootDir: state,
       scope: "global",
       workspace: workspaceAt(
         state,

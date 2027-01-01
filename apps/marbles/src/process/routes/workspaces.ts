@@ -32,8 +32,34 @@ interface WorkspaceLifecycleCommandDeps {
 interface WorkspaceReadCommandDeps {
   readonly database: StoreDatabase;
   readonly hosted: ReadonlyMap<string, WorkspaceSummary>;
+  readonly marblesDir: string;
   readonly registry: Pick<WorkspaceRegistry, "list" | "read">;
-  readonly rootDir: string;
+  readonly workspacesDir?: string;
+}
+
+async function workspaceInventory(
+  deps: Pick<WorkspaceReadCommandDeps, "hosted" | "registry">
+): Promise<WorkspaceInventoryEntry[]> {
+  const entries = new Map<string, WorkspaceInventoryEntry>();
+  for (const record of await deps.registry.list()) {
+    entries.set(record.id, {
+      config: record.config,
+      hosted: false,
+      id: record.id,
+      root: record.root,
+      state: "stopped",
+    });
+  }
+  for (const summary of deps.hosted.values()) {
+    entries.set(summary.id, {
+      config: summary.config,
+      hosted: true,
+      id: summary.id,
+      root: summary.root,
+      state: summary.state,
+    });
+  }
+  return [...entries.values()];
 }
 
 type WorkspaceLifecycleCommandHandlers = Pick<
@@ -210,31 +236,16 @@ export function workspaceReadCommands(
       };
     },
     async "workspaces.resolve"(input) {
-      const entries = new Map<string, WorkspaceInventoryEntry>();
-      for (const record of await deps.registry.list()) {
-        entries.set(record.id, {
-          config: record.config,
-          hosted: false,
-          id: record.id,
-          root: record.root,
-          state: "stopped",
-        });
-      }
-      for (const summary of deps.hosted.values()) {
-        entries.set(summary.id, {
-          config: summary.config,
-          hosted: true,
-          id: summary.id,
-          root: summary.root,
-          state: summary.state,
-        });
-      }
-      const resolved = resolveWorkspace([...entries.values()], {
+      const entries = await workspaceInventory(deps);
+      const resolved = resolveWorkspace(entries, {
         ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
-        rootDir: deps.rootDir,
+        marblesDir: deps.marblesDir,
         ...(input.roots === undefined ? {} : { roots: input.roots }),
         ...(input.selector === undefined ? {} : { selector: input.selector }),
         ...(input.source === undefined ? {} : { source: input.source }),
+        ...(deps.workspacesDir === undefined
+          ? {}
+          : { workspacesDir: deps.workspacesDir }),
       });
       if (!resolved.ok) {
         throw new DaemonCommandError(

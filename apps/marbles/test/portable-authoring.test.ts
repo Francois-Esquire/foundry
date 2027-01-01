@@ -318,7 +318,7 @@ export const release = step("release").do(() => "release");
         {
           artifacts: home.layout.artifacts,
           config: marblesDir,
-          rootDir: home.layout.rootDir,
+          marblesDir: home.layout.marblesDir,
         },
         { print: () => undefined }
       );
@@ -345,7 +345,7 @@ export const onlyIndex = step("only-index").do(() => "only");
         {
           artifacts: home.layout.artifacts,
           config: marblesDir,
-          rootDir: home.layout.rootDir,
+          marblesDir: home.layout.marblesDir,
         },
         { print: () => undefined }
       );
@@ -371,7 +371,7 @@ export default defineConfig({ exclude: ["ignored.ts"] });
           {
             artifacts: home.layout.artifacts,
             config: marblesDir,
-            rootDir: home.layout.rootDir,
+            marblesDir: home.layout.marblesDir,
           },
           { print: () => undefined }
         )
@@ -391,7 +391,7 @@ export default defineConfig({ include: ["daily.ts"] });
           {
             artifacts: home.layout.artifacts,
             config: standaloneFile,
-            rootDir: home.layout.rootDir,
+            marblesDir: home.layout.marblesDir,
           },
           { print: () => undefined }
         )
@@ -619,7 +619,7 @@ export const ok = Boolean(fs);
         {
           artifacts: home.layout.artifacts,
           config: marblesDir,
-          rootDir: home.layout.rootDir,
+          marblesDir: home.layout.marblesDir,
         },
         { print: (line) => printed.push(line) }
       );

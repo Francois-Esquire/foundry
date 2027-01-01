@@ -195,7 +195,7 @@ describe("the stores an engine keeps beside its records", () => {
 
   it("close the handle a workspace's own database opened once, for every overlapping close", async () => {
     const database = openWorkspaceDatabase({
-      rootDir: join(scratch(), "own"),
+      marblesDir: join(scratch(), "own"),
       workspaceId: "own",
     });
     await database.triggers.monitorState("monitor");
@@ -210,7 +210,7 @@ describe("the stores an engine keeps beside its records", () => {
 
   it("close every store of a workspace's own database whatever another's close does, then the handle, and report each failure", async () => {
     const database = openWorkspaceDatabase({
-      rootDir: join(scratch(), "drain"),
+      marblesDir: join(scratch(), "drain"),
       workspaceId: "drain",
     });
     const { close } = DatabaseWorkspaceRecords.prototype;
@@ -257,7 +257,7 @@ describe("the stores an engine keeps beside its records", () => {
 
   it("hand every caller of a session store's close the one close", async () => {
     const database = openWorkspaceDatabase({
-      rootDir: join(scratch(), "sessions"),
+      marblesDir: join(scratch(), "sessions"),
       workspaceId: "sessions",
     });
     const sessions = database.sessions as unknown as {

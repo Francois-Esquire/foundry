@@ -323,8 +323,8 @@ async function runSetup(ctx: CliContext, yes: boolean): Promise<void> {
     );
   }
   const setup = await discoverProviderSetup({
+    marblesDir: ctx.flags.marblesDir,
     recheck: true,
-    rootDir: ctx.flags.rootDir,
   });
   const reserved = setup.reserved.map((entry) => ({
     id: entry.id,
@@ -427,7 +427,7 @@ async function runClaudeLogin(
       "providers login claude-code requires an interactive terminal"
     );
   }
-  const foundryRoot = foundryRootFrom({ rootDir: ctx.flags.rootDir });
+  const foundryRoot = foundryRootFrom({ marblesDir: ctx.flags.marblesDir });
   const session = startClaudeSandboxLogin({
     ...(options.email === undefined ? {} : { email: options.email }),
     foundryRoot,
@@ -527,7 +527,9 @@ export const providersCommand = defineCommand({
   parse: parseProvidersArgs,
   async run(ctx, args) {
     if (args.action === "list") {
-      const report = await inspectProviders({ rootDir: ctx.flags.rootDir });
+      const report = await inspectProviders({
+        marblesDir: ctx.flags.marblesDir,
+      });
       ctx.output(report, formatProvidersReport);
       return;
     }
@@ -545,7 +547,7 @@ export const providersCommand = defineCommand({
       return;
     }
     if (args.action === "logout") {
-      const foundryRoot = foundryRootFrom({ rootDir: ctx.flags.rootDir });
+      const foundryRoot = foundryRootFrom({ marblesDir: ctx.flags.marblesDir });
       const cleared = await clearClaudeSandboxLogin(foundryRoot, args.id);
       ctx.output(
         {
@@ -563,7 +565,7 @@ export const providersCommand = defineCommand({
     const result = await setProviderEnabled({
       enabled: args.action === "enable",
       id: args.id,
-      rootDir: ctx.flags.rootDir,
+      marblesDir: ctx.flags.marblesDir,
     });
     ctx.output(
       result,

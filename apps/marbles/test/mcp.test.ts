@@ -371,7 +371,7 @@ it("refuses to serve without the relay's protocol pipe", async () => {
     expect(result.stderr).toContain(
       "marbles mcp: MARBLES_MCP_SERVER is set but descriptor 3 is not the protocol pipe"
     );
-    expect(existsSync(home.layout.rootDir)).toBe(false);
+    expect(existsSync(home.layout.marblesDir)).toBe(false);
   } finally {
     closeSync(nonPipe);
     await rm(root, { force: true, recursive: true });

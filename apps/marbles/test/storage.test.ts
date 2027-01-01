@@ -116,16 +116,16 @@ describe("stored runs", () => {
 });
 
 describe("workspace", () => {
-  it("derives one id per root, and its directory under the root directory", () => {
-    const state = temporaryDirectory("marbles-state-");
+  it("derives one id per root, and its directory under the workspaces directory", () => {
+    const workspacesDir = temporaryDirectory("marbles-workspaces-");
     const a = temporaryDirectory("marbles-ws-a-");
     const b = temporaryDirectory("marbles-ws-b-");
 
-    const first = workspaceStorage(state, a);
-    expect(workspaceStorage(state, a).id).toBe(first.id);
-    expect(workspaceStorage(state, b).id).not.toBe(first.id);
+    const first = workspaceStorage(workspacesDir, a);
+    expect(workspaceStorage(workspacesDir, a).id).toBe(first.id);
+    expect(workspaceStorage(workspacesDir, b).id).not.toBe(first.id);
     expect(first.id).toMatch(SHORT_HEX_ID_PATTERN);
-    expect(first.dir).toBe(join(state, first.id));
+    expect(first.dir).toBe(join(workspacesDir, first.id));
   });
 });
 

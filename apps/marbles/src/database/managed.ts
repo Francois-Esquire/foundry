@@ -50,28 +50,25 @@ import type { RecordedUsageFact } from "~/lib/usage";
 import type { ListedSessionStore, SessionStamp } from "~/lib/usage/evidence";
 import type { StoredUsage, UsageStore } from "~/lib/usage/store";
 import { storedUsageFact } from "~/lib/usage/store";
-import {
-  isInsideRootDir,
-  realPathOf,
-  resolveRootDir,
-} from "~/storage/workspace";
+import { resolveMarblesDir, resolveWorkspacesDir } from "~/paths";
+import { isInsideDir, realPathOf } from "~/storage/workspace";
 
 export function localParentScope(
   database: StoreDatabase,
   root: string,
   workspaceId: string,
-  rootDir?: string
+  workspacesDir?: string
 ): () => Promise<string | undefined> {
   return parentScopeInDatabase(database, root, workspaceId, {
-    ...(rootDir === undefined
+    ...(workspacesDir === undefined
       ? {}
-      : { acceptWorkspace: (id) => isInsideRootDir(rootDir, id) }),
+      : { acceptWorkspace: (id) => isInsideDir(workspacesDir, id) }),
     canonicalize: realPathOf,
   });
 }
 
 export interface OpenWorkspaceRecordsOptions extends HostDatabaseOptions {
-  readonly rootDir: string;
+  readonly marblesDir: string;
   readonly workspaceId: string;
 }
 
@@ -165,7 +162,7 @@ export function defaultWorkspaceDatabase(
   workspaceId: string
 ): WorkspaceDatabase {
   return openWorkspaceDatabase({
-    rootDir: resolveRootDir(dataDir, root, workspaceId),
+    marblesDir: resolveMarblesDir(dataDir, root, workspaceId),
     workspaceId,
   });
 }
@@ -176,7 +173,7 @@ export function defaultWorkspaceRuns(
   workspaceId: string
 ): RunStore {
   const database = new LazyDatabase({
-    rootDir: resolveRootDir(dataDir, root, workspaceId),
+    marblesDir: resolveMarblesDir(dataDir, root, workspaceId),
     workspaceId,
   });
   return new ManagedRunStore(database, new ChangeRecorder(workspaceId), () =>
@@ -190,7 +187,7 @@ export function defaultWorkspaceTriggers(
   workspaceId: string
 ): TriggerStore {
   const database = new LazyDatabase({
-    rootDir: resolveRootDir(dataDir, root, workspaceId),
+    marblesDir: resolveMarblesDir(dataDir, root, workspaceId),
     workspaceId,
   });
   return new ManagedTriggerStore(database, workspaceId, () => database.close());
@@ -245,10 +242,17 @@ export interface WorkspaceDatabaseOptions {
 export function withWorkspaceDatabase(
   options: EngineOptions & { readonly dataDir: string }
 ): WorkspaceDatabaseOptions {
-  const { dataDir, root, workspaceId } = options;
-  const rootDir = resolveRootDir(dataDir, root, workspaceId);
+  const { dataDir, environment, root, workspaceId } = options;
+  const marblesDir = resolveMarblesDir(dataDir, root, workspaceId, environment);
+  const workspacesDir = resolveWorkspacesDir(
+    dataDir,
+    root,
+    workspaceId,
+    marblesDir,
+    environment
+  );
   const database = new LazyDatabase({
-    rootDir,
+    marblesDir,
     workspaceId,
   });
   const changes = new ChangeRecorder(workspaceId);
@@ -288,7 +292,7 @@ export function withWorkspaceDatabase(
   };
   const sides = sideStores(database, workspaceId, side);
   const resolveParent = new OverDatabase(database, (opened) =>
-    localParentScope(opened.database, root, workspaceId, rootDir)
+    localParentScope(opened.database, root, workspaceId, workspacesDir)
   );
   return {
     options: {
@@ -314,8 +318,8 @@ class LazyDatabase {
   }
 
   open(): Promise<MarblesDatabase> {
-    const { rootDir, workspaceId: _, ...options } = this.#options;
-    this.#opening ??= openHostDatabase(rootDir, options).catch(
+    const { marblesDir, workspaceId: _, ...options } = this.#options;
+    this.#opening ??= openHostDatabase(marblesDir, options).catch(
       (error: unknown) => {
         this.#opening = undefined;
         throw error;

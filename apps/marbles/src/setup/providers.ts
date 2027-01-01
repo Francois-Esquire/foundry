@@ -1,5 +1,5 @@
 import { Models } from "@foundry/models";
-import { loadSettings, settingsPath } from "~/cli/settings";
+import { loadSettings } from "~/cli/settings";
 import { providerStoreAt } from "~/database/open";
 import {
   foundryRootFrom,
@@ -15,6 +15,7 @@ import {
   ConfigurationError,
   type ProviderEntryRecord,
 } from "~/lib/providers/store";
+import { settingsPath } from "~/paths";
 import { DEFAULT_PROVIDERS, unavailableReason } from "~/providers/defaults";
 import {
   type ProvidersSetupState,
@@ -27,9 +28,10 @@ import {
 
 export interface ProviderInspectOptions {
   readonly env?: Readonly<Record<string, string>>;
+  readonly marblesDir: string;
   readonly plugins?: readonly ProviderPlugin[];
-  readonly rootDir: string;
   readonly workspace?: ProviderWorkspace;
+  readonly workspacesDir?: string;
 }
 
 function labelFor(
@@ -61,8 +63,8 @@ async function resolveBuiltinPlugin(
 
 function createConfiguration(options: {
   readonly env?: Readonly<Record<string, string>>;
+  readonly marblesDir: string;
   readonly plugins?: readonly ProviderPlugin[];
-  readonly rootDir: string;
   readonly workspace?: ProviderWorkspace;
 }): ProviderConfiguration {
   const environment = options.env ?? environmentSnapshot();
@@ -71,7 +73,7 @@ function createConfiguration(options: {
     liveEnv: () => options.env ?? process.env,
     models: new Models(),
     plugins: options.plugins ?? DEFAULT_PROVIDERS,
-    store: providerStoreAt(options.rootDir),
+    store: providerStoreAt(options.marblesDir),
     ...(options.workspace ? { workspace: options.workspace } : {}),
   });
 }
@@ -81,10 +83,10 @@ export async function inspectProviderSetup(
 ): Promise<ProvidersSetupState> {
   const plugins = options.plugins ?? DEFAULT_PROVIDERS;
   const environment = options.env ?? environmentSnapshot();
-  const kept = await providerStoreAt(options.rootDir).read();
-  const loadedSettings = loadSettings(settingsPath(options.rootDir));
+  const kept = await providerStoreAt(options.marblesDir).read();
+  const loadedSettings = loadSettings(settingsPath(options.marblesDir));
 
-  const foundryRoot = foundryRootFrom({ rootDir: options.rootDir });
+  const foundryRoot = foundryRootFrom({ marblesDir: options.marblesDir });
   const machineEntries = kept.machine?.providers ?? [];
   const global: SetupProviderItem[] = machineEntries.map((entry) => ({
     ...(entry.default === undefined ? {} : { default: entry.default }),
@@ -242,7 +244,7 @@ export async function applyDetectedProviders(
   const configuration = createConfiguration(options);
   try {
     await configuration.read();
-    const kept = await providerStoreAt(options.rootDir).read();
+    const kept = await providerStoreAt(options.marblesDir).read();
     const existingLocalIds = new Set(
       options.workspace === undefined
         ? []
@@ -369,15 +371,15 @@ export async function toggleSetupProvider(
   }
   const configuration = createConfiguration({
     ...(options.env === undefined ? {} : { env: options.env }),
+    marblesDir: options.marblesDir,
     ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
-    rootDir: options.rootDir,
     ...(options.scope === "local" && options.workspace !== undefined
       ? { workspace: options.workspace }
       : {}),
   });
   try {
     await configuration.read();
-    const kept = await providerStoreAt(options.rootDir).read();
+    const kept = await providerStoreAt(options.marblesDir).read();
     if (hasProviderInScope(kept, options)) {
       if (options.enabled) {
         await configuration.enable(options.id);
@@ -511,7 +513,7 @@ export async function configureSetupProvider(
         "Local provider scope requires a workspace."
       );
     }
-    const kept = await providerStoreAt(options.rootDir).read();
+    const kept = await providerStoreAt(options.marblesDir).read();
     const existing = kept
       .workspace(options.workspace.id)
       ?.providers.find((entry) => entry.id === options.record.id);

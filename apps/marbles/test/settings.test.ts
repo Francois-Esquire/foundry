@@ -10,11 +10,11 @@ import {
   isUsageAccessEnabled,
   loadSettings,
   saveSettings,
-  settingsPath,
 } from "~/cli/settings";
 import { theme } from "~/components/ui/theme";
 import { providerStoreAt } from "~/database/open";
 import { THEME_NAMES } from "~/model/settings";
+import { settingsPath } from "~/paths";
 import { applyTheme, settingsView, terminalTheme } from "~/tui/theme";
 import { fakeClaude } from "./helpers/claude";
 
@@ -49,7 +49,7 @@ function withFoundryRoot(value: string | undefined, body: () => void): void {
 
 it("lives at the state root: ~/.foundry/marbles by default", () => {
   withFoundryRoot(undefined, () => {
-    expect(settingsPath(parseArgs([]).rootDir)).toBe(
+    expect(settingsPath(parseArgs([]).marblesDir)).toBe(
       join(homedir(), ".foundry", "marbles", "settings.json")
     );
   });
@@ -58,7 +58,7 @@ it("lives at the state root: ~/.foundry/marbles by default", () => {
 it("follows FOUNDRY_ROOT", () => {
   const home = join(state, "home");
   withFoundryRoot(home, () => {
-    expect(settingsPath(parseArgs([]).rootDir)).toBe(
+    expect(settingsPath(parseArgs([]).marblesDir)).toBe(
       join(home, "marbles", "settings.json")
     );
   });

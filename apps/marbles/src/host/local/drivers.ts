@@ -1,11 +1,7 @@
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { join, resolve, sep } from "node:path";
-import {
-  FOUNDRY_ROOT_DIR,
-  FOUNDRY_ROOT_ENV,
-  resolveFoundryPaths,
-} from "@foundry/core/paths";
+import { join, resolve } from "node:path";
+import { FOUNDRY_ROOT_DIR, FOUNDRY_ROOT_ENV } from "@foundry/core/paths";
 import {
   ensureOwnedDirectory,
   ensurePrivateDirectory,
@@ -14,6 +10,7 @@ import {
 import type { CliSpawn } from "@foundry/models";
 import { nodeCliSpawn } from "@foundry/models/node";
 import type { LocalDriver } from "~/lib/providers/plugins";
+import { layout } from "~/paths";
 
 const LOCAL_PI_NATIVE_TOOLS = [
   "read",
@@ -130,15 +127,14 @@ export function isolatedAccountDir(
   }
   const foundryRoot = env[FOUNDRY_ROOT_ENV];
   const home = env.HOME ? resolve(env.HOME) : homedir();
-  const base = foundryRoot
+  const baseDir = foundryRoot
     ? resolve(foundryRoot)
     : join(home, FOUNDRY_ROOT_DIR);
-  ensureOwnedDirectory(base, { recursive: true });
-  const { marbles: state } = resolveFoundryPaths(base, sep);
-  ensureOwnedDirectory(state);
-  const accountsRoot = join(state, "accounts");
-  ensurePrivateDirectory(accountsRoot);
-  const namespaceDir = join(accountsRoot, namespace);
+  ensureOwnedDirectory(baseDir, { recursive: true });
+  const { accountsDir, marblesDir } = layout({ baseDir, env });
+  ensureOwnedDirectory(marblesDir, { recursive: true });
+  ensurePrivateDirectory(accountsDir);
+  const namespaceDir = join(accountsDir, namespace);
   ensurePrivateDirectory(namespaceDir);
   const digest = createHash("sha256")
     .update(`${namespace}:${secret}`)

@@ -7,8 +7,8 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import type { MarblesDatabase } from "~/database/open";
 import { initializeDatabase } from "~/database/open";
 import { DatabaseUsageStore } from "~/database/usage";
-import { databasePath } from "~/layout";
 import { UsageLedger } from "~/lib/usage";
+import { databasePath } from "~/paths";
 import { recordSpawned } from "~/process/spawned";
 import { directFact } from "./helpers/usage-store";
 

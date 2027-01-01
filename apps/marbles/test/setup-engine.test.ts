@@ -86,8 +86,8 @@ describe("shared setup engine", () => {
         directory: workspaceDir,
         env: { HOME: homeDir, PATH: "/usr/bin:/bin" },
         homeDir,
+        marblesDir: state,
         plugins: PLUGINS,
-        rootDir: state,
       });
 
     const initial = await inspect();
@@ -115,8 +115,8 @@ describe("shared setup engine", () => {
     );
     const addedGlobal = await applyDetectedProviders({
       ids: ["claude-code"],
+      marblesDir: state,
       plugins: PLUGINS,
-      rootDir: state,
       scope: "global",
       workspace: ws,
     });
@@ -135,8 +135,8 @@ describe("shared setup engine", () => {
     const toggledOff = await toggleSetupProvider({
       enabled: false,
       id: "claude-code",
+      marblesDir: state,
       plugins: PLUGINS,
-      rootDir: state,
       scope: "global",
       workspace: ws,
     });
@@ -146,8 +146,8 @@ describe("shared setup engine", () => {
     await toggleSetupProvider({
       enabled: true,
       id: "claude-code",
+      marblesDir: state,
       plugins: PLUGINS,
-      rootDir: state,
       scope: "global",
       workspace: ws,
     });
@@ -155,14 +155,15 @@ describe("shared setup engine", () => {
     const addedLocal = await toggleSetupProvider({
       enabled: true,
       id: "codex",
+      marblesDir: state,
       plugins: PLUGINS,
-      rootDir: state,
       scope: "local",
       workspace: ws,
     });
     expect(addedLocal.scope, "added local provider").toBe("local");
 
     const configuredLocal = await configureSetupProvider({
+      marblesDir: state,
       plugins: PLUGINS,
       record: {
         default: true,
@@ -171,7 +172,6 @@ describe("shared setup engine", () => {
         plugin: "codex",
         settings: { apiKey: "OPENAI_API_KEY" },
       },
-      rootDir: state,
       scope: "local",
       workspace: ws,
     });
@@ -189,8 +189,8 @@ describe("shared setup engine", () => {
 
     await removeSetupProvider({
       id: "codex",
+      marblesDir: state,
       plugins: PLUGINS,
-      rootDir: state,
       workspace: ws,
     });
     expect(
@@ -368,8 +368,8 @@ describe("shared setup engine", () => {
       directory: workspaceDir,
       env: { HOME: homeDir, PATH: "/usr/bin:/bin" },
       homeDir,
+      marblesDir: state,
       plugins: PLUGINS,
-      rootDir: state,
     });
     expect(result.providers.added).toEqual(["claude-code", "codex"]);
     expect(result.workspace.created).toBe(true);
@@ -487,8 +487,8 @@ describe("shared setup engine", () => {
       directory: workspaceDir,
       env: { HOME: homeDir, PATH: "/usr/bin:/bin" },
       homeDir,
+      marblesDir: state,
       plugins: PLUGINS,
-      rootDir: state,
       scope: "local",
     });
     expect(customResult.workspace.created).toBe(true);
@@ -506,24 +506,24 @@ describe("shared setup engine", () => {
     await toggleSetupProvider({
       enabled: false,
       id: "codex",
+      marblesDir: state,
       plugins: PLUGINS,
-      rootDir: state,
       scope: "local",
       workspace: ws,
     });
     await toggleSetupProvider({
       enabled: true,
       id: "codex",
+      marblesDir: state,
       plugins: PLUGINS,
-      rootDir: state,
       scope: "global",
       workspace: ws,
     });
     await toggleSetupProvider({
       enabled: false,
       id: "codex",
+      marblesDir: state,
       plugins: PLUGINS,
-      rootDir: state,
       scope: "global",
       workspace: ws,
     });
@@ -532,8 +532,8 @@ describe("shared setup engine", () => {
       directory: workspaceDir,
       env: { HOME: homeDir, PATH: "/usr/bin:/bin" },
       homeDir,
+      marblesDir: state,
       plugins: PLUGINS,
-      rootDir: state,
     });
     expect(
       afterDual.providers.global.find((p) => p.id === "codex")?.enabled
@@ -549,8 +549,8 @@ describe("shared setup engine", () => {
       directory: freshRepo,
       env: { HOME: homeDir, PATH: "/usr/bin:/bin" },
       homeDir,
+      marblesDir: state,
       plugins: PLUGINS,
-      rootDir: state,
       scope: "global",
     });
     expect(globalOnly.workspace.created).toBe(false);
@@ -650,8 +650,8 @@ describe("shared setup engine", () => {
       config: "./.foundry/marbles",
       directory: workspaceDir,
       homeDir,
+      marblesDir: state,
       plugins: noPlugins,
-      rootDir: state,
     });
     expect(needsAutoSetup(before), "first launch needs setup").toBe(true);
 
@@ -660,8 +660,8 @@ describe("shared setup engine", () => {
       config: "./.foundry/marbles",
       directory: workspaceDir,
       homeDir,
+      marblesDir: state,
       plugins: noPlugins,
-      rootDir: state,
     });
     expect(needsAutoSetup(after), "after dismiss skips auto-setup").toBe(false);
   });

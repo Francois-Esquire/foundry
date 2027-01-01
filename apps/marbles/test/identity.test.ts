@@ -213,7 +213,7 @@ describe("identity reload", () => {
       script,
       `import { writeFileSync } from "node:fs";
 import { openWorkspace } from ${JSON.stringify(join(SRC, "workspace/open.ts"))};
-const args = { artifacts: ${JSON.stringify(join(root, "artifacts"))}, config: ${JSON.stringify(source)}, rootDir: ${JSON.stringify(join(root, "state"))} };
+const args = { artifacts: ${JSON.stringify(join(root, "artifacts"))}, config: ${JSON.stringify(source)}, marblesDir: ${JSON.stringify(join(root, "state"))} };
 const names = async () => [...(await openWorkspace(args, { print: () => undefined })).catalog.definitions.keys()];
 const first = await names();
 writeFileSync(${JSON.stringify(source)}, ${JSON.stringify(declare("gamma"))});

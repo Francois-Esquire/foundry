@@ -25,7 +25,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { providerStoreAt, writeDatabase } from "~/database/open";
-import { type Layout, layout } from "~/layout";
+import { type Layout, layout } from "~/paths";
 import { reconnectProcess } from "~/process/access";
 import { Channel, socketTransport } from "~/process/channel";
 import {
@@ -72,7 +72,7 @@ function machine(): Layout {
   const home = testHome({ providers: false });
   vi.stubEnv("FOUNDRY_ROOT", home.path);
   vi.stubEnv(SPAWN_RECORD_ENV, home.env[SPAWN_RECORD_ENV]);
-  mkdirSync(home.layout.rootDir, { recursive: true });
+  mkdirSync(home.layout.marblesDir, { recursive: true });
   return home.layout;
 }
 
@@ -105,7 +105,7 @@ function oldHello(at: Layout): HelloResult {
     pid: process.pid,
     protocol: PROTOCOL,
     startedAt: new Date().toISOString(),
-    state: at.rootDir,
+    state: at.marblesDir,
     version: "0.0.0-old",
   };
 }
@@ -646,11 +646,11 @@ describe("connecting to the Marbles process", () => {
   it("tells a daemon that stopped from one that died from one that hung up", async () => {
     const at = machine();
     const hello = { ...oldHello(at), pid: 2_147_483_647 };
-    const lock = join(at.rootDir, "locks", "process");
-    mkdirSync(join(at.rootDir, "locks"), { recursive: true });
+    const lock = join(at.marblesDir, "locks", "process");
+    mkdirSync(join(at.marblesDir, "locks"), { recursive: true });
     const record = (pid: number) =>
       writeFileSync(
-        join(at.rootDir, "process.json"),
+        join(at.marblesDir, "process.json"),
         JSON.stringify({
           host: "daemon",
           pid,
@@ -674,7 +674,7 @@ describe("connecting to the Marbles process", () => {
     record(hello.pid);
     expect(await explainDisconnect(at, hello, undefined, false)).toEqual({
       kind: "died",
-      log: join(at.rootDir, "daemon.log"),
+      log: join(at.marblesDir, "daemon.log"),
       pid: hello.pid,
     });
     const alive = { ...hello, pid: process.pid };
@@ -691,10 +691,10 @@ describe("connecting to the Marbles process", () => {
     const leaving: ChildProcess = spawn("sleep", ["1.5"], { stdio: "ignore" });
     recordSpawned(leaving.pid, false);
     const pid = leaving.pid ?? 0;
-    mkdirSync(join(at.rootDir, "locks"), { recursive: true });
-    writeFileSync(join(at.rootDir, "locks", "process"), String(pid));
+    mkdirSync(join(at.marblesDir, "locks"), { recursive: true });
+    writeFileSync(join(at.marblesDir, "locks", "process"), String(pid));
     writeFileSync(
-      join(at.rootDir, "process.json"),
+      join(at.marblesDir, "process.json"),
       JSON.stringify({
         host: "daemon",
         pid,
@@ -719,15 +719,15 @@ describe("connecting to the Marbles process", () => {
       winner.kill();
     });
     const pid = winner.pid ?? 0;
-    mkdirSync(join(at.rootDir, "locks"), { recursive: true });
-    writeFileSync(join(at.rootDir, "locks", "process"), String(pid));
+    mkdirSync(join(at.marblesDir, "locks"), { recursive: true });
+    writeFileSync(join(at.marblesDir, "locks", "process"), String(pid));
 
     const joining = connect({ layout: at, timeoutMs: 20_000 });
     joining.catch(() => undefined);
     await vi.waitFor(
       () => {
         expect(
-          readFileSync(join(at.rootDir, "daemon.log"), "utf8"),
+          readFileSync(join(at.marblesDir, "daemon.log"), "utf8"),
           "the spawned daemon lost the claim"
         ).toContain(`already runs here: pid ${String(pid)}`);
       },
@@ -744,7 +744,7 @@ describe("connecting to the Marbles process", () => {
       return { ...oldHello(at), pid: answering, version };
     });
     writeFileSync(
-      join(at.rootDir, "process.json"),
+      join(at.marblesDir, "process.json"),
       JSON.stringify({
         host: "daemon",
         pid,
@@ -771,7 +771,7 @@ describe("connecting to the Marbles process", () => {
         timeoutMs: 500,
       })
     ).rejects.toThrow();
-    expect(descriptorsOn(join(at.rootDir, "daemon.log"))).toEqual([]);
+    expect(descriptorsOn(join(at.marblesDir, "daemon.log"))).toEqual([]);
   });
 
   it("keeps no descriptor to the daemon log when spawning the daemon throws", async () => {
@@ -779,7 +779,7 @@ describe("connecting to the Marbles process", () => {
     await expect(
       connect({ daemonEntry: "bad\0entry", layout: at, timeoutMs: 500 })
     ).rejects.toThrow();
-    expect(descriptorsOn(join(at.rootDir, "daemon.log"))).toEqual([]);
+    expect(descriptorsOn(join(at.marblesDir, "daemon.log"))).toEqual([]);
   });
 });
 
@@ -1259,7 +1259,7 @@ it("evaluates no_providers_configured per workspace from enabled store entries w
   const idA = startAt(rootA, sourceA);
   const idB = startAt(rootB, sourceB);
   const client = await connect({ layout: home.layout, start: false });
-  const providers = providerStoreAt(home.layout.rootDir);
+  const providers = providerStoreAt(home.layout.marblesDir);
   try {
     const emptyList = await client.command("workspaces.list", {});
     expect(

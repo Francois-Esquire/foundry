@@ -1,7 +1,7 @@
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
-import { layout } from "~/layout";
+import { layout } from "~/paths";
 import { recordProcess } from "./processes";
 import { RUN_ENV, runRecords } from "./runs";
 

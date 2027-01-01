@@ -16,7 +16,6 @@ import { createContainers } from "@foundry/sandbox";
 import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
 import { allowedMountRoots } from "~/host/mounts";
 import { prepareSandbox } from "~/host/sandbox/prepare";
-import { layout } from "~/layout";
 import { TRUSTED_PREPARE_ENVIRONMENT } from "~/lib/managers/cli-harnesses";
 import { AUTH_LABEL, parseRowSpec } from "~/lib/managers/sandbox-policy";
 import { containerHolder } from "~/lib/sandbox/holders";
@@ -25,6 +24,7 @@ import type {
   ClaudeSandboxLoginResult,
   ClaudeSandboxLoginState,
 } from "~/model/claude-login";
+import { layout } from "~/paths";
 
 export type {
   ClaudeSandboxLoginMode,
@@ -80,14 +80,14 @@ export interface StartClaudeSandboxLoginOptions {
 export function foundryRootFrom(options: {
   readonly baseDir?: string;
   readonly env?: Readonly<Record<string, string | undefined>>;
-  readonly rootDir?: string;
+  readonly marblesDir?: string;
 }): string {
   if (options.baseDir?.trim()) {
     return resolvePath(options.baseDir.trim());
   }
-  const rootDir = options.rootDir?.trim();
-  if (rootDir) {
-    const resolved = resolvePath(rootDir);
+  const marblesDir = options.marblesDir?.trim();
+  if (marblesDir) {
+    const resolved = resolvePath(marblesDir);
     return basename(resolved) === "marbles" ? dirname(resolved) : resolved;
   }
   return layout({ ...(options.env === undefined ? {} : { env: options.env }) })

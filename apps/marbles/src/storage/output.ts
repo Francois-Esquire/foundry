@@ -7,7 +7,6 @@ import {
   readSync,
   rmSync,
 } from "node:fs";
-import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { setTimeout } from "node:timers/promises";
 import {
@@ -19,7 +18,6 @@ import { asBusy } from "~/database/busy";
 import { readExecution } from "~/database/executions";
 import { readDatabase } from "~/database/open";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
-import { databasePath } from "~/layout";
 import type { ExecutionRun } from "~/lib/executions/record";
 import {
   type EndRecord,
@@ -30,6 +28,7 @@ import {
   type RunOutputOptions,
   type RunOutputSink,
 } from "~/lib/runs/output";
+import { databasePath, outputDirPath, outputFilePath } from "~/paths";
 
 export type { OutputRecord, RunOutputOptions } from "~/lib/runs/output";
 
@@ -76,16 +75,19 @@ export function holdingOf(record: ExecutionRun | null | undefined): RunHolding {
   return { kind: "lost" };
 }
 
-export function storedRun(rootDir: string, runId: string) {
+export function storedRun(marblesDir: string, runId: string) {
   return asBusy(() =>
-    readDatabase(databasePath(rootDir), (database) =>
+    readDatabase(databasePath(marblesDir), (database) =>
       readExecution(database, runId)
     )
   );
 }
 
-export function databaseRunHolder(rootDir: string, runId: string): RunHolder {
-  return async () => holdingOf(await storedRun(rootDir, runId));
+export function databaseRunHolder(
+  marblesDir: string,
+  runId: string
+): RunHolder {
+  return async () => holdingOf(await storedRun(marblesDir, runId));
 }
 
 const POLL_MS = 100;
@@ -93,71 +95,71 @@ const HANDOVER_POLL_MS = 1000;
 const START_RECORD_WAIT_MS = 2000;
 const RUN_ID = /^[a-zA-Z0-9_-]+$/;
 
-function outputPath(rootDir: string, runId: string): string {
+function outputPath(marblesDir: string, runId: string): string {
   if (!RUN_ID.test(runId)) {
     throw new RunOutputError("invalid run ID");
   }
-  return join(rootDir, "output", `${runId}.jsonl`);
+  return outputFilePath(marblesDir, runId);
 }
 
-function removeRunOutput(rootDir: string, runId: string): void {
-  rmSync(outputPath(rootDir, runId), { force: true });
+function removeRunOutput(marblesDir: string, runId: string): void {
+  rmSync(outputPath(marblesDir, runId), { force: true });
 }
 
 export class FileRunOutputSink implements RunOutputSink {
-  readonly #rootDir: string;
+  readonly #marblesDir: string;
   #ensured: boolean;
 
-  constructor(rootDir: string) {
-    this.#rootDir = rootDir;
+  constructor(marblesDir: string) {
+    this.#marblesDir = marblesDir;
     this.#ensured = false;
   }
 
   append(runId: string, record: OutputRecord): void {
-    const path = outputPath(this.#rootDir, runId);
+    const path = outputPath(this.#marblesDir, runId);
     if (!this.#ensured) {
-      mkdirSync(join(this.#rootDir, "output"), { recursive: true });
+      mkdirSync(outputDirPath(this.#marblesDir), { recursive: true });
       this.#ensured = true;
     }
     appendFileSync(path, `${JSON.stringify(record)}\n`);
   }
 
   remove(runId: string): void {
-    removeRunOutput(this.#rootDir, runId);
+    removeRunOutput(this.#marblesDir, runId);
   }
 }
 
 export class RunOutput extends PortableRunOutput {
   constructor(
-    rootDir: string | undefined,
+    marblesDir: string | undefined,
     runId: string,
     name: string,
     warn: (line: string) => void,
     options?: RunOutputOptions
   ) {
-    if (options?.sink !== undefined || rootDir === undefined) {
-      super(rootDir, runId, name, warn, options);
+    if (options?.sink !== undefined || marblesDir === undefined) {
+      super(marblesDir, runId, name, warn, options);
       return;
     }
-    outputPath(rootDir, runId);
-    super(rootDir, runId, name, warn, {
+    outputPath(marblesDir, runId);
+    super(marblesDir, runId, name, warn, {
       liveness: options?.liveness ?? NODE_OWNER_LIVENESS,
-      sink: new FileRunOutputSink(rootDir),
+      sink: new FileRunOutputSink(marblesDir),
     });
   }
 }
 
-export function hasRunOutput(rootDir: string, runId: string): boolean {
-  return existsSync(outputPath(rootDir, runId));
+export function hasRunOutput(marblesDir: string, runId: string): boolean {
+  return existsSync(outputPath(marblesDir, runId));
 }
 
-function openOutput(rootDir: string, runId: string): number {
+function openOutput(marblesDir: string, runId: string): number {
   try {
-    return openSync(outputPath(rootDir, runId), "r");
+    return openSync(outputPath(marblesDir, runId), "r");
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") {
       throw new RunOutputError(
-        `no saved output for run "${runId}" under ${rootDir}`,
+        `no saved output for run "${runId}" under ${marblesDir}`,
         { cause: error }
       );
     }
@@ -248,7 +250,7 @@ async function idle(following: Following): Promise<Idle> {
 }
 
 export async function* readRunOutput(
-  rootDir: string,
+  marblesDir: string,
   runId: string,
   signal?: AbortSignal,
   holder?: RunHolder,
@@ -256,7 +258,7 @@ export async function* readRunOutput(
 ): AsyncGenerator<OutputRecord> {
   let fd: number | undefined;
   try {
-    fd = openOutput(rootDir, runId);
+    fd = openOutput(marblesDir, runId);
     const decoder = new StringDecoder("utf8");
     const buffer = Buffer.alloc(65_536);
     let position = 0;
@@ -334,14 +336,14 @@ async function nextChunk(
 }
 
 export function runOutputStream(
-  rootDir: string,
+  marblesDir: string,
   runId: string,
   signal?: AbortSignal,
-  holder: RunHolder = databaseRunHolder(rootDir, runId)
+  holder: RunHolder = databaseRunHolder(marblesDir, runId)
 ): ReadableStream<ChannelMessage> {
   const reading = new AbortController();
   const records = readRunOutput(
-    rootDir,
+    marblesDir,
     runId,
     signal ? AbortSignal.any([signal, reading.signal]) : reading.signal,
     holder

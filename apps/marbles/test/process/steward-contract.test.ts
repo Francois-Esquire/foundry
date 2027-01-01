@@ -306,7 +306,7 @@ describe("stateless steward black-box contract", () => {
       artifacts: home.layout.artifacts,
       pid: process.pid,
       protocol: PROTOCOL,
-      state: home.layout.rootDir,
+      state: home.layout.marblesDir,
     });
 
     const opaquePayload = {
@@ -337,7 +337,7 @@ describe("stateless steward black-box contract", () => {
     expect(gen1?.role).toBe("current");
     expect(gen1?.pid).toBeGreaterThan(0);
     expect(gen1?.started).toBe(nodeStartedAt(gen1?.pid ?? 0));
-    expect(readProcessGenerations(home.layout.rootDir)).toEqual(
+    expect(readProcessGenerations(home.layout.marblesDir)).toEqual(
       status.generations
     );
 
@@ -402,7 +402,7 @@ describe("stateless steward black-box contract", () => {
     await daemon.closed;
     daemons.pop();
     expect(processAlive(gen1?.pid ?? 0)).toBe(false);
-    expect(readProcess(home.layout.rootDir)?.alive).not.toBe(true);
+    expect(readProcess(home.layout.marblesDir)?.alive).not.toBe(true);
     expect(existsSync(home.layout.socket)).toBe(false);
   }, 30_000);
 
@@ -604,9 +604,9 @@ describe("stateless steward black-box contract", () => {
     const orphanStarted = nodeStartedAt(orphanPid);
     expect(orphanStarted).not.toBeNull();
 
-    mkdirSync(home.layout.rootDir, { recursive: true });
+    mkdirSync(home.layout.marblesDir, { recursive: true });
     writeFileSync(
-      join(home.layout.rootDir, "process.json"),
+      join(home.layout.marblesDir, "process.json"),
       JSON.stringify({
         generations: [
           {
@@ -644,7 +644,7 @@ describe("stateless steward black-box contract", () => {
       expect.objectContaining({ id: "2", pid: ping.pid, role: "current" }),
       { id: "1", pid: orphanPid, role: "retiring", started: orphanStarted },
     ]);
-    expect(readProcessGenerations(home.layout.rootDir)).toEqual(
+    expect(readProcessGenerations(home.layout.marblesDir)).toEqual(
       status.generations
     );
 
@@ -856,7 +856,7 @@ describe("generation runtime and source watcher in-process", () => {
     const refusedLoads: string[] = [];
     const watcher = new SourceWatcher({
       debounceMs: 10,
-      ignoredRoots: [home.layout.rootDir],
+      ignoredRoots: [home.layout.marblesDir],
       runtime: {
         acceptingWork: true,
         forwardLine: () => undefined,
@@ -1059,7 +1059,7 @@ describe("generation runtime and source watcher in-process", () => {
       return args.length > 0 ? null : origPeerCall(...args);
     };
     const watcher = new SourceWatcher({
-      ignoredRoots: [home.layout.rootDir],
+      ignoredRoots: [home.layout.marblesDir],
       runtime,
       selfScript: resolvePath(
         import.meta.dirname,
@@ -1242,7 +1242,7 @@ describe("generation runtime and source watcher in-process", () => {
     const stopCalls: unknown[] = [];
     const watcher = new SourceWatcher({
       debounceMs: 10,
-      ignoredRoots: [home.layout.rootDir],
+      ignoredRoots: [home.layout.marblesDir],
       runtime: {
         acceptingWork: true,
         forwardLine: () => undefined,
@@ -1288,7 +1288,7 @@ describe("generation runtime and source watcher in-process", () => {
     const runtime2 = new GenerationRuntime(() => () => undefined);
     const watcher2 = new SourceWatcher({
       debounceMs: 10,
-      ignoredRoots: [home.layout.rootDir],
+      ignoredRoots: [home.layout.marblesDir],
       runtime: {
         acceptingWork: true,
         forwardLine: () => undefined,
@@ -1369,7 +1369,7 @@ describe("generation runtime and source watcher in-process", () => {
     let refuse = true;
     const dirtyWatcher = new SourceWatcher({
       debounceMs: 10,
-      ignoredRoots: [home.layout.rootDir],
+      ignoredRoots: [home.layout.marblesDir],
       installationPollMs: 60_000,
       runtime: {
         acceptingWork: true,

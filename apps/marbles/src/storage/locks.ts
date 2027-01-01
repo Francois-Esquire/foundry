@@ -1,9 +1,8 @@
 import { mkdirSync } from "node:fs";
-import { join } from "node:path";
-
 import type { FileLockHolder } from "@foundry/lib/node/file-lock";
 import { tryFileLock } from "@foundry/lib/node/file-lock";
 import { isGone } from "@foundry/lib/node/process-identity";
+import { lockFilePath, locksDirPath } from "~/paths";
 
 export const DB_INIT_LOCK = "db-init";
 export const PROCESS_LOCK = "process";
@@ -17,8 +16,8 @@ export interface HeldLock {
 }
 
 export function acquireLock(dir: string, name: string): Lock | HeldLock {
-  mkdirSync(join(dir, "locks"), { recursive: true });
-  const path = join(dir, "locks", name);
+  mkdirSync(locksDirPath(dir), { recursive: true });
+  const path = lockFilePath(dir, name);
   const attempt = tryFileLock(path, { breakStale: true });
   return "release" in attempt
     ? attempt

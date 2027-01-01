@@ -12,14 +12,13 @@ import {
   listResources,
   readArtifactFile,
 } from "~/cli/resource-runner";
-import { artifactBlobs } from "~/database/local-artifacts";
 import { initializeDatabase } from "~/database/open";
 import { ResourceView } from "~/database/resources";
-import { databasePath } from "~/layout";
 import { ResourceNotFoundError } from "~/lib/definitions/resources";
 import { feedPublisher } from "~/lib/feed";
 import { FEED_ENTRY_TYPE } from "~/lib/feed/entry";
 import { feedReader } from "~/lib/feed/read";
+import { artifactBlobsPath, databasePath } from "~/paths";
 import { readProcess } from "~/process/instance";
 import { workspaceStorage } from "~/storage/workspace";
 import { cliArgs } from "./helpers/cli";
@@ -33,9 +32,9 @@ const NOT_UTF8 = new Uint8Array([0xff, 0xfe, 0x00, 0x80, 0x0a]);
 async function machine() {
   const home = testHome({ providers: false });
   const root = await realpath(home.path);
-  const { artifacts, rootDir: state } = home.layout;
-  const one = workspaceStorage(state, mkdirAt(join(root, "one")));
-  const two = workspaceStorage(state, mkdirAt(join(root, "two")));
+  const { artifacts, marblesDir: state, workspacesDir } = home.layout;
+  const one = workspaceStorage(workspacesDir, mkdirAt(join(root, "one")));
+  const two = workspaceStorage(workspacesDir, mkdirAt(join(root, "two")));
   const elsewhere = mkdirAt(join(root, "elsewhere"));
   await touchWorkspace(state, one, null);
   await touchWorkspace(state, two, null);
@@ -49,7 +48,7 @@ async function machine() {
     try {
       return await work(
         new Artifacts({
-          files: blobFiles(artifactBlobs(artifacts, one.id)),
+          files: blobFiles(artifactBlobsPath(artifacts, one.id)),
           store: new SqliteArtifactStore({
             database: opened.database,
             scope: one.id,

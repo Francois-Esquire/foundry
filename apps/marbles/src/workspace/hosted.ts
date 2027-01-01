@@ -6,7 +6,8 @@ import { openHostDatabase } from "~/database/open";
 import { WorkspaceRegistry } from "~/database/workspaces";
 import type { Engine } from "~/lib/engine";
 import type { RollResult } from "~/model/connection";
-import { isInsideRootDir } from "~/storage/workspace";
+import { defaultWorkspacesDir } from "~/paths";
+import { isInsideDir } from "~/storage/workspace";
 import type { GenerationHost, StagedWorkspace } from "~/workspace/host";
 import { stageWorkspace } from "~/workspace/host";
 import { findWorkspace } from "~/workspace/open";
@@ -59,11 +60,12 @@ export interface HostedWorkspacesOptions {
   readonly artifacts: string;
   readonly askable?: boolean;
   readonly daemonOwned?: boolean;
+  readonly marblesDir: string;
   readonly prepare?: (engine: Engine) => void;
   readonly print?: (root: string, line: string) => void;
   readonly read?: (root: string, file: string) => void;
-  readonly rootDir: string;
   readonly spawned?: string;
+  readonly workspacesDir?: string;
 }
 
 interface Found {
@@ -71,7 +73,8 @@ interface Found {
     readonly artifacts: string;
     readonly config: string;
     readonly directory: string;
-    readonly rootDir: string;
+    readonly marblesDir: string;
+    readonly workspacesDir: string;
   };
   readonly found: ReturnType<typeof findWorkspace>;
   readonly root: string;
@@ -87,6 +90,7 @@ export class HostedWorkspaces {
     { readonly done: Promise<boolean>; readonly unhost: boolean }
   >();
   readonly #options: HostedWorkspacesOptions;
+  readonly #workspacesDir: string;
   readonly #inFlight = new Set<Promise<unknown>>();
   #phase: "open" | "closed" = "open";
   #closing: Promise<void> | undefined;
@@ -96,10 +100,12 @@ export class HostedWorkspaces {
     database: MarblesDatabase
   ) {
     this.#options = options;
+    this.#workspacesDir =
+      options.workspacesDir ?? defaultWorkspacesDir(options.marblesDir);
     this.#database = database;
     this.#registry = new WorkspaceRegistry({
       acceptWorkspace: (workspaceId) =>
-        isInsideRootDir(options.rootDir, workspaceId),
+        isInsideDir(this.#workspacesDir, workspaceId),
       database: database.database,
     });
   }
@@ -108,7 +114,7 @@ export class HostedWorkspaces {
     options: HostedWorkspacesOptions
   ): Promise<HostedWorkspaces> {
     const database = await openHostDatabase(
-      options.rootDir,
+      options.marblesDir,
       options.daemonOwned === true ? { daemonOwned: true } : undefined
     );
     refuseUnnamedWork();
@@ -160,7 +166,8 @@ export class HostedWorkspaces {
       artifacts: this.#options.artifacts,
       config: source,
       directory: root,
-      rootDir: this.#options.rootDir,
+      marblesDir: this.#options.marblesDir,
+      workspacesDir: this.#workspacesDir,
     };
     try {
       if (this.#phase === "closed") {
@@ -199,6 +206,7 @@ export class HostedWorkspaces {
         ...(registration.cwd === undefined ? {} : { cwd: registration.cwd }),
         database: this.#database,
         directory: root,
+        marblesDir: args.marblesDir,
         onClose: (closing) => {
           if (host !== undefined && this.#hosts.get(host.id) === host) {
             this.#hosts.delete(host.id);
@@ -210,11 +218,11 @@ export class HostedWorkspaces {
           : { prepare: this.#options.prepare }),
         print: (line) => this.#options.print?.(root, line),
         read: (file) => this.#options.read?.(root, file),
-        rootDir: args.rootDir,
         source: found.configPath,
         ...(this.#options.spawned === undefined
           ? {}
           : { spawned: this.#options.spawned }),
+        workspacesDir: args.workspacesDir,
       });
       return {
         ...staged,

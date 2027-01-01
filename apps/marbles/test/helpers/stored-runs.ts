@@ -7,10 +7,10 @@ import { type Occurrence, occurrenceId } from "@foundry/scheduling";
 import { makeSqliteScheduleStore } from "@foundry/scheduling/store/sqlite";
 import { openDatabase, readDatabase, readResourceView } from "~/database/open";
 import { DatabaseRunStore } from "~/database/runs";
-import { databasePath } from "~/layout";
 import { ownerOfRun } from "~/lib/executions/record";
 import { isRunId, readRun, runStoreEffect } from "~/lib/runs/records";
 import type { StoredScope } from "~/lib/runs/store";
+import { databasePath } from "~/paths";
 import { putRun } from "./queue-runs";
 
 export interface StoredRunState {

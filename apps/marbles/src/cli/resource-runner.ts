@@ -3,10 +3,10 @@ import type {
   ResourceItem,
 } from "~/cli/format/resources";
 import { resourceDetailLines, resourceItemLines } from "~/cli/format/resources";
-import type { Layout } from "~/layout";
 import { ResourceNotFoundError } from "~/lib/definitions/resources";
 import type { RunRecord } from "~/lib/runs/records";
 import { runSteps } from "~/lib/runs/trace";
+import type { Layout } from "~/paths";
 import { connect, type MarblesClient } from "~/process/client";
 import {
   type ArtifactInclude,

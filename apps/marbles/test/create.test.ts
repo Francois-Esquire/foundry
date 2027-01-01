@@ -11,10 +11,11 @@ import { createEngine } from "~/create";
 import { openHostDatabase } from "~/database/open";
 import { Engine } from "~/lib/engine";
 import { RunScope } from "~/lib/runs/scope";
+import { settingsPath } from "~/paths";
 import { claudeCode } from "~/providers/claude-code";
 import { codex } from "~/providers/codex";
 import { vercel } from "~/providers/vercel";
-import { saveSettings, settingsPath } from "~/storage/settings";
+import { saveSettings } from "~/storage/settings";
 import { workspaceStorage } from "~/storage/workspace";
 
 import { fakeCodex } from "./helpers/codex";
@@ -203,9 +204,9 @@ it("runs model-free work without provider configuration, and refuses a session w
   });
   const engine = createEngine({
     catalog: Catalog.collect([reviewer, count, review]),
+    marblesDir: stateRoot,
     print: () => undefined,
     root: process.cwd(),
-    rootDir: stateRoot,
     workspaceId: "ws",
   });
   try {

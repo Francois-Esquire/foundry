@@ -29,7 +29,7 @@ async function source(files: Record<string, string>) {
     import { openWorkspace } from ${JSON.stringify(join(src, "workspace/open.ts"))};
     import { createEngine } from ${JSON.stringify(join(src, "create.ts"))};
     const root = ${JSON.stringify(root)};
-    const opened = await openWorkspace({ artifacts: root + "/artifacts", config: ${JSON.stringify(config)}, rootDir: root + "/state" }, { cwd: root, print: () => {} });
+    const opened = await openWorkspace({ artifacts: root + "/artifacts", config: ${JSON.stringify(config)}, marblesDir: root + "/state" }, { cwd: root, print: () => {} });
     const engine = createEngine({ catalog: opened.catalog, root, workspaceId: "ws", print: () => {} });
     try {
       await engine.start();

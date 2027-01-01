@@ -1,5 +1,5 @@
 import { lstatSync, realpathSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, join } from "node:path";
 import { sha256HexSync } from "~/lib/shared/hash";
 
 export interface Workspace {
@@ -19,18 +19,21 @@ export interface WorkspaceRecord {
   readonly triggers: boolean;
 }
 
-export function workspaceStorage(rootDir: string, root: string): Workspace {
+export function workspaceStorage(
+  workspacesDir: string,
+  root: string
+): Workspace {
   const canonical = realpathSync(root);
   const id = sha256HexSync(canonical).slice(0, 12);
-  return workspaceAt(rootDir, id, canonical);
+  return workspaceAt(workspacesDir, id, canonical);
 }
 
 export function workspaceAt(
-  rootDir: string,
+  workspacesDir: string,
   id: string,
   root: string
 ): Workspace {
-  return { dir: join(rootDir, id), id, root };
+  return { dir: join(workspacesDir, id), id, root };
 }
 
 export function realPathOf(path: string): string {
@@ -41,7 +44,7 @@ export function realPathOf(path: string): string {
   }
 }
 
-export function isInsideRootDir(rootDir: string, id: string): boolean {
+export function isInsideDir(parentDir: string, id: string): boolean {
   if (
     !id ||
     id === "." ||
@@ -51,33 +54,18 @@ export function isInsideRootDir(rootDir: string, id: string): boolean {
   ) {
     return false;
   }
-  const dir = join(rootDir, id);
+  const dir = join(parentDir, id);
   try {
     const stat = lstatSync(dir, { throwIfNoEntry: false });
     return (
       stat === undefined ||
       (stat.isDirectory() &&
-        realpathSync(dir) === join(realpathSync(rootDir), id))
+        realpathSync(dir) === join(realpathSync(parentDir), id))
     );
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENAMETOOLONG") {
       return false;
     }
     throw error;
-  }
-}
-
-export function resolveRootDir(
-  dataDir: string,
-  root: string,
-  workspaceId: string
-): string {
-  const dir = resolve(dataDir);
-  const parent = dirname(dir);
-  try {
-    const placed = workspaceStorage(parent, root);
-    return placed.id === workspaceId && placed.dir === dir ? parent : dir;
-  } catch {
-    return dir;
   }
 }

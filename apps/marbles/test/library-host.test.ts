@@ -16,11 +16,11 @@ import {
   readDatabase,
 } from "~/database/open";
 import { WorkspaceRegistry } from "~/database/workspaces";
-import { databasePath } from "~/layout";
+import { databasePath, defaultWorkspacesDir } from "~/paths";
 import { type Daemon, startDaemon } from "~/process/daemon";
 import { recordSpawned } from "~/process/spawned";
 import { acquireLock, DB_INIT_LOCK, PROCESS_LOCK } from "~/storage/locks";
-import { isInsideRootDir, workspaceStorage } from "~/storage/workspace";
+import { isInsideDir, workspaceStorage } from "~/storage/workspace";
 import { testHome } from "./helpers/home";
 import { withProbeMigrationFolder } from "./helpers/migrations";
 import { readWorkspace, recordWorkspace } from "./helpers/registry";
@@ -89,7 +89,7 @@ describe("a program hosting a workspace itself", () => {
       `import { hostWorkspace } from ${JSON.stringify(join(SRC, "workspace/host.ts"))};
 const host = await hostWorkspace({
   artifacts: ${JSON.stringify(join(root, "artifacts"))},
-  rootDir: ${JSON.stringify(state)},
+  marblesDir: ${JSON.stringify(state)},
   source: ${JSON.stringify(join(workspace, "marbles.ts"))},
 });
 await host.close();
@@ -118,7 +118,8 @@ await host.close();
       databasePath(state),
       (database) =>
         new WorkspaceRegistry({
-          acceptWorkspace: (workspaceId) => isInsideRootDir(state, workspaceId),
+          acceptWorkspace: (workspaceId) =>
+            isInsideDir(defaultWorkspacesDir(state), workspaceId),
           database,
         }).read(workspace.id),
       { migrations: next }
@@ -309,12 +310,12 @@ await recordWorkspace(state, workspaceStorage(state, ${JSON.stringify(workspace)
     const machine = testHome({ providers: false }).layout;
     const daemon = await startDaemon({ layout: machine });
     daemons.push(daemon);
-    const workspace = workspaceStorage(machine.rootDir, scratch());
-    await recordWorkspace(machine.rootDir, workspace, null);
-    expect((await readWorkspace(machine.rootDir, workspace.id))?.id).toBe(
+    const workspace = workspaceStorage(machine.workspacesDir, scratch());
+    await recordWorkspace(machine.marblesDir, workspace, null);
+    expect((await readWorkspace(machine.marblesDir, workspace.id))?.id).toBe(
       workspace.id
     );
-    expect(lockHolder(processLock(machine.rootDir))).toBe(process.pid);
+    expect(lockHolder(processLock(machine.marblesDir))).toBe(process.pid);
   });
 
   it("never bypasses locks/db-init within the same process and serializes concurrent opens per root", async () => {

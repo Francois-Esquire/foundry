@@ -3,10 +3,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import { openDatabase, readDatabase } from "~/database/open";
 import { marblesUsageFacts } from "~/database/tables";
 import { DatabaseUsageStore } from "~/database/usage";
-import { databasePath } from "~/layout";
 import type { RecordedUsageFact, UsageRecords } from "~/lib/usage";
 import { UsageLedger } from "~/lib/usage";
 import type { UsageStore } from "~/lib/usage/store";
+import { databasePath } from "~/paths";
 
 export interface UsageStoreFixture {
   close(): Promise<void>;

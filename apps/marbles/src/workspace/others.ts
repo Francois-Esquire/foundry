@@ -11,7 +11,7 @@ import type {
   RunSnapshot,
   TriggerSnapshot,
 } from "~/model/dashboard";
-import { isInsideRootDir } from "~/storage/workspace";
+import { isInsideDir } from "~/storage/workspace";
 import type { OtherWorkspaces } from "./snapshot";
 import { storedRunSnapshot } from "./snapshot";
 
@@ -20,18 +20,18 @@ const REFRESH_MS = 2000;
 
 export interface OtherWorkspacesOptions {
   readonly database: StoreDatabase;
-  readonly rootDir?: string;
   readonly workspace: string;
+  readonly workspacesDir?: string;
 }
 
 export function otherWorkspaces(
   options: OtherWorkspacesOptions
 ): (now: number) => Promise<OtherWorkspaces> {
-  const { database, rootDir, workspace } = options;
+  const { database, workspace, workspacesDir } = options;
   const accepts =
-    rootDir === undefined
+    workspacesDir === undefined
       ? () => true
-      : (id: string) => isInsideRootDir(rootDir, id);
+      : (id: string) => isInsideDir(workspacesDir, id);
   const registry = new WorkspaceRegistry({
     acceptWorkspace: accepts,
     database,

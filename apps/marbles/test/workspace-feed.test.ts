@@ -3,12 +3,11 @@ import { Artifacts } from "@foundry/artifacts";
 import { blobFiles } from "@foundry/artifacts/node";
 import { SqliteArtifactStore } from "@foundry/artifacts/store/sqlite";
 import { describe, expect, it } from "vitest";
-import { artifactBlobs } from "~/database/local-artifacts";
 import type { StoreDatabase } from "~/database/open";
 import { initializeDatabase } from "~/database/open";
-import { databasePath } from "~/layout";
 import { feedPublisher } from "~/lib/feed";
 import { feedReader } from "~/lib/feed/read";
+import { artifactBlobsPath, databasePath } from "~/paths";
 import { ALL_WORKSPACES, scopedFeed } from "~/tui/state/feed-model";
 import { workspaceFeed } from "~/workspace/feed";
 import { seedWorkspace } from "./helpers/registry";
@@ -19,7 +18,7 @@ const SOURCE = { definition: "d", path: ["d"], runId: "rn-1" };
 
 function manager(database: StoreDatabase, artifacts: string, scope: string) {
   return new Artifacts({
-    files: blobFiles(artifactBlobs(artifacts, scope)),
+    files: blobFiles(artifactBlobsPath(artifacts, scope)),
     store: new SqliteArtifactStore({ database, scope }),
   });
 }
@@ -44,6 +43,7 @@ describe("the workspace feed", () => {
   it("shows every workspace's entries", async () => {
     const home = temporaryDirectory("marbles-feed-");
     const state = join(home, "marbles");
+    const workspacesDir = join(home, "workspaces");
     const artifacts = join(home, "artifacts");
     for (const id of ["ws1", "ws2"]) {
       await seedWorkspace(state, {
@@ -64,8 +64,8 @@ describe("the workspace feed", () => {
         artifacts,
         database,
         own: feedReader(manager(database, artifacts, "ws1")),
-        rootDir: state,
         workspace: "ws1",
+        workspacesDir,
       });
       let clock = Date.now();
       const later = () => {

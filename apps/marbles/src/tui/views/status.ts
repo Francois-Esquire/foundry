@@ -49,7 +49,7 @@ export function createStatusView(
   if (report.workspaces.length === 0) {
     view.add(
       new TextRenderable(context, {
-        content: `no workspaces under ${report.rootDir}`,
+        content: `no workspaces under ${report.marblesDir}`,
         fg: theme.colors.mutedForeground,
       })
     );

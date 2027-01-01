@@ -27,7 +27,7 @@ function engineHere(): Engine {
     askable: true,
     dataDir: state,
     print: () => undefined,
-    records: openWorkspaceRecords({ rootDir: state, workspaceId: "test" }),
+    records: openWorkspaceRecords({ marblesDir: state, workspaceId: "test" }),
     root,
   });
   engines.push(engine);

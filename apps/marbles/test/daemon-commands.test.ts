@@ -94,7 +94,7 @@ describe("daemon validated command interface", () => {
 
       const sharedSessionId = "sess-shared-1";
       const now = Date.now();
-      await writeAsHost(home.layout.rootDir, async (database) => {
+      await writeAsHost(home.layout.marblesDir, async (database) => {
         for (const workspaceId of [first.id, second.id]) {
           const sessions = new SqliteSessionStore({
             database,
@@ -299,7 +299,7 @@ describe("daemon validated command interface", () => {
       const sessionId = "sess-durable-1";
       const sandboxId = "sbx-durable-1";
       let artifactId = "";
-      await writeAsHost(home.layout.rootDir, async (database) => {
+      await writeAsHost(home.layout.marblesDir, async (database) => {
         const sessions = new DatabaseSessionStore({
           database,
           scope: summary.id,
@@ -529,7 +529,7 @@ describe("daemon validated command interface", () => {
       expect(artifacts).toEqual({ items: [], total: 0 });
       expect(sandboxes).toEqual({ items: [], total: 0 });
 
-      expect(readProcessGenerations(home.layout.rootDir)).toHaveLength(1);
+      expect(readProcessGenerations(home.layout.marblesDir)).toHaveLength(1);
       await expect(
         client.command("workspaces.get", { id: "missing-workspace" })
       ).rejects.toMatchObject({

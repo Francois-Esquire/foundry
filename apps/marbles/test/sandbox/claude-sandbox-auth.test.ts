@@ -102,8 +102,8 @@ it("manages ~/.foundry/auth/claude-code layout, login lifecycle, mount resolutio
       "long ids normalize prefix before hashing"
     ).toBe(claudeAccountKey("x".repeat(80)));
     expect(
-      foundryRootFrom({ rootDir: "/Users/me/.foundry/marbles" }),
-      "marbles rootDir resolves up to top-level Foundry base directory"
+      foundryRootFrom({ marblesDir: "/Users/me/.foundry/marbles" }),
+      "marblesDir resolves up to top-level Foundry base directory"
     ).toBe("/Users/me/.foundry");
     expect(
       foundryRootFrom({ env: { FOUNDRY_ROOT: "/custom/foundry" } }),

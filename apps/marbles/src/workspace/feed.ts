@@ -2,27 +2,27 @@ import { Artifacts } from "@foundry/artifacts";
 import { blobFiles } from "@foundry/artifacts/node";
 import { SqliteArtifactStore } from "@foundry/artifacts/store/sqlite";
 import { asBusy } from "~/database/busy";
-import { artifactBlobs } from "~/database/local-artifacts";
 import type { StoreDatabase } from "~/database/open";
 import { WorkspaceRegistry } from "~/database/workspaces";
 import type { FeedEntrySnapshot, FeedReader } from "~/lib/feed/read";
 import { feedReader } from "~/lib/feed/read";
-import { isInsideRootDir } from "~/storage/workspace";
+import { artifactBlobsPath } from "~/paths";
+import { isInsideDir } from "~/storage/workspace";
 
 export interface WorkspaceFeedOptions {
   readonly artifacts: string;
   readonly database: StoreDatabase;
   readonly own: FeedReader;
-  readonly rootDir: string;
   readonly workspace: string;
+  readonly workspacesDir: string;
 }
 
 const ELSEWHERE_MS = 2000;
 
 export function workspaceFeed(options: WorkspaceFeedOptions): FeedReader {
-  const { artifacts, database, own, rootDir, workspace } = options;
+  const { artifacts, database, own, workspace, workspacesDir } = options;
   const registry = new WorkspaceRegistry({
-    acceptWorkspace: (workspaceId) => isInsideRootDir(rootDir, workspaceId),
+    acceptWorkspace: (workspaceId) => isInsideDir(workspacesDir, workspaceId),
     database,
   });
   const readers = new Map<string, FeedReader>();
@@ -31,7 +31,7 @@ export function workspaceFeed(options: WorkspaceFeedOptions): FeedReader {
     if (reader === undefined) {
       reader = feedReader(
         new Artifacts({
-          files: blobFiles(artifactBlobs(artifacts, owner)),
+          files: blobFiles(artifactBlobsPath(artifacts, owner)),
           store: new SqliteArtifactStore({ database, scope: owner }),
         })
       );

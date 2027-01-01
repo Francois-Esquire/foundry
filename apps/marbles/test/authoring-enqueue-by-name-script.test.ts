@@ -94,7 +94,7 @@ const host = await hostWorkspace({
   directory: ${JSON.stringify(root)},
   print: () => undefined,
   source: ${JSON.stringify(source)},
-  rootDir: ${JSON.stringify(join(top, "home", "marbles"))},
+  marblesDir: ${JSON.stringify(join(top, "home", "marbles"))},
 });
 try {
   process.stdout.write(JSON.stringify(await host.engine.run("dispatch", {})));

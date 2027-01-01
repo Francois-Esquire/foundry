@@ -21,6 +21,7 @@ import {
   sep,
 } from "node:path";
 import {
+  FOUNDRY_PROCESSES_DIR_ENV,
   FOUNDRY_ROOT_DIR,
   FOUNDRY_ROOT_ENV,
   resolveFoundryPaths,
@@ -69,6 +70,10 @@ export function spawnRecoveryDirectory({
   if (!(recovery && recoveryEnabled)) {
     return;
   }
+  const processesDir = named(env[FOUNDRY_PROCESSES_DIR_ENV]);
+  if (processesDir !== undefined) {
+    return resolvePath(processesDir);
+  }
   let root = named(env[FOUNDRY_ROOT_ENV]);
   if (root === undefined) {
     if (named(env.VITEST) !== undefined) {
@@ -85,7 +90,12 @@ export function spawnRecordEnvironment(
   env: Readonly<Record<string, string | undefined>> = process.env
 ): Record<string, string> {
   const carried: Record<string, string> = {};
-  for (const name of [SPAWN_RECORD_ENV, SPAWN_OWNER_ENV, FOUNDRY_ROOT_ENV]) {
+  for (const name of [
+    SPAWN_RECORD_ENV,
+    SPAWN_OWNER_ENV,
+    FOUNDRY_ROOT_ENV,
+    FOUNDRY_PROCESSES_DIR_ENV,
+  ]) {
     const value = env[name];
     if (value !== undefined && value !== "") {
       carried[name] = value;

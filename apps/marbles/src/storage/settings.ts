@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
 import { isTheme, type ThemeName } from "~/model/settings";
+import { settingsPath } from "~/paths";
 import { isRecord, writeJson } from "~/storage/json";
 
 export interface Settings {
@@ -27,10 +27,6 @@ export interface LoadedSettings {
 
 export function isUsageAccessAllowed(loaded: LoadedSettings): boolean {
   return !loaded.usageAccessBlocked && isUsageAccessEnabled(loaded.settings);
-}
-
-export function settingsPath(rootDir: string): string {
-  return join(resolve(rootDir), "settings.json");
 }
 
 type Parsed =
@@ -62,9 +58,9 @@ function parse(path: string): Parsed {
 }
 
 export function readUsageAccessSetting(
-  rootDir: string
+  marblesDir: string
 ): "allowed" | "blocked" | "unset" {
-  const parsed = parse(settingsPath(rootDir));
+  const parsed = parse(settingsPath(marblesDir));
   if (parsed.kind === "missing") {
     return "unset";
   }

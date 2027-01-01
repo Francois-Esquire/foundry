@@ -1,17 +1,14 @@
 import { existsSync, rmSync } from "node:fs";
-import { join } from "node:path";
 
 import { holdsLock, lockOwner } from "@foundry/lib/node/file-lock";
 import { isGone } from "@foundry/lib/node/process-identity";
-
+import { lockFilePath, processFilePath } from "~/paths";
 import {
   type StewardGeneration,
   stewardGenerationSchema,
 } from "~/process/protocol";
 import { isRecord, readJson, writeJson } from "~/storage/json";
 import { acquireLock, PROCESS_LOCK as LOCK } from "~/storage/locks";
-
-const FILE = "process.json";
 
 export const STORAGE_MODE = 0o700;
 
@@ -52,7 +49,7 @@ export class ProcessHeldError extends Error {
       info?.alive && info.startedAt !== null ? ` since ${info.startedAt}` : "";
     const host = info?.alive && info.host !== null ? ` (${info.host})` : "";
     super(
-      `a Marbles process already runs here: ${holder}${host}${since}. Stop it first, or set FOUNDRY_ROOT to another base directory (root: ${dir}).`
+      `a Marbles process already runs here: ${holder}${host}${since}. Stop it first, or set FOUNDRY_ROOT to another base directory (marbles: ${dir}).`
     );
     this.holder = holder;
   }
@@ -71,8 +68,8 @@ export function claimProcess(
     pid: process.pid,
     startedAt: new Date().toISOString(),
   };
-  const path = join(dir, FILE);
-  const lockPath = join(dir, "locks", LOCK);
+  const path = processFilePath(dir);
+  const lockPath = lockFilePath(dir, LOCK);
   try {
     writeJson(path, { ...recorded, marbles: info.version, version: 1 });
   } catch (error) {
@@ -108,9 +105,9 @@ export function claimProcess(
 }
 
 export function readProcess(dir: string): ProcessStatus | undefined {
-  const owner = lockOwner(join(dir, "locks", LOCK));
+  const owner = lockOwner(lockFilePath(dir, LOCK));
   const holder = owner?.pid;
-  const info = readInfo(join(dir, FILE));
+  const info = readInfo(processFilePath(dir));
   if (holder === undefined && info === undefined) {
     return undefined;
   }
@@ -134,7 +131,7 @@ export function readProcess(dir: string): ProcessStatus | undefined {
 }
 
 export function claimPending(dir: string): boolean {
-  const path = join(dir, "locks", LOCK);
+  const path = lockFilePath(dir, LOCK);
   if (lockOwner(path) === undefined) {
     return existsSync(path);
   }
@@ -145,7 +142,7 @@ export function claimPending(dir: string): boolean {
 export function readProcessGenerations(
   dir: string
 ): readonly StewardGeneration[] {
-  const parsed = readJson(join(dir, FILE));
+  const parsed = readJson(processFilePath(dir));
   if (!(isRecord(parsed) && Array.isArray(parsed.generations))) {
     return [];
   }

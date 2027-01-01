@@ -68,8 +68,9 @@ What already supports these targets:
 - The wire protocol is one step from JSON-RPC: id, method, params, result,
   error, and id-less notifications over a `Transport` interface. Methods
   are namespaced `workspace.*`.
-- Every location is parameterized through `layout()`, from one base directory
-  (`FOUNDRY_ROOT`).
+- Every location is parameterized through `layout()` in `src/paths.ts`, from one
+  base directory (`FOUNDRY_ROOT`) with per-directory overrides (`MARBLES_DIR`,
+  `FOUNDRY_WORKSPACES_DIR`, `FOUNDRY_ARTIFACTS_DIR`, `FOUNDRY_PROCESSES_DIR`).
 
 What blocks them:
 
@@ -174,7 +175,7 @@ choosing a third-party backend decides where those credentials may go.
 ### Two drivers over one lib
 
 - The container driver is today's daemon and engine generations with the service surface
-  above, one replica per root directory.
+  above, one replica per Marbles directory.
 - A serverless driver, Convex first, imports the lib and defines its steps
   statically, so the workspace bucket is not involved. A cron calls
   `tick()` per schedule; tables implement the state store and the run

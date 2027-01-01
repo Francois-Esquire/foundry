@@ -6,7 +6,7 @@ import {
   openSync,
   statSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { KeyedQueue } from "@foundry/lib/keyed-queue";
 import { lockOwner } from "@foundry/lib/node/file-lock";
@@ -41,12 +41,12 @@ import { type ScheduleSnapshot, storedSchedules } from "~/database/triggers";
 import type { StoreDatabase } from "~/database/types";
 import { WorkspaceRegistry } from "~/database/workspaces";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
-import { databasePath } from "~/layout";
 import type { AutomationStore } from "~/lib/automation/store";
 import { keptConfigurations, type ProviderStore } from "~/lib/providers/store";
 import type { OwnerLiveness } from "~/lib/recovery/liveness";
+import { databasePath, defaultWorkspacesDir, lockFilePath } from "~/paths";
 import { acquireLock, DB_INIT_LOCK, PROCESS_LOCK } from "~/storage/locks";
-import { isInsideRootDir, type WorkspaceRecord } from "~/storage/workspace";
+import { isInsideDir, type WorkspaceRecord } from "~/storage/workspace";
 
 export type { StoreDatabase } from "~/database/types";
 
@@ -290,7 +290,7 @@ function fingerprint(path: string): string | undefined {
 }
 
 export function readAutomations(
-  rootDir: string,
+  marblesDir: string,
   scope: string
 ): AutomationStore {
   const refused = () =>
@@ -300,7 +300,7 @@ export function readAutomations(
     edit: refused,
     async list() {
       const read = await asBusy(() =>
-        readDatabase(databasePath(rootDir), (database) =>
+        readDatabase(databasePath(marblesDir), (database) =>
           new DatabaseAutomationStore({ database, scope }).list()
         )
       );
@@ -312,23 +312,23 @@ export function readAutomations(
 }
 
 export function readResourceView<T>(
-  rootDir: string,
+  marblesDir: string,
   work: (view: ResourceView) => Promise<T>,
   scope: ViewScope = "all"
 ): Promise<T | undefined> {
-  return readDatabase(databasePath(rootDir), (database) =>
+  return readDatabase(databasePath(marblesDir), (database) =>
     work(new ResourceView({ database, scope }))
   );
 }
 
 export async function readStoredSchedules(
-  rootDir: string,
+  marblesDir: string,
   scope: string,
   liveness: OwnerLiveness = NODE_OWNER_LIVENESS
 ): Promise<readonly ScheduleSnapshot[]> {
   return (
     (await asBusy(() =>
-      readDatabase(databasePath(rootDir), (database) =>
+      readDatabase(databasePath(marblesDir), (database) =>
         storedSchedules(database, scope, liveness)
       )
     )) ?? []
@@ -336,19 +336,20 @@ export async function readStoredSchedules(
 }
 
 export async function recordedWorkspaces(
-  rootDir: string
+  marblesDir: string,
+  workspacesDir = defaultWorkspacesDir(marblesDir)
 ): Promise<readonly WorkspaceRecord[]> {
-  const records = await readDatabase(databasePath(rootDir), (database) =>
+  const records = await readDatabase(databasePath(marblesDir), (database) =>
     new WorkspaceRegistry({
-      acceptWorkspace: (workspaceId) => isInsideRootDir(rootDir, workspaceId),
+      acceptWorkspace: (workspaceId) => isInsideDir(workspacesDir, workspaceId),
       database,
     }).list()
   );
   return records ?? [];
 }
 
-function otherLiveDaemon(rootDir: string): number | undefined {
-  const owner = lockOwner(join(rootDir, "locks", PROCESS_LOCK));
+function otherLiveDaemon(marblesDir: string): number | undefined {
+  const owner = lockOwner(lockFilePath(marblesDir, PROCESS_LOCK));
   if (
     owner === undefined ||
     sameProcess(owner, thisProcess()) ||
@@ -381,7 +382,7 @@ async function openExistingForDaemon(
   }
   if (Date.now() >= deadline) {
     throw new IncompatibleDatabaseError(
-      `there is no Marbles database at ${file} yet, and pid ${String(daemonPid)} holds the root directory, so this host does not make one; start the Marbles process, or retry once it is up`
+      `there is no Marbles database at ${file} yet, and pid ${String(daemonPid)} holds the Marbles directory, so this host does not make one; start the Marbles process, or retry once it is up`
     );
   }
   return undefined;
@@ -395,7 +396,7 @@ type HostInitAttempt =
   | { readonly kind: "retry" };
 
 async function runHostInitTurn(
-  root: string,
+  marblesDir: string,
   deadline: number,
   work: () => Promise<HostInitAttempt>
 ): Promise<HostInitAttempt> {
@@ -404,7 +405,7 @@ async function runHostInitTurn(
   const timer = setTimeout(() => controller.abort(), remaining);
   try {
     return await hostInitQueue.run(
-      root,
+      marblesDir,
       () => {
         clearTimeout(timer);
         return work();
@@ -422,17 +423,17 @@ async function runHostInitTurn(
 }
 
 export async function openHostDatabase(
-  rootDir: string,
+  marblesDir: string,
   options: HostDatabaseOptions = {}
 ): Promise<MarblesDatabase> {
-  const resolvedRootDir = resolve(rootDir);
-  const file = databasePath(resolvedRootDir);
+  const resolvedMarblesDir = resolve(marblesDir);
+  const file = databasePath(resolvedMarblesDir);
   const deadline = Date.now() + (options.wait ?? HOST_WAIT_MS);
   const daemonOwned = options.daemonOwned === true;
   for (;;) {
     const daemonPid = daemonOwned
       ? undefined
-      : otherLiveDaemon(resolvedRootDir);
+      : otherLiveDaemon(resolvedMarblesDir);
     if (daemonPid !== undefined) {
       const opened = await openExistingForDaemon(
         file,
@@ -447,15 +448,18 @@ export async function openHostDatabase(
       continue;
     }
     const attempt = await runHostInitTurn(
-      resolvedRootDir,
+      resolvedMarblesDir,
       deadline,
       async () => {
-        const claim = acquireLock(resolvedRootDir, DB_INIT_LOCK);
+        const claim = acquireLock(resolvedMarblesDir, DB_INIT_LOCK);
         if (!("release" in claim)) {
           return { holder: claim.holder, kind: "locked" };
         }
         try {
-          if (!daemonOwned && otherLiveDaemon(resolvedRootDir) !== undefined) {
+          if (
+            !daemonOwned &&
+            otherLiveDaemon(resolvedMarblesDir) !== undefined
+          ) {
             return { kind: "retry" };
           }
           return {
@@ -483,11 +487,11 @@ export async function openHostDatabase(
 }
 
 export async function writeAsHost<T>(
-  rootDir: string,
+  marblesDir: string,
   work: (database: StoreDatabase) => Promise<T>,
   options: HostDatabaseOptions = {}
 ): Promise<T> {
-  const opened = await openHostDatabase(rootDir, options);
+  const opened = await openHostDatabase(marblesDir, options);
   try {
     return await work(opened.database);
   } finally {
@@ -495,8 +499,8 @@ export async function writeAsHost<T>(
   }
 }
 
-export function providerStoreAt(rootDir: string): ProviderStore {
-  const file = databasePath(rootDir);
+export function providerStoreAt(marblesDir: string): ProviderStore {
+  const file = databasePath(marblesDir);
   const reading = async <T>(
     work: (store: DatabaseProviderStore) => Promise<T>,
     none: T
@@ -507,7 +511,7 @@ export function providerStoreAt(rootDir: string): ProviderStore {
   const writing = <T>(
     work: (store: DatabaseProviderStore) => Promise<T>
   ): Promise<T> =>
-    writeAsHost(rootDir, (database) =>
+    writeAsHost(marblesDir, (database) =>
       work(new DatabaseProviderStore({ database }))
     );
   return {

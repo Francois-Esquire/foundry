@@ -161,7 +161,7 @@ runs, escalating to a cancelling stop only if explicitly signalled.
 ## Daemon and durable resources
 
 **Daemon (Stateless Steward)**:
-The single local process per root directory that holds the process claim, owns the
+The single local process per Marbles directory that holds the process claim, owns the
 control socket, supervises generation lifecycles ("changing of the guard"), and
 relays client requests, peer calls, and notifications without holding domain
 state. _Avoid_: treating the daemon as owner of durable workspace or run state.

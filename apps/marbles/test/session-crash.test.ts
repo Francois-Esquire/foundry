@@ -26,7 +26,7 @@ const talk = step("talk").do(async () => {
   writeFileSync(${JSON.stringify(join(home.path, "ref.json"))}, JSON.stringify(session.ref));
   return (await session.generate("count slowly")).text;
 });
-const kept = openWorkspaceDatabase({ rootDir: state, workspaceId: "test" });
+const kept = openWorkspaceDatabase({ marblesDir: state, workspaceId: "test" });
 const engine = testEngine({
   catalog: Catalog.collect([talk]),
   dataDir: state,

@@ -3,14 +3,17 @@ import { onTestFinished } from "vitest";
 import { openWorkspaceDatabase } from "~/database/managed";
 import type { StoreDatabase } from "~/database/open";
 import { writeDatabase } from "~/database/open";
-import { databasePath } from "~/layout";
 import type { ListedSessionStore } from "~/lib/usage/evidence";
+import { databasePath } from "~/paths";
 
 export function durableSessions(
   state: string,
   scope = "test"
 ): ListedSessionStore {
-  const opened = openWorkspaceDatabase({ rootDir: state, workspaceId: scope });
+  const opened = openWorkspaceDatabase({
+    marblesDir: state,
+    workspaceId: scope,
+  });
   onTestFinished(() => opened.close());
   return opened.sessions;
 }

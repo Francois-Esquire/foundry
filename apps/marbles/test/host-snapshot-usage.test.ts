@@ -35,7 +35,7 @@ const host = await hostWorkspace({
     engine.readUsage = () =>
       globalThis.usageDown ? Promise.reject(new Error("transcripts down")) : read();
   },
-  rootDir: state,
+  marblesDir: state,
   source: ${JSON.stringify(join(root, "workspace", "marbles.ts"))},
 });
 const shown = (snapshot) => {

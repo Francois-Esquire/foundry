@@ -2,8 +2,9 @@ import { resolve } from "node:path";
 import { defineCommand } from "~/cli/command";
 import { UsageError } from "~/cli/errors";
 import { statusText, workspaceLines } from "~/cli/format/status";
-import { loadSettings, settingsPath } from "~/cli/settings";
+import { loadSettings } from "~/cli/settings";
 import { ResourceNotFoundError } from "~/lib/definitions/resources";
+import { defaultWorkspacesDir, settingsPath } from "~/paths";
 import { DaemonCommandError } from "~/process/contract";
 import {
   canonicalWorkspacePlacement,
@@ -21,7 +22,8 @@ function findWorkspaceInReport(
   workspaces: readonly WorkspaceStatus[],
   selector: string,
   cwd: string,
-  rootDir: string
+  marblesDir: string,
+  workspacesDir: string
 ): WorkspaceStatus {
   const inventory: WorkspaceInventoryEntry[] = workspaces.map((workspace) => ({
     config: workspace.config,
@@ -32,8 +34,9 @@ function findWorkspaceInReport(
   }));
   const resolved = resolveWorkspace(inventory, {
     cwd,
-    rootDir,
+    marblesDir,
     selector,
+    workspacesDir,
   });
   if (!resolved.ok) {
     if (resolved.error.code === "ambiguous_workspace") {
@@ -90,14 +93,18 @@ export const workspacesCommand = defineCommand({
     throw new UsageError("workspaces takes list or get <id|dir>");
   },
   async run(ctx, args) {
-    const rootDir = resolve(ctx.flags.rootDir);
-    const report = await readStatus(rootDir);
+    const marblesDir = resolve(ctx.flags.marblesDir);
+    const workspacesDir = resolve(
+      ctx.flags.workspacesDir ?? defaultWorkspacesDir(marblesDir)
+    );
+    const report = await readStatus(marblesDir, workspacesDir);
     if (args.action === "get") {
       const found = findWorkspaceInReport(
         report.workspaces,
         args.id,
         ctx.flags.directory,
-        rootDir
+        marblesDir,
+        workspacesDir
       );
       ctx.output(found, (value) => workspaceLines(value).join("\n"));
       return;
@@ -107,16 +114,19 @@ export const workspacesCommand = defineCommand({
       ctx.flags.directory,
       {
         ...(ctx.flags.sourceExplicit ? { exactSource: true } : {}),
-        rootDir,
+        marblesDir,
+        workspacesDir,
       }
     );
-    const here = workspaceStorage(rootDir, placed.root).id;
+    const here = workspaceStorage(workspacesDir, placed.root).id;
     if (ctx.interactive && !ctx.flags.json) {
       const [{ showStatus }, { applyTheme }] = await Promise.all([
         import("~/tui/views/status"),
         import("~/tui/theme"),
       ]);
-      applyTheme(loadSettings(settingsPath(ctx.flags.rootDir)).settings.theme);
+      applyTheme(
+        loadSettings(settingsPath(ctx.flags.marblesDir)).settings.theme
+      );
       await showStatus({ here, report });
       return;
     }

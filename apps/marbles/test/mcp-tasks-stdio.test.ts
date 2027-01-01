@@ -11,7 +11,7 @@ import { expect, it, vi } from "vitest";
 import { z } from "zod";
 import { readDatabase } from "~/database/open";
 import { marblesEvents, marblesObservers } from "~/database/tables";
-import { databasePath } from "~/layout";
+import { databasePath } from "~/paths";
 import { daemonAlive } from "~/process/client";
 import { cliArgs } from "./helpers/cli";
 import { type TestHome, testHome } from "./helpers/home";
@@ -89,7 +89,7 @@ function text(value: unknown): string {
 it("serves the workspace's tasks: historical CLI task before observer cutoff, tags, MCP/CLI visibility, and restart persistence", async () => {
   const root = await mkdtemp(join(tmpdir(), "mt-"));
   const home = testHome({ providers: false });
-  const { rootDir: state } = home.layout;
+  const { marblesDir: state } = home.layout;
   const source = join(root, "marbles.ts");
   const seen = join(root, "seen.jsonl");
   await writeFile(

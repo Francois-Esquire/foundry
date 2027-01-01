@@ -15,8 +15,8 @@ import {
 import { isReadOnlySql } from "~/database/read-only-sql";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
 import { WorkspaceRegistry } from "~/database/workspaces";
-import { databasePath } from "~/layout";
-import { isInsideRootDir, workspaceStorage } from "~/storage/workspace";
+import { databasePath, defaultWorkspacesDir } from "~/paths";
+import { isInsideDir, workspaceStorage } from "~/storage/workspace";
 import { withProbeMigrationFolder } from "./helpers/migrations";
 
 const roots: string[] = [];
@@ -47,7 +47,7 @@ describe("a writer's handle kept open while a newer Marbles migrates", () => {
     const root = mkdtempSync(join(tmpdir(), "marbles-guard-"));
     roots.push(root);
     const state = join(root, "state");
-    const workspace = workspaceStorage(state, root);
+    const workspace = workspaceStorage(defaultWorkspacesDir(state), root);
     const host = await openHostDatabase(state);
     try {
       const records = new DatabaseWorkspaceRecords({
@@ -79,7 +79,7 @@ describe("a writer's handle kept open while a newer Marbles migrates", () => {
         () =>
           new WorkspaceRegistry({
             acceptWorkspace: (workspaceId) =>
-              isInsideRootDir(state, workspaceId),
+              isInsideDir(defaultWorkspacesDir(state), workspaceId),
             database: host.database,
           }).touch(workspace, null),
       ]) {

@@ -33,7 +33,6 @@ import {
   setDefaultRuntime,
 } from "~/authoring/runtime";
 import { ChangeRecorder } from "~/database/changes";
-import { artifactBlobs } from "~/database/local-artifacts";
 import type { WorkspaceDatabase } from "~/database/managed";
 import { defaultWorkspaceDatabase, localParentScope } from "~/database/managed";
 import type { StoreDatabase } from "~/database/open";
@@ -71,7 +70,6 @@ import {
   localWorkspaces,
   nodeGitAt,
 } from "~/host/workspaces";
-import { layout } from "~/layout";
 import { AutomationService } from "~/lib/automation";
 import { configuredMonitorUrl } from "~/lib/automation/configured";
 import type { AutomationStore } from "~/lib/automation/store";
@@ -97,9 +95,14 @@ import type { TriggerStore } from "~/lib/schedule/store";
 import { inTurn } from "~/lib/shared/in-turn";
 import type { LogLevel, LogOrigin } from "~/lib/shared/log";
 import type { UsageStore } from "~/lib/usage/store";
+import {
+  artifactBlobsPath,
+  defaultWorkspacesDir,
+  layout,
+  resolveMarblesDir,
+} from "~/paths";
 import { DEFAULT_PROVIDERS } from "~/providers/defaults";
 import { FileRunOutputSink } from "~/storage/output";
-import { resolveRootDir } from "~/storage/workspace";
 
 installNodeContextRuntime();
 
@@ -136,6 +139,7 @@ export interface CreateEngineOptions {
   readonly leaseTtlMs?: number;
   readonly liveness?: OwnerLiveness;
   readonly log?: (level: LogLevel, message: string, origin: LogOrigin) => void;
+  readonly marblesDir?: string;
   readonly outputSink?: RunOutputSink;
   readonly parentScope?: EngineOptions["parentScope"];
   readonly plugins?: readonly ProviderPlugin[];
@@ -144,12 +148,12 @@ export interface CreateEngineOptions {
   readonly providers?: readonly Provider[];
   readonly recoveryIntervalMs?: number;
   readonly root: string;
-  readonly rootDir?: string;
   readonly sandboxDriver?: Driver | (() => Promise<Driver>);
   readonly spawned?: string;
   readonly stores?: WorkspaceStoreBundle;
   readonly workspaceId: string;
   readonly workspaceMaterialization?: WorkspaceMaterialization;
+  readonly workspacesDir?: string;
 }
 
 function declareDefinitions(target: Engine | Registry, catalog: Catalog): void {
@@ -213,14 +217,17 @@ export interface Triggers {
 
 export function readTriggers(
   catalog: Catalog,
-  { rootDir, workspaceId }: Pick<CreateEngineOptions, "rootDir" | "workspaceId">
+  {
+    marblesDir,
+    workspaceId,
+  }: Pick<CreateEngineOptions, "marblesDir" | "workspaceId">
 ): Triggers {
   const registry = new Registry();
   declareCatalog(registry, catalog);
   const automations = new AutomationService({
     allowHttp: configuredMonitorUrl(registry),
     registry,
-    store: readAutomations(rootDir ?? layout().rootDir, workspaceId),
+    store: readAutomations(marblesDir ?? layout().marblesDir, workspaceId),
   });
   return { automations, registry };
 }
@@ -240,7 +247,7 @@ function artifactsFor(
       artifacts: new Artifacts({
         ...(dir === undefined
           ? {}
-          : { files: blobFiles(artifactBlobs(dir, workspaceId)) }),
+          : { files: blobFiles(artifactBlobsPath(dir, workspaceId)) }),
         store: injected,
       }),
     };
@@ -252,7 +259,7 @@ function artifactsFor(
     artifacts: new Artifacts({
       ...(dir === undefined
         ? {}
-        : { files: blobFiles(artifactBlobs(dir, workspaceId)) }),
+        : { files: blobFiles(artifactBlobsPath(dir, workspaceId)) }),
       store: stores.artifacts,
     }),
   };
@@ -285,13 +292,13 @@ function providerStoreFor(
   if (
     options.stores !== undefined &&
     options.database === undefined &&
-    options.rootDir === undefined &&
+    options.marblesDir === undefined &&
     options.dataDir === undefined
   ) {
     return new MemoryProviderStore();
   }
   if (options.database === undefined) {
-    return providerStoreAt(options.rootDir ?? layout().rootDir);
+    return providerStoreAt(options.marblesDir ?? layout().marblesDir);
   }
   return fallback ?? new DatabaseProviderStore({ database: options.database });
 }
@@ -321,8 +328,10 @@ function modelsFor(
     ...(options.dataDir === undefined ? {} : { dataDir: options.dataDir }),
     environment,
     ...(options.home === undefined ? {} : { home: options.home }),
+    ...(options.marblesDir === undefined
+      ? {}
+      : { marblesDir: options.marblesDir }),
     root: options.root,
-    ...(options.rootDir === undefined ? {} : { rootDir: options.rootDir }),
     workspaceId: options.workspaceId,
   });
   const budgets = [...options.catalog.budgets.values()].map((item) => ({
@@ -474,7 +483,7 @@ function containersFor(
         ? await sandboxDriver()
         : sandboxDriver;
     }
-    mkdirSync(worktreeHome, { recursive: true });
+    mkdirSync(worktreeHome, { mode: 0o700, recursive: true });
     const cowMountHome = provisionCowMountHome();
     const declared = [...catalog.workspaces].map((path) => resolve(root, path));
     const { createMicrosandboxDriver } = await import(
@@ -559,19 +568,24 @@ function hostRuntimeOptions(
 function resolveEngineRoots(
   options: CreateEngineOptions,
   dataDir: string | undefined
-): { readonly foundryRoot: string; readonly rootDir?: string } {
-  const rootDir =
-    options.rootDir ??
+): { readonly foundryRoot: string; readonly marblesDir?: string } {
+  const marblesDir =
+    options.marblesDir ??
     (dataDir === undefined
       ? undefined
-      : resolveRootDir(dataDir, options.root, options.workspaceId));
+      : resolveMarblesDir(
+          dataDir,
+          options.root,
+          options.workspaceId,
+          options.environment
+        ));
   const foundryRoot = foundryRootFrom({
     ...(options.environment === undefined ? {} : { env: options.environment }),
-    ...(rootDir === undefined ? {} : { rootDir }),
+    ...(marblesDir === undefined ? {} : { marblesDir }),
   });
   return {
     foundryRoot,
-    ...(rootDir === undefined ? {} : { rootDir }),
+    ...(marblesDir === undefined ? {} : { marblesDir }),
   };
 }
 
@@ -614,10 +628,10 @@ export function createEngine(options: CreateEngineOptions): Engine {
   const containerStore = injected?.containers ?? dbStores?.containers;
   const workspaceStore = injected?.workspaces ?? dbStores?.workspaces;
   const artifacts = artifactsFor(dbStores, injected?.artifacts, options);
-  const { foundryRoot, rootDir } = resolveEngineRoots(options, dataDir);
+  const { foundryRoot, marblesDir } = resolveEngineRoots(options, dataDir);
   const outputSink =
     options.outputSink ??
-    (rootDir === undefined ? undefined : new FileRunOutputSink(rootDir));
+    (marblesDir === undefined ? undefined : new FileRunOutputSink(marblesDir));
   const parentScope = parentScopeFor(options, database);
   const engineOptions: EngineOptions = {
     pools: {
@@ -772,13 +786,14 @@ function createDefaultEngine(): Engine {
   return createEngine({
     artifacts: machine.artifacts,
     catalog: new Catalog(),
+    marblesDir: machine.marblesDir,
     plugins: [...DEFAULT_PROVIDERS],
     print: (line) => {
       process.stderr.write(`${line}\n`);
     },
     root,
-    rootDir: machine.rootDir,
     workspaceId: id,
+    workspacesDir: machine.workspacesDir,
   });
 }
 
@@ -812,11 +827,16 @@ function parentScopeFor(
   if (options.parentScope !== undefined || database === undefined) {
     return options.parentScope;
   }
+  const workspacesDir =
+    options.workspacesDir ??
+    (options.marblesDir === undefined
+      ? undefined
+      : defaultWorkspacesDir(options.marblesDir));
   return localParentScope(
     database,
     options.root,
     options.workspaceId,
-    options.rootDir
+    workspacesDir
   );
 }
 
@@ -832,7 +852,7 @@ function databaseStoresFor(
           ? {}
           : {
               blobs: blobFiles(
-                artifactBlobs(options.artifacts, options.workspaceId)
+                artifactBlobsPath(options.artifacts, options.workspaceId)
               ),
             }),
         location: realPath(options.databaseFile),

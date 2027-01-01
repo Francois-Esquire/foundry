@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { layout } from "~/layout";
 import type { WorkspaceConnection, WorkspaceSummary } from "~/model/connection";
+import { layout } from "~/paths";
 import {
   connect,
   type MarblesClient,

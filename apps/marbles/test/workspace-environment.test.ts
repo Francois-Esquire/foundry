@@ -60,12 +60,13 @@ const lines = [];
 const args = {
   artifacts: ${JSON.stringify(home.layout.artifacts)},
   config: ${JSON.stringify(source)},
-  rootDir: ${JSON.stringify(home.layout.rootDir)},
+  marblesDir: ${JSON.stringify(home.layout.marblesDir)},
+  workspacesDir: ${JSON.stringify(home.layout.workspacesDir)},
 };
 const opened = await openWorkspace(args, { print: (line) => lines.push(line) });
 report.started = [...started];
 report.lines = [...lines];
-const database = await openHostDatabase(args.rootDir);
+const database = await openHostDatabase(args.marblesDir);
 const engine = await hostEngine(args, opened, { database, print: () => undefined });
 await engine.start();
 try {

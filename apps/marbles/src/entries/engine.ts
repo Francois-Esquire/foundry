@@ -33,8 +33,8 @@ import {
 import type { CatalogIdentity, EngineOptions } from "~/lib/engine";
 import { Engine as LibEngine } from "~/lib/engine";
 import { inTurn } from "~/lib/shared/in-turn";
+import { resolveMarblesDir, worktreesDirPath } from "~/paths";
 import { FileRunOutputSink } from "~/storage/output";
-import { resolveRootDir } from "~/storage/workspace";
 
 installNodeContextRuntime();
 
@@ -48,17 +48,22 @@ function withNodeDefaults(
   const modelsDevUrl = Object.hasOwn(environment, "FOUNDRY_MODELS_DEV_URL")
     ? environment.FOUNDRY_MODELS_DEV_URL
     : undefined;
-  const rootDir =
+  const marblesDir =
     dataDir === undefined
       ? undefined
-      : resolveRootDir(dataDir, options.root, options.workspaceId);
+      : resolveMarblesDir(
+          dataDir,
+          options.root,
+          options.workspaceId,
+          environment
+        );
   const foundryRoot = foundryRootFrom({
     env: environment,
-    ...(rootDir === undefined ? {} : { rootDir }),
+    ...(marblesDir === undefined ? {} : { marblesDir }),
   });
   const outputSink =
     options.outputSink ??
-    (rootDir === undefined ? undefined : new FileRunOutputSink(rootDir));
+    (marblesDir === undefined ? undefined : new FileRunOutputSink(marblesDir));
   const worktrees = options.worktrees ?? Engine.worktreesFor(dataDir);
   const extraWorktreeRoots = new Set<string>();
   const priceFeed =
@@ -146,7 +151,9 @@ export class Engine extends LibEngine {
   static claudeAuthRootFor(foundryRootOrState?: string): string {
     return claudeAuthRoot(
       foundryRootFrom(
-        foundryRootOrState === undefined ? {} : { rootDir: foundryRootOrState }
+        foundryRootOrState === undefined
+          ? {}
+          : { marblesDir: foundryRootOrState }
       )
     );
   }
@@ -159,7 +166,7 @@ export class Engine extends LibEngine {
   }
 
   static override worktreesFor(dataDir: string | undefined): string {
-    return join(dataDir ?? join(tmpdir(), "marbles"), "worktrees");
+    return worktreesDirPath(dataDir ?? join(tmpdir(), "marbles"));
   }
 
   constructor(options: EngineOptions) {

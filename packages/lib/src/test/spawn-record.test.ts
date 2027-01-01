@@ -309,3 +309,26 @@ it("stops a recorded group when its call aborts or its leader exits, and forgets
     await stopManaged();
   }
 });
+
+it("honors FOUNDRY_PROCESSES_DIR for recovery records and carries it in spawnRecordEnvironment", () => {
+  const root = scratch();
+  const customProcesses = join(scratch(), "custom-processes");
+  const env = {
+    FOUNDRY_PROCESSES_DIR: customProcesses,
+    FOUNDRY_ROOT: root,
+  };
+
+  recordSpawned(process.pid, true, { env });
+  expect(
+    existsSync(recordPath(customProcesses, process.pid)),
+    "written under FOUNDRY_PROCESSES_DIR"
+  ).toBe(true);
+  expect(
+    existsSync(recordPath(join(root, "processes"), process.pid)),
+    "not written under default FOUNDRY_ROOT/processes"
+  ).toBe(false);
+  expect(
+    spawnRecordEnvironment(env),
+    "carries FOUNDRY_PROCESSES_DIR to child processes"
+  ).toEqual(env);
+});

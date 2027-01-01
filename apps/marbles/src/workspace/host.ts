@@ -27,11 +27,8 @@ import type {
   WorkspaceConfigSnapshot,
   WorkspacePolicyState,
 } from "~/model/settings";
-import {
-  isUsageAccessAllowed,
-  loadSettings,
-  settingsPath,
-} from "~/storage/settings";
+import { defaultWorkspacesDir, settingsPath } from "~/paths";
+import { isUsageAccessAllowed, loadSettings } from "~/storage/settings";
 import type { Workspace } from "~/storage/workspace";
 import { BackgroundRuns } from "~/workspace/background-runs";
 import { Diagnostics, hostOutput } from "~/workspace/diagnostics";
@@ -62,14 +59,15 @@ export interface HostWorkspaceOptions {
   readonly cwd?: string;
   readonly database?: MarblesDatabase;
   readonly directory?: string;
+  readonly marblesDir: string;
   readonly onClose?: (closing: Promise<void>) => void;
   readonly onMissing?: (configPath: string) => Promise<boolean>;
   readonly prepare?: (engine: Engine) => void;
   readonly print?: (line: string) => void;
   readonly read?: (file: string) => void;
-  readonly rootDir: string;
   readonly source: string;
   readonly spawned?: string;
+  readonly workspacesDir?: string;
 }
 
 export interface WorkspaceHost extends WorkspaceConnection {
@@ -158,14 +156,17 @@ export async function stageWorkspace(
     captured.getStore()?.push(line);
   };
   const { log, print } = hostOutput(diagnostics, report);
+  const workspacesDir =
+    options.workspacesDir ?? defaultWorkspacesDir(options.marblesDir);
   const hostOptions = {
     artifacts: options.artifacts,
     config: options.source,
     ...(options.directory === undefined
       ? {}
       : { directory: options.directory }),
-    rootDir: options.rootDir,
+    marblesDir: options.marblesDir,
     ...(options.spawned === undefined ? {} : { spawned: options.spawned }),
+    workspacesDir,
   };
   const loaded = await openWorkspace(hostOptions, {
     ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
@@ -195,7 +196,7 @@ export async function stageWorkspace(
   try {
     own =
       shared === undefined
-        ? await openHostDatabase(hostOptions.rootDir)
+        ? await openHostDatabase(hostOptions.marblesDir)
         : undefined;
     opened = await asRegistered(
       shared ?? own,
@@ -265,23 +266,23 @@ export async function stageWorkspace(
                   artifacts: hostOptions.artifacts,
                   database: database.database,
                   own: engine.feed,
-                  rootDir: hostOptions.rootDir,
                   workspace: opened.workspace.id,
+                  workspacesDir,
                 }),
+          marblesDir: hostOptions.marblesDir,
           ...(database === undefined
             ? {}
             : {
                 others: otherWorkspaces({
                   database: database.database,
-                  rootDir: hostOptions.rootDir,
                   workspace: opened.workspace.id,
+                  workspacesDir,
                 }),
               }),
           ...(options.onClose === undefined
             ? {}
             : { onClose: options.onClose }),
           print,
-          rootDir: hostOptions.rootDir,
           setStatus: (line) => {
             status = line;
           },
@@ -301,10 +302,10 @@ interface Status {
   readonly diagnostics: Diagnostics;
   readonly fail: (line: string) => void;
   readonly feed: FeedReader;
+  readonly marblesDir: string;
   readonly onClose?: (closing: Promise<void>) => void;
   readonly others?: (now: number) => Promise<OtherWorkspaces>;
   readonly print: (line: string) => void;
-  readonly rootDir: string;
   readonly setStatus: (line: string) => void;
   readonly status: () => string;
 }
@@ -413,10 +414,10 @@ function hosted(
     diagnostics,
     fail,
     feed,
+    marblesDir,
     onClose,
     others,
     print,
-    rootDir,
     setStatus,
     status,
   }: Status
@@ -563,7 +564,7 @@ function hosted(
     ...(engine.priceFeed === undefined ? {} : { priceFeed: engine.priceFeed }),
     usage: engine.providerUsage,
     usageAccess: () =>
-      isUsageAccessAllowed(loadSettings(settingsPath(rootDir))),
+      isUsageAccessAllowed(loadSettings(settingsPath(marblesDir))),
   });
 
   let closing: Promise<void> | undefined;

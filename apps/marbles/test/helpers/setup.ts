@@ -2,6 +2,7 @@ import type { SetupSnapshot } from "~/setup/types";
 
 export function freshSetup(): SetupSnapshot {
   return {
+    marblesDir: "/state",
     mcp: {
       global: [],
       local: {
@@ -35,7 +36,6 @@ export function freshSetup(): SetupSnapshot {
       setupComplete: false,
       unavailable: [],
     },
-    rootDir: "/state",
     settingsPath: "/state/settings.json",
     skills: {
       command: [],

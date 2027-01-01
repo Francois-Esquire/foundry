@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { type Layout, layout } from "~/layout";
+import { type Layout, layout } from "~/paths";
 import { socketTransport } from "~/process/channel";
 import { CommandRouter } from "~/process/generation/command-router";
 import { GenerationRuntime } from "~/process/generation/runtime";
@@ -98,7 +98,12 @@ async function main(): Promise<void> {
   const token = legacyToken ?? (await readTokenFromStdin());
   const runtime = new GenerationRuntime();
   const watcher = new SourceWatcher({
-    ignoredRoots: [machine.baseDir, machine.rootDir, machine.artifacts],
+    ignoredRoots: [
+      machine.baseDir,
+      machine.marblesDir,
+      machine.workspacesDir,
+      machine.artifacts,
+    ],
     runtime,
     selfScript: fileURLToPath(import.meta.url),
     version,

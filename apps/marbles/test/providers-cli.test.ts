@@ -343,7 +343,7 @@ describe("marbles providers CLI", () => {
       },
     }));
     vi.stubEnv("PATH", bin);
-    const report = await inspectProviders({ rootDir: state });
+    const report = await inspectProviders({ marblesDir: state });
     expect(
       report.unavailable.map((entry) => entry.id),
       "configured plugins (custom id + workspace scope) excluded from unavailable"
@@ -355,8 +355,8 @@ describe("marbles providers CLI", () => {
       fakeClaude(bin);
       fakeCodex(bin);
       const discovered = await discoverProviderSetup({
+        marblesDir: raceState,
         recheck: true,
-        rootDir: raceState,
       });
       expect(discovered.configured, "before concurrent init").toBe(false);
       await providerStoreAt(raceState).update(undefined, () => ({

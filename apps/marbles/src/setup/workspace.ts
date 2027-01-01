@@ -12,7 +12,8 @@ import { DEFAULT_DRAFT, type SetupDraft } from "~/workspace/templates";
 export interface InspectWorkspaceOptions {
   readonly config: string;
   readonly directory: string;
-  readonly rootDir: string;
+  readonly marblesDir: string;
+  readonly workspacesDir?: string;
 }
 
 export async function inspectWorkspaceSetup(
@@ -22,10 +23,18 @@ export async function inspectWorkspaceSetup(
     artifacts: "",
     config: options.config,
     directory: options.directory,
-    rootDir: options.rootDir,
+    marblesDir: options.marblesDir,
+    ...(options.workspacesDir === undefined
+      ? {}
+      : { workspacesDir: options.workspacesDir }),
   });
   const recorded = await recordedWorkspace(
-    { rootDir: options.rootDir },
+    {
+      marblesDir: options.marblesDir,
+      ...(options.workspacesDir === undefined
+        ? {}
+        : { workspacesDir: options.workspacesDir }),
+    },
     workspace.id
   );
   const files = sourceFiles(configPath) ?? [];

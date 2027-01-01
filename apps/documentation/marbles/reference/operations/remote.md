@@ -55,7 +55,7 @@ effects idempotent.
 
 State is keyed by canonical workspace path. Moving the project directory
 changes its workspace ID even under the same `FOUNDRY_ROOT`. Preserve the whole
-`$FOUNDRY_ROOT` directory (`marbles/marbles.db`, `marbles/<id>/`, and
+`$FOUNDRY_ROOT` directory (`marbles/marbles.db`, `workspaces/<id>/`, and
 `artifacts/`) when backing up or migrating, and stop the daemon with
 `marbles stop` before moving files.
 

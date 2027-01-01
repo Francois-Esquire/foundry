@@ -1,6 +1,5 @@
 import { existsSync } from "node:fs";
 import type { Socket } from "node:net";
-import { join } from "node:path";
 import {
   isGone,
   type ProcessState,
@@ -14,11 +13,11 @@ import { ResourceView } from "~/database/resources";
 import { marblesWorkspaces } from "~/database/tables";
 import { type ScheduleSnapshot, storedSchedules } from "~/database/triggers";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
-import { databasePath, SOCKET_FILE } from "~/layout";
 import type { FailedDelivery, ObserverSummary } from "~/lib/events/store";
 import { TERMINAL_RUN_STATUSES } from "~/lib/runs/store";
 import { runSteps } from "~/lib/runs/trace";
 import type { MonitorFailure } from "~/lib/schedule/store";
+import { databasePath, defaultWorkspacesDir, socketPath } from "~/paths";
 import { Channel, socketTransport } from "~/process/channel";
 import { MAX_LIST_LIMIT } from "~/process/contract-schemas";
 import type { ProcessStatus } from "~/process/instance";
@@ -30,14 +29,14 @@ import {
 } from "~/process/protocol";
 import { dialSocket } from "~/process/transport";
 import { isRecord } from "~/storage/json";
-import { isInsideRootDir } from "~/storage/workspace";
+import { isInsideDir } from "~/storage/workspace";
 
 type GenerationState = "loading" | "current" | "retiring";
 
 export interface StatusReport {
   readonly generations: readonly GenerationStatus[];
+  readonly marblesDir: string;
   readonly process: ProcessStatus | null;
-  readonly rootDir: string;
   readonly workspaces: readonly WorkspaceStatus[];
 }
 
@@ -172,17 +171,17 @@ async function fetchReadyWorkspaces(
 }
 
 async function queryLiveSteward(
-  rootDir: string,
+  marblesDir: string,
   proc: ProcessStatus | undefined
 ): Promise<LiveStewardInfo | undefined> {
-  const socketPath = proc?.socket ?? join(rootDir, SOCKET_FILE);
-  if (!existsSync(socketPath)) {
+  const socket = proc?.socket ?? socketPath(marblesDir);
+  if (!existsSync(socket)) {
     return undefined;
   }
   let rawSocket: Socket | undefined;
   let channel: Channel | undefined;
   try {
-    rawSocket = await dialSocket(socketPath, STATUS_TIMEOUT_MS);
+    rawSocket = await dialSocket(socket, STATUS_TIMEOUT_MS);
     channel = new Channel(socketTransport(rawSocket));
     rawSocket = undefined;
     const status = stewardStatusSchema.parse(
@@ -214,14 +213,17 @@ async function queryLiveSteward(
   }
 }
 
-export async function readStatus(rootDir: string): Promise<StatusReport> {
-  const proc = readProcess(rootDir);
+export async function readStatus(
+  marblesDir: string,
+  workspacesDir = defaultWorkspacesDir(marblesDir)
+): Promise<StatusReport> {
+  const proc = readProcess(marblesDir);
   const [durable, liveSteward] = await Promise.all([
     asBusy(() =>
-      readDatabase(databasePath(rootDir), async (database) => {
+      readDatabase(databasePath(marblesDir), async (database) => {
         const rootView = new ResourceView({ database });
         const listed = (await rootView.all("workspace")).filter(({ ref }) =>
-          isInsideRootDir(rootDir, ref.id)
+          isInsideDir(workspacesDir, ref.id)
         );
         const hostedRows = await database
           .select({
@@ -253,11 +255,11 @@ export async function readStatus(rootDir: string): Promise<StatusReport> {
         return { hostedById, listed, shows };
       })
     ),
-    queryLiveSteward(rootDir, proc),
+    queryLiveSteward(marblesDir, proc),
   ]);
   const records = durable?.listed ?? [];
   const rawGenerations =
-    liveSteward?.generations ?? readProcessGenerations(rootDir);
+    liveSteward?.generations ?? readProcessGenerations(marblesDir);
   const daemonAlive = liveSteward !== undefined || proc?.alive === true;
   const generations = rawGenerations
     .map((entry) => generationStatus(entry, daemonAlive))
@@ -269,8 +271,8 @@ export async function readStatus(rootDir: string): Promise<StatusReport> {
     currentGen === undefined ? undefined : liveSteward?.readyWorkspaces;
   return {
     generations,
+    marblesDir,
     process: proc ?? null,
-    rootDir,
     workspaces: records.map((record) =>
       readWorkspaceStatus(
         readyWorkspaces,

@@ -9,9 +9,9 @@ import { agent, sandbox } from "~/authoring/resources";
 import { createEngine } from "~/create";
 import { DatabaseAutomationStore } from "~/database/automations";
 import { openDatabase } from "~/database/open";
-import { databasePath } from "~/layout";
 import { AutomationService } from "~/lib/automation";
 import { rollSchedule } from "~/lib/schedule";
+import { databasePath } from "~/paths";
 import { dashboardSnapshot } from "~/workspace/snapshot";
 import { declared } from "../helpers/engine";
 

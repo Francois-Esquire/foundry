@@ -8,7 +8,7 @@ import { Catalog } from "~/authoring/catalog";
 import { createEngine } from "~/create";
 import { fileIdentity, queuedFiles } from "~/database/client";
 import { Engine } from "~/entries/engine";
-import { databasePath } from "~/layout";
+import { databasePath } from "~/paths";
 import { testInstances } from "./helpers/engine";
 
 const opened = vi.hoisted(() => ({ count: 0 }));

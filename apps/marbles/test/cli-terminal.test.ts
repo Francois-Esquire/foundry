@@ -11,7 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { sleep, spawn, spawnSync } from "bun";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { providerStoreAt } from "~/database/open";
 import { writeAsHost } from "../src/database/open";
 import { marblesProviderConfigurations } from "../src/database/tables";
@@ -106,7 +106,7 @@ test("first-run setup hub shows detected providers, can be skipped, and re-surfa
   const home = testHome({ providers: false });
   home.env.PATH = "/usr/bin:/bin";
   const config = join(dir, ".foundry", "marbles");
-  const { rootDir: state } = home.layout;
+  const { marblesDir: state } = home.layout;
   const machine = async () => (await providerStoreAt(state).read()).machine;
   const live = openTestCli(home, config, [], dir);
   try {
@@ -137,7 +137,7 @@ test("first-run setup hub shows detected providers, can be skipped, and re-surfa
     await newlyDetected.dispose();
   }
   const brokenHome = testHome({ providers: false });
-  await writeAsHost(brokenHome.layout.rootDir, (database) =>
+  await writeAsHost(brokenHome.layout.marblesDir, (database) =>
     database
       .insert(marblesProviderConfigurations)
       .values({ configuration: "{ broken", revision: 1, scope: "" })
@@ -158,7 +158,7 @@ test("first-run setup hub shows detected providers, can be skipped, and re-surfa
 test("a corrupt settings file lets an unconfigured terminal continue and reopen", async () => {
   const dir = mkdtempSync(join(tmpdir(), "marbles-corrupt-settings-"));
   const home = testHome({ providers: false });
-  const { rootDir: state } = home.layout;
+  const { marblesDir: state } = home.layout;
   const settings = join(state, "settings.json");
   const config = join(dir, "marbles.config.ts");
   mkdirSync(state, { recursive: true });
@@ -266,6 +266,8 @@ test("setup skip leaves the config absent and opens the empty dashboard", async 
   }
 }, 15_000);
 
+const RUNS_COUNT_RE = /\b(\d+) Runs\b/;
+
 test("manual workflow launch uses typed arguments while scheduled runs continue", async () => {
   const dir = mkdtempSync(join(tmpdir(), "marbles-launch-"));
   const config = join(dir, "marbles.config.ts");
@@ -306,7 +308,13 @@ export const manual = workflow("manual").input(message).next(echo);
       message: "hello",
     });
     await until(() => readFileSync(ticks, "utf8").length > before);
-    await terminal.see("3 Runs");
+    await vi.waitFor(
+      async () => {
+        const match = RUNS_COUNT_RE.exec(await terminal.text());
+        expect(Number(match?.[1] ?? 0)).toBeGreaterThanOrEqual(3);
+      },
+      { interval: 25, timeout: STARTUP_MS }
+    );
     await terminal.send("q");
     await terminal.see("Quit Marbles?");
     await terminal.send("\x03");
@@ -321,7 +329,7 @@ export const manual = workflow("manual").input(message).next(echo);
 test("the dashboard attaches to the Marbles process, which keeps hosting after it quits", async () => {
   const dir = mkdtempSync(join(tmpdir(), "mb-"));
   const home = testHome();
-  const { rootDir: state } = home.layout;
+  const { marblesDir: state } = home.layout;
   const config = join(dir, "marbles.config.ts");
   const ticks = join(dir, "ticks");
   writeFileSync(
@@ -420,7 +428,7 @@ test("a command line that cannot run prints usage and touches nothing", async ()
   const home = testHome({ providers: false });
   const config = join(dir, "marbles.config.ts");
   const imported = join(dir, "imported");
-  const { rootDir: state } = home.layout;
+  const { marblesDir: state } = home.layout;
   writeFileSync(
     config,
     `import { writeFileSync } from "node:fs";

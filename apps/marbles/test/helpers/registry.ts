@@ -3,9 +3,9 @@ import { initializeDatabase, readDatabase, writeAsHost } from "~/database/open";
 import { marblesWorkspaces } from "~/database/tables";
 import type { TouchOptions } from "~/database/workspaces";
 import { WorkspaceRegistry } from "~/database/workspaces";
-import { databasePath } from "~/layout";
+import { databasePath, defaultWorkspacesDir } from "~/paths";
 import type { Workspace, WorkspaceRecord } from "~/storage/workspace";
-import { isInsideRootDir } from "~/storage/workspace";
+import { isInsideDir } from "~/storage/workspace";
 
 async function asProcess<T>(
   state: string,
@@ -36,7 +36,8 @@ export function touchWorkspace(
 ): Promise<void> {
   return asProcess(state, (database) =>
     new WorkspaceRegistry({
-      acceptWorkspace: (workspaceId) => isInsideRootDir(state, workspaceId),
+      acceptWorkspace: (workspaceId) =>
+        isInsideDir(defaultWorkspacesDir(state), workspaceId),
       database,
     }).touch(workspace, config, options)
   );
@@ -52,7 +53,8 @@ export function recordWorkspace(
     state,
     (database) =>
       new WorkspaceRegistry({
-        acceptWorkspace: (workspaceId) => isInsideRootDir(state, workspaceId),
+        acceptWorkspace: (workspaceId) =>
+          isInsideDir(defaultWorkspacesDir(state), workspaceId),
         database,
       }).touch(workspace, config),
     options
@@ -65,7 +67,8 @@ export function readWorkspace(
 ): Promise<WorkspaceRecord | undefined> {
   return readDatabase(databasePath(state), (database) =>
     new WorkspaceRegistry({
-      acceptWorkspace: (workspaceId) => isInsideRootDir(state, workspaceId),
+      acceptWorkspace: (workspaceId) =>
+        isInsideDir(defaultWorkspacesDir(state), workspaceId),
       database,
     }).read(id)
   );

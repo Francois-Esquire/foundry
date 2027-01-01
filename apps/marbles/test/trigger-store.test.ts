@@ -7,13 +7,13 @@ import { afterEach, describe, expect, it } from "vitest";
 import { initializeDatabase } from "~/database/open";
 import { marblesMonitorStates } from "~/database/tables";
 import { DatabaseTriggerStore, storedSchedules } from "~/database/triggers";
-import { databasePath } from "~/layout";
 import { runStoreEffect as run } from "~/lib/runs/records";
 import {
   MemoryTriggerStore,
   type MonitorState,
   type TriggerStore,
 } from "~/lib/schedule/store";
+import { databasePath } from "~/paths";
 import { NotStorableError } from "~/storage/json";
 
 interface TriggerStoreFixture {

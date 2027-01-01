@@ -33,6 +33,7 @@ async function press(key: string) {
 
 function makeSnapshot(overrides?: Partial<SetupSnapshot>): SetupSnapshot {
   return {
+    marblesDir: "/home/user/.foundry/marbles",
     mcp: {
       global: [
         {
@@ -81,7 +82,6 @@ function makeSnapshot(overrides?: Partial<SetupSnapshot>): SetupSnapshot {
         },
       ],
     },
-    rootDir: "/home/user/.foundry/marbles",
     settingsPath: "/home/user/.foundry/marbles/settings.json",
     skills: {
       command: [

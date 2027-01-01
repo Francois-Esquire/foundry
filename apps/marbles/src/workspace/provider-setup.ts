@@ -62,9 +62,9 @@ export interface ProviderToggleResult {
 }
 
 interface DiscoveryOptions {
+  readonly marblesDir: string;
   readonly plugins?: readonly ProviderPlugin[];
   readonly recheck?: boolean;
-  readonly rootDir: string;
   readonly workspace?: ProviderWorkspace;
 }
 
@@ -74,8 +74,8 @@ interface ProviderSetupOptions extends DiscoveryOptions {
 }
 
 interface ProviderSettingsOptions {
+  readonly marblesDir: string;
   readonly plugins?: readonly ProviderPlugin[];
-  readonly rootDir: string;
 }
 
 function pluginLabel(
@@ -94,7 +94,7 @@ function configurationFor(options: DiscoveryOptions) {
     liveEnv: () => process.env,
     models: new Models(),
     plugins: options.plugins ?? DEFAULT_PROVIDERS,
-    store: providerStoreAt(options.rootDir),
+    store: providerStoreAt(options.marblesDir),
     ...(options.workspace ? { workspace: options.workspace } : {}),
   });
 }
@@ -119,8 +119,8 @@ export async function configureMachineProvider(
   let configuration: ProviderConfiguration;
   if (builtin) {
     configuration = configurationFor({
+      marblesDir: flags.marblesDir,
       plugins: [builtin],
-      rootDir: flags.rootDir,
     });
   } else {
     const opened = await openWorkspace(flags, { print });
@@ -135,7 +135,7 @@ export async function configureMachineProvider(
       liveEnv: () => process.env,
       models: new Models(),
       plugins: [...opened.catalog.providers.values()],
-      store: providerStoreAt(flags.rootDir),
+      store: providerStoreAt(flags.marblesDir),
       workspace: opened.workspace,
     });
   }
@@ -147,13 +147,13 @@ export async function configureMachineProvider(
 }
 
 export async function inspectProviders(options: {
+  readonly marblesDir: string;
   readonly plugins?: readonly ProviderPlugin[];
-  readonly rootDir: string;
 }): Promise<ProvidersReport> {
   const plugins = options.plugins ?? DEFAULT_PROVIDERS;
   const environment = environmentSnapshot();
-  const kept = await providerStoreAt(options.rootDir).read();
-  const foundryRoot = foundryRootFrom({ rootDir: options.rootDir });
+  const kept = await providerStoreAt(options.marblesDir).read();
+  const foundryRoot = foundryRootFrom({ marblesDir: options.marblesDir });
   const labelOf = (pluginId: string) =>
     plugins.find((candidate) => candidate.id === pluginId)?.label;
   const machineProviders = kept.machine?.providers ?? [];
@@ -217,11 +217,11 @@ export async function inspectProviders(options: {
 export async function setProviderEnabled(options: {
   readonly enabled: boolean;
   readonly id: string;
+  readonly marblesDir: string;
   readonly plugins?: readonly ProviderPlugin[];
-  readonly rootDir: string;
 }): Promise<ProviderToggleResult> {
   const plugins = options.plugins ?? DEFAULT_PROVIDERS;
-  const store = providerStoreAt(options.rootDir);
+  const store = providerStoreAt(options.marblesDir);
   const configuration = new ProviderConfiguration({
     environment: environmentSnapshot(),
     liveEnv: () => process.env,
@@ -272,7 +272,7 @@ export async function loadProviderSettings(
   options: ProviderSettingsOptions
 ): Promise<readonly ProviderSettingSnapshot[]> {
   const plugins = options.plugins ?? DEFAULT_PROVIDERS;
-  const store = providerStoreAt(options.rootDir);
+  const store = providerStoreAt(options.marblesDir);
   const configuration = new ProviderConfiguration({
     environment: environmentSnapshot(),
     liveEnv: () => process.env,
@@ -284,7 +284,7 @@ export async function loadProviderSettings(
     await configuration.read();
     const machineProviders = (await store.read()).machine?.providers ?? [];
     const configuredIds = new Set(machineProviders.map((entry) => entry.id));
-    const foundryRoot = foundryRootFrom({ rootDir: options.rootDir });
+    const foundryRoot = foundryRootFrom({ marblesDir: options.marblesDir });
     const configured: ProviderSettingSnapshot[] = machineProviders.map(
       (entry) => ({
         enabled: entry.enabled,
@@ -326,13 +326,13 @@ export async function applyProviderSettingAction(
     readonly action: ProviderSettingAction;
   }
 ): Promise<string> {
-  const { action, rootDir } = options;
+  const { action, marblesDir } = options;
   const plugins = options.plugins ?? DEFAULT_PROVIDERS;
   if (action.kind === "setup-detected") {
     const setup = await discoverProviderSetup({
+      marblesDir,
       plugins,
       recheck: true,
-      rootDir,
     });
     if (setup.offered.length === 0) {
       return "no detected providers to add";
@@ -344,7 +344,7 @@ export async function applyProviderSettingAction(
     return result.message;
   }
   if (action.kind === "sandbox-logout") {
-    const foundryRoot = foundryRootFrom({ rootDir });
+    const foundryRoot = foundryRootFrom({ marblesDir });
     const cleared = await clearClaudeSandboxLogin(foundryRoot, action.id);
     return cleared
       ? `cleared sandbox sign-in for ${action.id}`
@@ -358,7 +358,7 @@ export async function applyProviderSettingAction(
     liveEnv: () => process.env,
     models: new Models(),
     plugins,
-    store: providerStoreAt(rootDir),
+    store: providerStoreAt(marblesDir),
   });
   try {
     await configuration.read();
@@ -375,7 +375,7 @@ export async function applyProviderSettingAction(
 
 export async function discoverProviderSetup(options: DiscoveryOptions) {
   const plugins = options.plugins ?? DEFAULT_PROVIDERS;
-  const store = providerStoreAt(options.rootDir);
+  const store = providerStoreAt(options.marblesDir);
   const discovery = configurationFor(options);
   try {
     await discovery.read();

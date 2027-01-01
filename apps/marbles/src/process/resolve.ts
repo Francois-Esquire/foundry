@@ -30,10 +30,11 @@ export interface WorkspaceInventoryEntry {
 interface WorkspaceResolutionInput {
   readonly cwd?: string;
   readonly homeDir?: string;
-  readonly rootDir?: string;
+  readonly marblesDir?: string;
   readonly roots?: readonly string[];
   readonly selector?: string;
   readonly source?: string;
+  readonly workspacesDir?: string;
 }
 
 type MatchKind =
@@ -78,7 +79,8 @@ type WorkspaceResolutionResult =
 
 interface WalkOpts {
   readonly homeDir: string;
-  readonly rootDir?: string;
+  readonly marblesDir?: string;
+  readonly workspacesDir?: string;
 }
 interface Worktree {
   readonly primaryRoot: string;
@@ -161,20 +163,27 @@ function* ancestors(start: string, stopAt?: string): Generator<string> {
 
 const walkOpts = (i?: {
   readonly homeDir?: string;
-  readonly rootDir?: string;
+  readonly marblesDir?: string;
+  readonly workspacesDir?: string;
 }): WalkOpts => ({
   homeDir: canon(i?.homeDir ?? homedir()),
-  ...(i?.rootDir ? { rootDir: canon(i.rootDir) } : {}),
+  ...(i?.marblesDir ? { marblesDir: canon(i.marblesDir) } : {}),
+  ...(i?.workspacesDir ? { workspacesDir: canon(i.workspacesDir) } : {}),
 });
 
-const isRootDir = (p: string, o: WalkOpts): boolean => {
+const isMachineDir = (p: string, o: WalkOpts): boolean => {
   const c = canon(p);
-  return c === join(o.homeDir, ".foundry", "marbles") || c === o.rootDir;
+  return (
+    c === join(o.homeDir, ".foundry", "marbles") ||
+    c === join(o.homeDir, ".foundry", "workspaces") ||
+    c === o.marblesDir ||
+    c === o.workspacesDir
+  );
 };
 
 function detectSourceAt(dir: string, o: WalkOpts): string | undefined {
   const def = join(dir, ".foundry", "marbles");
-  if (existsSync(def) && !isRootDir(def, o)) {
+  if (existsSync(def) && !isMachineDir(def, o)) {
     return def;
   }
   const legacy = join(dir, "marbles.config.ts");
@@ -223,7 +232,8 @@ export function canonicalWorkspacePlacement(
   options?: {
     readonly exactSource?: boolean;
     readonly homeDir?: string;
-    readonly rootDir?: string;
+    readonly marblesDir?: string;
+    readonly workspacesDir?: string;
   }
 ): {
   readonly config: string | null;
@@ -237,7 +247,8 @@ export function canonicalWorkspacePlacement(
   const configPath = resolveSource(source, root ?? dirname(source));
   const canonicalConfigPath = canon(configPath);
   const config =
-    !isRootDir(canonicalConfigPath, o) && sourceFiles(configPath) !== undefined
+    !isMachineDir(canonicalConfigPath, o) &&
+    sourceFiles(configPath) !== undefined
       ? configPath
       : null;
   const derived = canon(
@@ -257,7 +268,7 @@ export function canonicalWorkspacePlacement(
       ? canon(toPrimary(wt, canonicalConfigPath))
       : configPath;
   const pCfg =
-    !isRootDir(pPath, o) && sourceFiles(pPath) !== undefined
+    !isMachineDir(pPath, o) && sourceFiles(pPath) !== undefined
       ? pPath
       : detectSourceAt(pRoot, o);
   if (config === null || pCfg !== undefined) {

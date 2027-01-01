@@ -46,5 +46,5 @@ export function nodeGitAt(
 }
 
 export function ensureWorktreeDir(path: string): void {
-  mkdirSync(path, { recursive: true });
+  mkdirSync(path, { mode: 0o700, recursive: true });
 }

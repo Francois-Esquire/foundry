@@ -7,8 +7,8 @@ import type { MarblesDatabase } from "~/database/open";
 import { initializeDatabase } from "~/database/open";
 import { marblesEventReceivers, marblesEvents } from "~/database/tables";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
-import { databasePath } from "~/layout";
 import type { MarblesEvent, MarblesEventData } from "~/lib/events/source";
+import { databasePath } from "~/paths";
 
 interface StoredEventSummary {
   readonly event: MarblesEvent;

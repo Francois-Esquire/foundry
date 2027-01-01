@@ -16,13 +16,18 @@ after exiting. Read-only commands report a version or protocol mismatch without
 stopping the running daemon. The CLI launches the packaged JavaScript daemon
 with Bun or Node.
 
-Everything lives under `$FOUNDRY_ROOT` (default `~/.foundry`):
+Everything lives under `$FOUNDRY_ROOT` (default `~/.foundry`), with each
+top-level directory individually overridable:
 
-- `marbles/marbles.db` stores workspace records, tasks, runs, sessions,
-  triggers, and provider settings.
-- `marbles/output/<runId>.jsonl` holds each run transcript.
-- `marbles/<workspace-id>/worktrees/` holds temporary Git worktrees.
-- `artifacts/` stores versioned artifact files.
+- `marbles/` (`MARBLES_DIR`) holds `marbles.db` (workspace records, tasks,
+  runs, sessions, triggers, and provider settings), `marbles.sock`,
+  `process.json`, `daemon.log`, `settings.json`, `locks/`,
+  `output/<runId>.jsonl` (run transcripts), and `accounts/`.
+- `workspaces/<workspace-id>/` (`FOUNDRY_WORKSPACES_DIR`) holds temporary Git
+  worktrees (`worktrees/`) and copy-on-write sandbox mounts (`cow-mounts/`).
+- `artifacts/<scope>/blobs/` (`FOUNDRY_ARTIFACTS_DIR`) stores versioned
+  artifact files.
+- `processes/` (`FOUNDRY_PROCESSES_DIR`) holds crash-recovery spawn records.
 
 ## Flags
 
