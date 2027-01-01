@@ -98,7 +98,7 @@ import {
 - **Inline skills:** use `skills.define({ manifest, files? })` or `skills.load().add({ manifest, files? })`.
 - **Providers:** import built-in plugins from `@foundry.sh/marbles/providers/<name>` (`vercel`, `gateway`, `pi`, `claude-code`, `codex`) and register them in `.foundry/marbles/index.ts` via `defineConfig({ providers: [...] })`. For a custom plugin, use `defineProvider` from `@foundry.sh/marbles/providers`.
 - Use the provider’s documented environment variable in examples and set `apiKey` to a custom variable name only when the user or workspace specifies one.
-- Select accounts with `plugin:id/model`. Set `apiKey` to the account’s key variable, or select a saved login with Claude Code’s `auth: "subscription"` or `oauthToken`, Codex’s `codexHome`, or Pi’s `agentDir`.
+- Select accounts with `plugin:id/model`. Set `apiKey` to the account’s key variable, or select a saved login with Claude Code’s `auth: "subscription"` (host runs; for persistent Claude sandboxes sign in once via `marbles providers login claude-code` or Setup/Settings) or `oauthToken` (for a `claude setup-token` token), Codex’s `codexHome`, or Pi’s `agentDir` (API-key entries for sandboxes).
 - Use `claude-code/sonnet` for the default Claude Code instance or `claude-code:<id>/sonnet` to select a configured instance by ID. The same syntax applies to every configured provider family.
 - **Programmatic hosts / stores / errors:** `Engine`, `Catalog`, `collectCatalog`, `defineWorkspace`, `moduleSource`, `Tasks`, `MemoryTaskStore`, `TaskError`, `CommandError`, and `PromptError` live on `@foundry.sh/marbles/lib`.
 

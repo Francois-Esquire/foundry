@@ -12,6 +12,7 @@ import { current } from "~/lib/runs/scope";
 import { sha256HexSync } from "~/lib/shared/hash";
 import { normalizePath, resolvePath } from "~/lib/shared/paths";
 
+export const AUTH_LABEL = "marbles.sandbox.auth";
 export const MOUNT_ACCESS_LABEL = "marbles.mount.access";
 export const PERSISTENT_ACCESS_LABEL = "marbles.persistent.access";
 export const PERSISTENT_KEY_LABEL = "marbles.persistent";
@@ -27,6 +28,11 @@ export interface MountDirs {
 interface ParsedRowMount {
   readonly access?: string;
   readonly id?: string;
+  readonly source?: {
+    readonly kind?: string;
+    readonly path?: string;
+  };
+  readonly target?: string;
 }
 
 export interface ParsedRowSpec {
@@ -191,6 +197,7 @@ export function persistentSpecHash(
     ("target" in sandbox ? sandbox.target : undefined) ?? WORKSPACE_TARGET;
   const spec = {
     access: resolvedAccess,
+    ...(sandbox.auth === undefined ? {} : { auth: sandbox.auth }),
     executable: "files" in sandbox ? false : (sandbox.executable ?? false),
     expose: sandbox.expose ?? [],
     files: "files" in sandbox ? sandbox.files : null,
@@ -240,7 +247,7 @@ function legacyRowMatchesSpec(
   parsed: ParsedRowSpec,
   sandbox: SandboxDefinition | SandboxSpec
 ): boolean {
-  if ("files" in sandbox) {
+  if ("files" in sandbox || sandbox.auth !== undefined) {
     return false;
   }
   const target = sandbox.target ?? WORKSPACE_TARGET;

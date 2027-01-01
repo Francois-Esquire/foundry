@@ -31,13 +31,33 @@ before running this example. It edits the mounted project and requires a
 working `bun test` command. Review the permission profile for your project.
 
 A sandbox session prepares the Linux CLI before its first turn. MicroSandbox
-consumes the base image directly. Claude Code and Codex use the selected provider
-instance's API key, or their subscription login when no key is configured.
-Pi uses the instance’s API key or resolves the selected model’s saved credential on the host.
+consumes the base image directly. For Claude Code, a sandbox supports API keys
+(`ANTHROPIC_API_KEY`), corporate bearer gateways (`ANTHROPIC_AUTH_TOKEN` +
+`ANTHROPIC_BASE_URL`), env-backed Bedrock or Microsoft Foundry routes
+(`CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_FOUNDRY`), allowlisted non-OAuth
+`env` entries from trusted user or enterprise `managed-settings.json`, explicit
+`claude setup-token` tokens (`oauthToken` / `CLAUDE_CODE_OAUTH_TOKEN`), or
+per-account persistent Claude sandbox sign-in under
+`~/.foundry/auth/claude-code/<account>/` (`marbles providers login claude-code`,
+supporting `--sso` and `--console`, or via Onboarding, Setup, or Settings,
+mounted only when the sandbox opts in with `auth: "claude-code"` or
+`"claude-code:<id>"` and network access). Marbles never reads the host Claude
+login (`.credentials.json` or Keychain), never copies host GCP ADC into
+sandboxes, and never reads untrusted repo `.claude/settings.json`. Codex uses
+the selected provider instance's API key, or its subscription login when no key
+is configured. Pi sandbox sessions use API keys and do not forward saved OAuth
+logins.
 A native CLI session can supply an explicit `apiKey`. A Claude Code session
-can instead supply the selected subscription’s `oauthToken`.
-Only the selected credential enters the sandbox process. Host login directories
-and subscription refresh credentials remain on the host. See
+can instead supply an explicit `oauthToken`.
+For API-key and setup-token sessions, only the selected credential enters the
+sandbox process and host login directories stay on the host. When a sandbox
+explicitly opts into `auth: "claude-code"` (or `"claude-code:<id>"`), only that
+account's `~/.foundry/auth/claude-code/<account>/` directory is bind-mounted
+read-write into that sandbox so Claude Code can refresh its own login (processes
+inside that sandbox can read that mounted directory, while your host login
+directory remains untouched). Use `network: "open"` (or allow Anthropic's OAuth
+refresh endpoint alongside `api.anthropic.com`) when pairing `auth: "claude-code"`
+with an allowlist. See
 [Named provider instances](/marbles/core/agents/providers#named-provider-instances).
 
 ```ts

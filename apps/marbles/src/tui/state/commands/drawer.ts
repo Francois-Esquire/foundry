@@ -266,6 +266,49 @@ export const DRAWER_COMMANDS: readonly Command[] = [
       settingsProviderEntries(context).length > 0,
   },
   {
+    help: "Sign in or sign out Claude Code for persistent sandboxes",
+    key: "l in Settings",
+    keys: ["l"],
+    label: "l sandbox auth",
+    run: (dashboard) => {
+      const change = dashboard.settings?.change;
+      const provider = selectedSettingsProvider(dashboard);
+      if (
+        change &&
+        provider?.kind === "configured" &&
+        provider.provider.plugin === "claude-code"
+      ) {
+        dashboard.act(() =>
+          change({
+            providerAction: {
+              id: provider.provider.id,
+              kind: provider.provider.sandboxSignedIn
+                ? "sandbox-logout"
+                : "sandbox-login",
+            },
+          })
+        );
+      }
+    },
+    section: "Settings",
+    when: (context) => {
+      if (
+        !(
+          onSettings(context) &&
+          activeSettingsScope(context) === "global" &&
+          context.settings?.change !== undefined
+        )
+      ) {
+        return false;
+      }
+      const selected = selectedSettingsProvider(context);
+      return (
+        selected?.kind === "configured" &&
+        selected.provider.plugin === "claude-code"
+      );
+    },
+  },
+  {
     help: "Toggle the workspace rail",
     key: "Shift+W in Settings",
     keys: (key) => workspaceShortcut(key, true),

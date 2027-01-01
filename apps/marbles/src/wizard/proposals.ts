@@ -23,6 +23,7 @@ export interface WizardEffects {
   ) => Promise<string>;
   readonly installSkill?: (scope: SetupScope) => Promise<string>;
   readonly launch?: (name: string, input?: JsonValue) => Promise<string>;
+  readonly loginClaudeSandbox?: (providerId?: string) => Promise<string>;
   readonly openSetup?: (section: SetupSection) => void;
 }
 
@@ -91,6 +92,8 @@ function effectFor(
       return bind(effects.installSkill, action.scope);
     case "run":
       return bind(effects.launch, action.name);
+    case "claude-sandbox-login":
+      return bind(effects.loginClaudeSandbox, action.providerId);
     case "open-setup": {
       const open = bind(effects.openSetup, action.section);
       return (
@@ -173,6 +176,25 @@ export function openSetup(
     explanation: `Opens the ${section} section of manual setup, where you choose what to change.`,
     id,
     title,
+  };
+}
+
+export function claudeSandboxLoginProposal(
+  id = "claude:sandbox-login",
+  providerId?: string
+): WizardProposal {
+  const authValue =
+    providerId && providerId !== "claude-code"
+      ? `claude-code:${providerId}`
+      : "claude-code";
+  return {
+    action: {
+      kind: "claude-sandbox-login",
+      ...(providerId === undefined ? {} : { providerId }),
+    },
+    explanation: `Runs Claude Code's own sign-in inside a sandbox once and stores credentials under ~/.foundry/auth/claude-code/. Pass auth: "${authValue}" on sandboxes that should use this login.`,
+    id,
+    title: "Sign in Claude Code for sandboxes (one-time)",
   };
 }
 

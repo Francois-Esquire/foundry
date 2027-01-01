@@ -191,6 +191,7 @@ describe("marbles providers CLI", () => {
           id: "claude-code",
           label: "Claude Code",
           plugin: "claude-code",
+          sandboxSignedIn: false,
           scope: "machine",
         },
         {
@@ -447,7 +448,7 @@ describe("marbles providers CLI", () => {
     });
 
     expect(() => parseArgs(["providers", "bogus"])).toThrow(
-      "providers takes list, setup [--yes], enable <id>, or disable <id>"
+      "providers takes list, setup [--yes], enable <id>, disable <id>, login [claude-code], or logout [claude-code]"
     );
     expect(() => parseArgs(["providers", "list", "--yes"])).toThrow(
       "--yes is only valid with setup"

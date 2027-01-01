@@ -34,9 +34,34 @@ interface ApiKeyAuth {
   readonly kind: "apiKey";
 }
 
+interface ClaudeApiKeyAuth extends ApiKeyAuth {
+  readonly baseURL?: string;
+  readonly customHeaders?: string;
+  readonly modelEnv?: Readonly<Record<string, string>>;
+}
+
+interface ClaudeBearerAuth {
+  readonly baseURL?: string;
+  readonly customHeaders?: string;
+  readonly kind: "bearer";
+  readonly modelEnv?: Readonly<Record<string, string>>;
+  readonly token: string;
+}
+
+interface ClaudeCloudAuth {
+  readonly env: Readonly<Record<string, string>>;
+  readonly kind: "cloud";
+  readonly provider: "bedrock" | "foundry";
+}
+
 interface ClaudeOauthAuth {
   readonly kind: "oauth";
   readonly token: string;
+}
+
+interface ClaudeSandboxLoginAuth {
+  readonly configDir: string;
+  readonly kind: "sandbox-login";
 }
 
 interface ChatgptAuth {
@@ -49,8 +74,11 @@ interface ChatgptAuth {
 
 interface SandboxAuthentication {
   readonly "claude-code":
-    | (ApiKeyAuth & { readonly baseURL?: string })
-    | ClaudeOauthAuth;
+    | ClaudeApiKeyAuth
+    | ClaudeBearerAuth
+    | ClaudeCloudAuth
+    | ClaudeOauthAuth
+    | ClaudeSandboxLoginAuth;
   readonly codex: ApiKeyAuth | ChatgptAuth;
   readonly pi: ApiKeyAuth;
 }
@@ -62,8 +90,11 @@ export interface SandboxAuthOptions {
   readonly apiKey?: string;
   readonly bin?: string;
   readonly env?: Readonly<Record<string, string>>;
+  readonly ignoreHostSettings?: boolean;
   readonly modelId?: string;
   readonly oauthToken?: string;
+  readonly providerInstanceId?: string;
+  readonly sandboxAuthDir?: string;
 }
 
 export type SandboxAuthenticator<H extends CliHarness = CliHarness> = (
@@ -225,15 +256,46 @@ export const CLI_HARNESSES: {
       packageName: `@anthropic-ai/claude-agent-sdk-linux-${NPM_ARCHITECTURE[architecture]}`,
       version: CLAUDE_SDK_VERSION,
     }),
-    env: (state, auth) => ({
-      CLAUDE_CONFIG_DIR: `${state}/${CLAUDE_STATE_DIR}`,
-      ...(auth.kind === "oauth"
-        ? { CLAUDE_CODE_OAUTH_TOKEN: auth.token }
-        : {
-            ANTHROPIC_API_KEY: auth.apiKey,
-            ...(auth.baseURL ? { ANTHROPIC_BASE_URL: auth.baseURL } : {}),
-          }),
-    }),
+    env: (state, auth): Record<string, string> => {
+      if (auth.kind === "sandbox-login") {
+        return {
+          CLAUDE_CONFIG_DIR: auth.configDir,
+        };
+      }
+      const configDir = `${state}/${CLAUDE_STATE_DIR}`;
+      if (auth.kind === "oauth") {
+        return {
+          CLAUDE_CODE_OAUTH_TOKEN: auth.token,
+          CLAUDE_CONFIG_DIR: configDir,
+        };
+      }
+      if (auth.kind === "bearer") {
+        return {
+          ...(auth.modelEnv ?? {}),
+          ANTHROPIC_AUTH_TOKEN: auth.token,
+          ...(auth.baseURL ? { ANTHROPIC_BASE_URL: auth.baseURL } : {}),
+          ...(auth.customHeaders
+            ? { ANTHROPIC_CUSTOM_HEADERS: auth.customHeaders }
+            : {}),
+          CLAUDE_CONFIG_DIR: configDir,
+        };
+      }
+      if (auth.kind === "cloud") {
+        return {
+          ...auth.env,
+          CLAUDE_CONFIG_DIR: configDir,
+        };
+      }
+      return {
+        ...(auth.modelEnv ?? {}),
+        ANTHROPIC_API_KEY: auth.apiKey,
+        ...(auth.baseURL ? { ANTHROPIC_BASE_URL: auth.baseURL } : {}),
+        ...(auth.customHeaders
+          ? { ANTHROPIC_CUSTOM_HEADERS: auth.customHeaders }
+          : {}),
+        CLAUDE_CONFIG_DIR: configDir,
+      };
+    },
     executor: {
       harness: "claude-code",
       model: "opus",
@@ -244,10 +306,27 @@ export const CLI_HARNESSES: {
       "ANTHROPIC_API_KEY",
       "ANTHROPIC_AUTH_TOKEN",
       "ANTHROPIC_BASE_URL",
+      "ANTHROPIC_BEDROCK_BASE_URL",
+      "ANTHROPIC_CUSTOM_HEADERS",
+      "ANTHROPIC_FOUNDRY_API_KEY",
+      "ANTHROPIC_FOUNDRY_BASE_URL",
+      "ANTHROPIC_FOUNDRY_RESOURCE",
+      "ANTHROPIC_VERTEX_BASE_URL",
+      "AWS_ACCESS_KEY_ID",
+      "AWS_BEARER_TOKEN_BEDROCK",
+      "AWS_DEFAULT_REGION",
+      "AWS_REGION",
+      "AWS_SECRET_ACCESS_KEY",
+      "AWS_SESSION_TOKEN",
       "CLAUDE_CODE_OAUTH_TOKEN",
+      "CLAUDE_CODE_SKIP_BEDROCK_AUTH",
+      "CLAUDE_CODE_SKIP_FOUNDRY_AUTH",
+      "CLAUDE_CODE_SKIP_VERTEX_AUTH",
       "CLAUDE_CODE_USE_BEDROCK",
       "CLAUDE_CODE_USE_VERTEX",
       "CLAUDE_CODE_USE_FOUNDRY",
+      "CLAUDE_CONFIG_DIR",
+      "GOOGLE_APPLICATION_CREDENTIALS",
       ...SANDBOX_SECURITY_ENVIRONMENT,
     ],
     stateDir: CLAUDE_STATE_DIR,

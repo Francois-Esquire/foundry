@@ -175,6 +175,7 @@ interface SandboxOptions
     | "secrets"
     | "workdir"
   > {
+  readonly auth?: string;
   readonly resources?: SandboxResources;
 }
 

@@ -20,6 +20,7 @@ type WizardAction =
       readonly kind: "ask-agent";
       readonly request: string;
     }
+  | { readonly kind: "claude-sandbox-login"; readonly providerId?: string }
   | { readonly kind: "open-setup"; readonly section: SetupSection }
   | { readonly kind: "manual"; readonly steps: readonly string[] };
 
