@@ -4,7 +4,7 @@ export const STARTER = {
 } as const;
 
 export const STARTER_GUIDE =
-  "https://francois-esquire.github.io/foundry/marbles/get-started/quickstart/";
+  "https://docs.foundry.sh/marbles/get-started/quickstart/";
 
 export interface SetupDraft {
   readonly instructions: string;

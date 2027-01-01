@@ -2,6 +2,9 @@
 import Guide from "../../components/notes/guide.astro";
 import {
   chapterName,
+  fieldNotesDescription,
+  fieldNotesMetaDescription,
+  headline,
   noteUrl,
   numberOf,
   publishedNotes,
@@ -10,8 +13,40 @@ import {
 
 const notes = await publishedNotes();
 const present = new Set(notes.map((note) => note.data.stage));
+const origin = Astro.site
+  ? Astro.site.toString().replace(/\/$/, "")
+  : "https://foundry.sh";
+
+const notesItemList = {
+  "@id": `${origin}/field-notes/#notes`,
+  "@type": "ItemList",
+  itemListElement: notes.map((entry, index) => ({
+    "@type": "ListItem",
+    description: entry.data.description,
+    name: headline(entry),
+    position: index + 1,
+    url: `${origin}${noteUrl(entry)}`,
+  })),
+  name: "Foundry Field Notes",
+  numberOfItems: notes.length,
+};
 ---
-<Guide>
+<Guide
+  title="Field Notes — Foundry"
+  description={fieldNotesMetaDescription}
+  lead={fieldNotesDescription}
+  headingLead="Field"
+  headingAccent="Notes"
+  ogImage="/og/field-notes.png"
+  ogImageAlt="Foundry Field Notes — A handbook for running AI coding agents locally without lowering your standards. An ink drawing of an open spiral notebook."
+  breadcrumbs={[
+    { href: "/", name: "Home" },
+    { href: "/field-notes/", name: "Field Notes" },
+  ]}
+  pageType="CollectionPage"
+  mainEntityId={`${origin}/field-notes/#notes`}
+  jsonLd={[notesItemList]}
+>
   <nav class="stage-jumps" slot="stages" aria-label="Parts of the guide">
     {Array.from(present, stage=><a href={`#${stage.toLowerCase()}`}>{stages[stage].name}</a>)}
   </nav>

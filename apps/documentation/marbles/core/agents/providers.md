@@ -1,6 +1,10 @@
 ---
-title: Providers
+title: Marbles Agent Providers
 description: Configure built-in CLI and API agent providers in Marbles, enable opt-in gateways, resolve model names, and write custom provider plugins.
+sidebar:
+  label: Providers
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 Choose a harness for each agent with its `provider` setting. You can also

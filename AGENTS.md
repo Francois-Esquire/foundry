@@ -19,6 +19,7 @@ commit bun.lock; do not use floating bunx downloads in scripts or CI.
 - `bun run lint:deps`: Sherif checks workspace manifests and dependency versions.
 - `bun run dead-code`: Knip analyzes the workspace graph. Add real entry points for dynamic loading; justify narrow exceptions rather than disabling whole rules.
 - `bun run plugins:sync`: sync packaged plugin skills under `plugins/chronicles` from `skills/` (checked by `plugins:check` in `validate`).
+- `bun run docs:stamp-dates --staged`: stamps `date` and `lastModified` frontmatter dates on staged docs pages under `apps/documentation/{marbles,prompts,research}/` (runs automatically in `.husky/pre-commit` so docs builds stay on shallow clones; set `date`/`lastModified` in frontmatter on new or edited docs pages).
 - `bun run rust`: run `rust:check` (`cargo fmt` + Clippy) and `rust:test` across the Cargo workspace under `crates/`.
 - `bun run build`, `test`, `test:coverage`, and `clean`: delegate to package scripts through Turbo.
 - `bun run test:watch` and `dev`: persistent, uncached tasks for local development.

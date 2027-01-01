@@ -13,3 +13,5 @@ These Latin WOFF2 files are the original Google Fonts responses used by the docu
 - [ibm-plex-mono-semibold.woff2](https://fonts.gstatic.com/s/ibmplexmono/v23/-F6qfjptAgt5VM-kVkqdyU8n3vAOwlBFgsAXHNk.woff2)
 - [inter-variable-italic.woff2](https://fonts.gstatic.com/s/inter/v21/UcC53FwrK3iLTcvneQg7Ca725JhhKnNqk6L5UUMbndwV.woff2)
 - [inter-variable.woff2](https://fonts.gstatic.com/s/inter/v21/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa1ZL7W0Q5nw.woff2)
+- [libre-baskerville-variable.woff2](https://fonts.gstatic.com/s/librebaskerville/v24/kmKnZrc3Hgbbcjq75U4uslyuy4kn0qNZaxMaC82U.woff2)
+- [libre-baskerville-variable-italic.woff2](https://fonts.gstatic.com/s/librebaskerville/v24/kmKWZrc3Hgbbcjq75U4uslyuy4kn0qNccR04_RUJeby2OU36SjNNlufweKgfqIc.woff2)

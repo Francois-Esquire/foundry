@@ -1,6 +1,10 @@
 ---
-title: One workflow, three ways
+title: One Marbles Workflow, Three Ways
 description: Run the exact same Marbles step definition from the CLI, an embedded TypeScript engine, and an MCP client without changing its code.
+sidebar:
+  label: One workflow, three ways
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 A Marbles definition does not depend on what launches it. This page runs one

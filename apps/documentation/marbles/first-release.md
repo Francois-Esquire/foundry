@@ -1,10 +1,12 @@
 ---
 title: Introducing Marbles
-description: Marbles runs local TypeScript automations from the command line. Combine steps, workflows, and coding agents, then add a monitor or schedule.
+description: Marbles runs local TypeScript automations from your CLI. Combine steps, workflows, and coding agents, then add monitors or schedules.
 seo:
   noindex: true
 sidebar:
   hidden: true
+date: 2026-11-12
+lastModified: 2027-01-01
 ---
 
 Marbles is a standalone CLI for local TypeScript automations. Define work

@@ -1,8 +1,10 @@
 ---
-title: Bundled libraries
+title: Marbles Bundled Libraries
 description: Explore the TypeScript libraries that Marbles bundles into its local workflow runtime and find the entry points available to your project.
 sidebar:
   label: Bundled libraries
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 Marbles bundles the Foundry libraries below. Import `@foundry.sh/marbles` to

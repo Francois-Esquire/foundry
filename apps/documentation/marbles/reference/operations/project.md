@@ -1,6 +1,10 @@
 ---
-title: Project structure
+title: Marbles Project Structure
 description: How Marbles discovers modules under .foundry/marbles/, resolves workspace roots, loads environment variables, and collects exports.
+sidebar:
+  label: Project structure
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 Marbles reads automation modules from `.foundry/marbles/` inside your project

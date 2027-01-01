@@ -1,6 +1,8 @@
 ---
 title: Build the morning report
 description: Define briefing priorities, record when you log off, gather updates across a fixed window, and save a morning report with source evidence.
+date: 2026-11-12
+lastModified: 2027-01-01
 ---
 
 ## Prerequisites

@@ -1,6 +1,10 @@
 ---
-title: CLI reference
+title: Marbles CLI Reference
 description: Reference for Marbles CLI flags, core and resource commands, background daemon state under $FOUNDRY_ROOT, and dashboard keybindings.
+sidebar:
+  label: CLI reference
+date: 2026-11-12
+lastModified: 2027-01-01
 ---
 
 One background Marbles process per machine hosts every attached workspace in a

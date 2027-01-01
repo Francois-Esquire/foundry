@@ -1,6 +1,10 @@
 ---
-title: Scan a workspace
-description: Learn what workspace declarations spyglass scan reads, each WebAssembly scan phase, where datasets are stored, atomic swaps, and error handling.
+title: Scan a Workspace with Spyglass
+description: Learn what spyglass scan reads, each WebAssembly scan phase, dataset storage layout, atomic swaps, and workspace error handling.
+sidebar:
+  label: Scan a workspace
+date: 2026-12-05
+lastModified: 2027-01-01
 ---
 
 ```sh

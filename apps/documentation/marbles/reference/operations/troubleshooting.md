@@ -1,6 +1,10 @@
 ---
-title: Troubleshooting
+title: Marbles Troubleshooting
 description: Diagnose common Marbles CLI installation, module discovery, schema input, schedule, monitor, agent, sandbox, replay, and lock issues.
+sidebar:
+  label: Troubleshooting
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 Start with `marbles --help`, then `marbles list` from the project root. `list`

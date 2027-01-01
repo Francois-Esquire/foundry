@@ -1,8 +1,10 @@
 ---
-title: Domains and CI checks
+title: Spyglass Domains & CI Checks
 description: Model workspace domains, write architecture rules in .foundry/spyglass/config.json, inspect lenses, and fail CI with spyglass check.
-seo:
-  title: Spyglass Domains and CI Checks
+sidebar:
+  label: Domains and CI checks
+date: 2026-12-05
+lastModified: 2027-01-01
 ---
 
 By default, Spyglass scans a workspace with zero configuration and reports what

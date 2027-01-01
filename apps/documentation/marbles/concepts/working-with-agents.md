@@ -1,8 +1,10 @@
 ---
-title: Working with agents
+title: Working with Agents in Marbles
 description: Follow a coding agent in the Marbles Feed, steer a running session, and use approval gates when a step needs a human decision.
 sidebar:
   label: Working with agents
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 Most teams working with coding agents end up stuck between two bad habits.

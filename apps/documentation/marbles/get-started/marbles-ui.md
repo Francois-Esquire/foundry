@@ -1,8 +1,10 @@
 ---
-title: Dashboard and approvals
+title: Marbles Dashboard & Approvals
 description: Monitor live runs in the Marbles terminal dashboard, inspect logs and agent turns, track usage, and answer approvals in the Feed.
 sidebar:
   label: Dashboard and approvals
+date: 2026-11-24
+lastModified: 2027-01-01
 ---
 
 An automation you cannot see is hard to trust. Run `marbles` from your project

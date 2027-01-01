@@ -1,6 +1,10 @@
 ---
-title: Approvals & questions
+title: Marbles Approvals & Questions
 description: Pause a Marbles run durably with run.ask.approval and run.ask.question, park state on disk, and wait for human input in the Feed.
+sidebar:
+  label: Approvals & questions
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 `run.ask` lets any step pause execution, park its state on disk, and wait for a

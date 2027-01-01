@@ -14,7 +14,7 @@ const REPO_ROOT = resolve(PACKAGE_ROOT, "../..");
 const SKILL_DIRECTORY = "skills/marbles";
 const SOURCE_SKILL = join(REPO_ROOT, SKILL_DIRECTORY);
 const TARGET_SKILL = join(PACKAGE_ROOT, SKILL_DIRECTORY);
-const DOCS_URL = "https://francois-esquire.github.io/foundry/marbles/";
+const DOCS_URL = "https://docs.foundry.sh/marbles/";
 
 const FRONTMATTER = /^---\n([\s\S]*?)\n---\n/;
 const INDENTED = /^\s+/;

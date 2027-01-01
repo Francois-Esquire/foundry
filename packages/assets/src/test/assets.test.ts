@@ -32,6 +32,7 @@ test("stage selected assets and refresh stale copies without touching other file
   ).toEqual(await readFile(assetPath(icons["apple-touch-icon.png"])));
   expect((await readdir(root)).sort()).toEqual([
     "apple-touch-icon.png",
+    "favicon.ico",
     "favicon.svg",
     "samples",
   ]);

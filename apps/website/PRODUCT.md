@@ -31,7 +31,7 @@ The Astro site builds static HTML. The scanner and homepage sky/pond scenes use 
 
 ## Capabilities and constraints
 
-Documentation lives in `apps/documentation/`, is built by Blume, and is deployed separately to `https://francois-esquire.github.io/foundry/` by the Deploy documentation workflow. Non-root Blume documentation URLs use no trailing slash.
+Documentation lives in `apps/documentation/`, is built by Blume, and is deployed separately to `https://docs.foundry.sh/` by the Deploy documentation workflow. Non-root Blume documentation URLs use no trailing slash.
 
 The user connected this app to Vercel: pushes deploy to `foundry.sh`. Changes to this website therefore become public through the configured Git deployment.
 

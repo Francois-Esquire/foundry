@@ -3,7 +3,16 @@ import Arrow from "../components/arrow.astro";
 import SiteLayout from "../layouts/site-layout.astro";
 import { site, spyglassArt, worksArt } from "../site";
 ---
-<SiteLayout title="Research — Foundry" description="Explore Works, a playground for sandboxed desktop apps, and Spyglass, a map for TypeScript workspaces.">
+<SiteLayout
+  title="Research — Foundry"
+  description="Explore Works, a playground for sandboxed desktop apps, and Spyglass, a map for TypeScript workspaces."
+  ogImage="/og/research.png"
+  ogImageAlt="Foundry Research — Works, a playground for sandboxed desktop apps, and Spyglass, an interactive map for TypeScript workspaces."
+  breadcrumbs={[
+    { href: "/", name: "Home" },
+    { href: "/research/", name: "Research" },
+  ]}
+>
   <article class="wrap product-page">
     <header class="product-heading">
       <div>
@@ -11,17 +20,17 @@ import { site, spyglassArt, worksArt } from "../site";
         <p class="product-page-intro">What if you could take apart an app while using it? Could a map help you navigate an unfamiliar codebase?</p>
         <a class="text-link" href={`${site.docs}research`}>Read the research docs <Arrow /></a>
       </div>
-      <img src="/art/glider.webp" alt="" width="1650" height="1100" />
+      <img src="/art/glider.webp" alt="An ink drawing of a balsa-wood toy glider soaring through the air." width="1650" height="1100" />
     </header>
     <div class="experiments">
       <section>
-        <img {...worksArt} alt="" />
+        <img {...worksArt} alt="An ink drawing of a wooden sandbox with a pail and spade." />
         <h2>Works</h2>
         <p>Works is a playground for building desktop apps. Its embedded Marbles engine runs an agent on a sandboxed copy of your draft so you can review the changes.</p>
         <a class="text-link" href="/works/">Explore Works <Arrow /></a>
       </section>
       <section id="spyglass">
-        <img {...spyglassArt} alt="" />
+        <img {...spyglassArt} alt="An ink drawing of a brass spyglass resting on a folded map." />
         <h2>Spyglass</h2>
         <p>Turn a TypeScript workspace into a chain of islands. Start with Foundry’s map or draw one from your own repository.</p>
         <a class="text-link" href="/spyglass/">Explore Spyglass <Arrow /></a>

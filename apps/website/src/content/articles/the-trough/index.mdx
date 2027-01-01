@@ -54,7 +54,7 @@ The reserve is the point. A budget with no floor gets spent on whatever was queu
 
 <Snippet passage source={source} start="const floor" end="}" />
 
-It walks your providers in order of preference. For each one it asks **[`models`](https://francois-esquire.github.io/foundry/marbles/core/agents/models-and-usage)** whether the provider can serve a request right now, and asks **[`usage`](https://francois-esquire.github.io/foundry/marbles/core/agents/models-and-usage)** what share of the weekly allowance remains. The first provider with more than a fifth left wins, and a provider whose reading fails is skipped. Neither question sends a model request.
+It walks your providers in order of preference. For each one it asks **[`models`](https://docs.foundry.sh/marbles/core/agents/models-and-usage)** whether the provider can serve a request right now, and asks **[`usage`](https://docs.foundry.sh/marbles/core/agents/models-and-usage)** what share of the weekly allowance remains. The first provider with more than a fifth left wins, and a provider whose reading fails is skipped. Neither question sends a model request.
 
 <MarginNote label="No reading" side="left">
   Usage readings can lag, and some setups report none. This function treats a missing reading as "don't use it." Decide that on purpose for your own setup.
@@ -92,6 +92,6 @@ Then open `change.ts` and use `routedBuilder` in place of `builder`. When the tr
 
 Don't route to save money on the step that most needs to be good. If one provider builds better in your repository, pin it for the build and let the reviewers move. A cheaper builder that needs three attempts costs more than a dearer one that needs one.
 
-Subscription headroom covers signed in CLIs. For API billing, or a spending cap shared by a team, you register your own reader and check dollars instead of shares. [Budgets and routing](https://francois-esquire.github.io/foundry/marbles/concepts/budgets-and-routing) in the docs shows how.
+Subscription headroom covers signed in CLIs. For API billing, or a spending cap shared by a team, you register your own reader and check dollars instead of shares. [Budgets and routing](https://docs.foundry.sh/marbles/concepts/budgets-and-routing) in the docs shows how.
 
 And keep the floor boring. A fifth is a guess. Change it after a week in which you either ran dry or ended with half the allowance unspent.

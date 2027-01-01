@@ -1,6 +1,10 @@
 ---
-title: Modules & samples
-description: Inspect the files behind a Works Module, build an immutable release in a sandbox, and explore the Documents and Sheets examples in the repository.
+title: Works Modules & Samples
+description: Inspect a Works Module's files, build an immutable release in a sandbox, and explore the Documents and Sheets examples in Foundry.
+sidebar:
+  label: Modules & samples
+date: 2026-12-05
+lastModified: 2027-01-01
 ---
 
 In Foundry Works, every application capability is packaged as an Artifact-backed **Module** managed through `@foundry/modules`.

@@ -156,7 +156,7 @@ push to `main` only after it lands.
 
 ## Documentation
 
-The [documentation site](https://francois-esquire.github.io/foundry/) is hosted
+The [documentation site](https://docs.foundry.sh/) is hosted
 on this repository's GitHub Pages. Its source lives in
 [apps/documentation/marbles](apps/documentation/marbles/index.md),
 [apps/documentation/prompts](apps/documentation/prompts/index.md),
@@ -190,10 +190,12 @@ dispatch from `main`. Its **Build Pages artifact** job checks and builds `apps/d
 **Publish Pages** deploys that exact artifact using the `github-pages` environment
 and Pages/OIDC permissions. It does not rerun repository or package checks.
 
-Blume's deployment base is `/foundry`, matching the GitHub project site. Author
-internal documentation links without that prefix; Blume applies it to routes,
-assets, search, and canonical URLs. A local `docs:build` produces the site but
-does not deploy it. GitHub Pages must use GitHub Actions as its publishing source.
+Blume builds the site for `https://docs.foundry.sh`. Author internal
+documentation links as root-relative paths (such as
+`/marbles/get-started/quickstart`); Blume applies the configured site origin to
+routes, assets, search, and canonical URLs. A local `docs:build` produces the
+site but does not deploy it. GitHub Pages must use GitHub Actions as its
+publishing source.
 
 ## Releases and publishing
 

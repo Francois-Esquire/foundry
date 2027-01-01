@@ -1,8 +1,10 @@
 ---
-title: Call from your coding agent
+title: Call Marbles from Your Agent
 description: Connect Claude Code, Codex, OpenCode, or another MCP client to Marbles so your agent can dispatch named workflows and manage tasks.
 sidebar:
   label: Call from your coding agent
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 Once a routine is exported as a named workflow in `.foundry/marbles/`, you do

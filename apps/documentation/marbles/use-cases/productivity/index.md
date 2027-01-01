@@ -1,8 +1,10 @@
 ---
-title: Productivity
-description: Build a local Marbles productivity workflow that gathers overnight team updates, highlights decisions needing you, and saves a morning briefing.
+title: Marbles Morning Briefing
+description: Build a local Marbles workflow that gathers overnight team updates, flags decisions needing you, and saves a morning briefing.
 sidebar:
   label: The morning briefing
+date: 2026-11-12
+lastModified: 2027-01-01
 ---
 
 You finish work in New York while colleagues in Singapore and London are

@@ -40,23 +40,23 @@ The `button-draft` step reads the accepted button, applies the change and measur
 
 The brief asks for a contrast ratio of at least 4.5 to 1, the WCAG AA level for normal text. That is arithmetic, so code does it. A change that falls short stops here, before the step saves anything or anyone calls a model.
 
-A change that passes becomes a new version of an **[artifact](https://francois-esquire.github.io/foundry/marbles/core/artifacts)**. Each write to a declared artifact makes a new version and keeps the earlier ones. This version holds both pictures and a `change.json` with the reason and the measured ratio. Passing the version record to **[`feed.post`](https://francois-esquire.github.io/foundry/marbles/core/runtime/feed)** links that exact version from the Feed, whatever the artifact holds later.
+A change that passes becomes a new version of an **[artifact](https://docs.foundry.sh/marbles/core/artifacts)**. Each write to a declared artifact makes a new version and keeps the earlier ones. This version holds both pictures and a `change.json` with the reason and the measured ratio. Passing the version record to **[`feed.post`](https://docs.foundry.sh/marbles/core/runtime/feed)** links that exact version from the Feed, whatever the artifact holds later.
 
 ## A critique code can check
 
-The model gets the question arithmetic can't answer. Is the button still the first thing a person finds on the card? An **[agent](https://francois-esquire.github.io/foundry/marbles/core/agents)** reads the brief, the reason and the SVG of both versions, and answers in a [schema](https://francois-esquire.github.io/foundry/marbles/core/agents#structured-output).
+The model gets the question arithmetic can't answer. Is the button still the first thing a person finds on the card? An **[agent](https://docs.foundry.sh/marbles/core/agents)** reads the brief, the reason and the SVG of both versions, and answers in a [schema](https://docs.foundry.sh/marbles/core/agents#structured-output).
 
 <Snippet passage source={source} start="const review" end="  });" />
 
 The agent has to quote the sentence of the brief it judged against, and code looks the quote up. A critique built on a requirement the brief never stated fails the run. It can still misjudge the button, which is why it doesn't decide.
 
-`button-decide` puts the critic's verdict in a **[`run.ask.approval`](https://francois-esquire.github.io/foundry/marbles/core/runtime/approvals)** request that names the draft by its version ID. After a yes, it checks that the accepted button hasn't moved since the draft. If someone accepted another change in between, approving this one would quietly undo it, and two variables would have changed after all.
+`button-decide` puts the critic's verdict in a **[`run.ask.approval`](https://docs.foundry.sh/marbles/core/runtime/approvals)** request that names the draft by its version ID. After a yes, it checks that the accepted button hasn't moved since the draft. If someone accepted another change in between, approving this one would quietly undo it, and two variables would have changed after all.
 
-That check only holds if two approvals can't run it at the same moment. The workflow runs in a **[pool](https://francois-esquire.github.io/foundry/marbles/core/configuration#concurrency-pools)** of one, so a second approved draft waits while the first reads and writes. A run waiting for your answer gives up its place in the pool, so other drafts can still reach you for review.
+That check only holds if two approvals can't run it at the same moment. The workflow runs in a **[pool](https://docs.foundry.sh/marbles/core/configuration#concurrency-pools)** of one, so a second approved draft waits while the first reads and writes. A run waiting for your answer gives up its place in the pool, so other drafts can still reach you for review.
 
 ## Change one token
 
-Configure a [provider](https://francois-esquire.github.io/foundry/marbles/get-started/installation#install-a-provider-adapter) and declare the pool in `.foundry/marbles/index.ts`. If that file already has pools, add `button: 1` to them.
+Configure a [provider](https://docs.foundry.sh/marbles/get-started/installation#install-a-provider-adapter) and declare the pool in `.foundry/marbles/index.ts`. If that file already has pools, add `button: 1` to them.
 
 <InkCode code={'import { defineConfig } from "@foundry.sh/marbles";\n\nexport default defineConfig({\n  pools: { button: 1 },\n});'} />
 
@@ -107,4 +107,4 @@ Some variables do move together. When each step stands on its own, take them in 
 
 A contrast ratio and a model's critique are not the same evidence as watching someone use the screen. A picture shows that pixels changed. It can't show that the new version is easier to use. For a real component, swap `render` for the screenshot tool your project already uses, and keep a person looking at the running product before anything ships.
 
-The [design lifecycle](https://francois-esquire.github.io/foundry/marbles/use-cases/design) recipe is the longer version, from [brief and wireframes](https://francois-esquire.github.io/foundry/marbles/use-cases/design/wireframes) through [adjusting one lever at a time](https://francois-esquire.github.io/foundry/marbles/use-cases/design/iterate) to [building and reviewing](https://francois-esquire.github.io/foundry/marbles/use-cases/design/deliver) what was accepted. For whole components, the [component factory](https://francois-esquire.github.io/foundry/marbles/use-cases/component-factory) gates each one on tests, visual, accessibility and token checks before a person reviews it. The [primitives map](https://francois-esquire.github.io/foundry/marbles/primitives) lists every part used here.
+The [design lifecycle](https://docs.foundry.sh/marbles/use-cases/design) recipe is the longer version, from [brief and wireframes](https://docs.foundry.sh/marbles/use-cases/design/wireframes) through [adjusting one lever at a time](https://docs.foundry.sh/marbles/use-cases/design/iterate) to [building and reviewing](https://docs.foundry.sh/marbles/use-cases/design/deliver) what was accepted. For whole components, the [component factory](https://docs.foundry.sh/marbles/use-cases/component-factory) gates each one on tests, visual, accessibility and token checks before a person reviews it. The [primitives map](https://docs.foundry.sh/marbles/primitives) lists every part used here.

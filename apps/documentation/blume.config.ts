@@ -1,6 +1,7 @@
 import { assetPath, assetsIn } from "@foundry/assets/node";
 import { promptGrammar, typescriptInjection } from "@foundry/prompts/grammar";
 import { defineConfig } from "blume";
+import { vercel } from "blume/deploy";
 import javascript from "shiki/langs/javascript.mjs";
 import jsx from "shiki/langs/jsx.mjs";
 import tsx from "shiki/langs/tsx.mjs";
@@ -17,7 +18,7 @@ const inter = {
   ],
 };
 
-const siteUrl = "https://francois-esquire.github.io/foundry";
+const siteUrl = "https://docs.foundry.sh";
 
 export default defineConfig({
   agents: {
@@ -27,19 +28,78 @@ export default defineConfig({
         "api:docs": [
           "fetch a Foundry or Marbles documentation page as JSON",
           "list every page in the Foundry documentation",
+          "get the Foundry documentation navigation tree",
         ],
         "docs:llms-txt": [
           "what can I run locally with Marbles",
           "how to write TypeScript workflows for coding agents with Marbles",
           "overview of Foundry Research projects Works and Spyglass",
         ],
+        "mcp:foundry-docs": [
+          "search Foundry Marbles, Prompts, Works, and Spyglass documentation via MCP",
+          "fetch a Marbles workflow guide or API reference page as Markdown",
+          "list documentation pages for Foundry coding agent tools",
+        ],
+        "skill:architecture": [
+          "choose module boundaries, runtime seams, and data shapes in architecture.md",
+          "document technical ownership and structures before writing specs",
+        ],
+        "skill:audit": [
+          "run an independent adversarial review of an implementation or plan",
+          "audit claimed verification proof across audit, suggest, and re-audit passes",
+        ],
+        "skill:documentation": [
+          "write evidence-led package documentation, glossaries, and architecture guides",
+          "document a bounded code slice directly from verified source files",
+        ],
         "skill:foundry": [
           "write portable prompts with skill and file references across coding agents",
           "configure Marbles workflows, agents, monitors, schedules, and approvals",
+          "find setup guides for Works and Spyglass in Foundry Research",
+        ],
+        "skill:implementation": [
+          "implement an accepted specification in vertical behavior slices",
+          "validate changes and prepare a structured review handoff",
         ],
         "skill:marbles": [
           "author .foundry/marbles/ TypeScript workflows with @foundry.sh/marbles",
           "debug Marbles steps, monitors, observers, and approvals",
+        ],
+        "skill:modeling": [
+          "build a technology-neutral domain ontology and behavioral model in model.md",
+          "map entities, invariants, and state transitions before choosing implementation",
+        ],
+        "skill:plan": [
+          "turn accepted specifications into a sequenced implementation plan and step files",
+          "break a feature spec into vertical, independently verifiable work units",
+        ],
+        "skill:prototype": [
+          "design a bounded technical spike to test an uncertainty cheaply",
+          "record empirical spike findings in prototype.md",
+        ],
+        "skill:requirements": [
+          "capture and resolve natural-language requirements into requirements.md",
+          "clarify scope, constraints, and non-goals before modeling",
+        ],
+        "skill:research": [
+          "investigate a bounded factual or empirical codebase question with citations",
+          "write traceable evidence into research.md",
+        ],
+        "skill:specification": [
+          "define caller-first public contracts and observable acceptance criteria",
+          "author specification.md and numbered spec files for a feature",
+        ],
+        "skill:test-discipline": [
+          "write interface-level Vitest suites with clear test folder layout and helpers",
+          "avoid brittle mock-heavy unit tests in favor of real-usage harnesses",
+        ],
+        "skill:vibe-check": [
+          "pause long-running agent work to verify intent, progress, and assumptions",
+          "surface open risks and next steps before continuing an implementation",
+        ],
+        "skill:visualization": [
+          "render established architecture or findings as a self-contained HTML overview",
+          "generate a clear Markdown diagram from verified project artifacts",
         ],
       },
     },
@@ -52,6 +112,12 @@ export default defineConfig({
       details:
         "Write workflows in `.foundry/marbles/` with `@foundry.sh/marbles`. Run one with `marbles trigger <name>` or use the local daemon for schedules and file monitors. Marbles exports the `prompt` tag for skill, file, and agent references across providers. In Foundry Research, Works runs sandboxed desktop Modules from a checkout. `@foundry.sh/spyglass` scans TypeScript workspaces and opens a local map. Install the Marbles authoring skill with `npx skills add Francois-Esquire/foundry --skill marbles`.",
       enabled: true,
+    },
+    mcp: {
+      enabled: true,
+      instructions:
+        "Search and read the Foundry documentation covering Marbles (local TypeScript workflows for coding agents), portable Prompts, and Foundry Research (Works and Spyglass).",
+      name: "Foundry Docs",
     },
     skills: "../../skills",
     webmcp: true,
@@ -67,12 +133,9 @@ export default defineConfig({
     ],
     root: ".",
   },
-  deployment: {
-    base: "/foundry",
-    site: "https://francois-esquire.github.io",
-  },
+  deployment: vercel({ site: siteUrl }),
   description:
-    "Write local TypeScript workflows with Marbles, use portable prompts across coding agents, and explore Works and Spyglass in Foundry Research.",
+    "Local TypeScript workflows with Marbles, portable prompts across coding agents, and Works and Spyglass in Foundry Research.",
   github: {
     dir: "apps/documentation",
     owner: "Francois-Esquire",
@@ -113,6 +176,7 @@ export default defineConfig({
       name: "foundry:shared-docs",
     },
   ],
+  lastModified: "frontmatter",
   logo: "/foundry.svg",
   navigation: {
     actions: [{ href: "https://foundry.sh", label: "foundry.sh" }],
@@ -529,11 +593,31 @@ export default defineConfig({
     },
   ],
   seo: {
-    og: { logo: "/favicon.svg" },
+    jsonLd: {
+      author: { "@id": "https://foundry.sh/#organization" },
+      organizationId: "https://foundry.sh/#organization",
+    },
+    og: {
+      logo: "/og-logo.svg",
+      palette: {
+        accent: "#203e58",
+        background: "#f4f1ea",
+        border: "#d8d1c2",
+        foreground: "#1c1a17",
+        muted: "#544f48",
+      },
+      site: "docs.foundry.sh",
+      titles: {
+        "/": "Foundry Documentation",
+      },
+    },
     organization: {
-      logo: `${siteUrl}/foundry.png`,
+      logo: "https://foundry.sh/foundry.png",
       name: "Foundry",
-      sameAs: ["https://github.com/Francois-Esquire/foundry"],
+      sameAs: [
+        "https://github.com/Francois-Esquire/foundry",
+        "https://docs.foundry.sh",
+      ],
       url: "https://foundry.sh",
     },
     robots: true,

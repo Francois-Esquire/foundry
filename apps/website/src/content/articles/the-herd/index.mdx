@@ -65,7 +65,7 @@ A run can also fail before it reaches a verdict. The provider isn't signed in, o
 
 ## Two limits
 
-The first limit is a **[pool](https://francois-esquire.github.io/foundry/marbles/core/configuration#concurrency-pools)**. It caps how many `ranch` runs execute at the same moment. Add it to `.foundry/marbles/index.ts`.
+The first limit is a **[pool](https://docs.foundry.sh/marbles/core/configuration#concurrency-pools)**. It caps how many `ranch` runs execute at the same moment. Add it to `.foundry/marbles/index.ts`.
 
 <InkCode code={'import { defineConfig } from "@foundry.sh/marbles";\n\nexport default defineConfig({\n  pools: { builds: 2 },\n});'} />
 
@@ -106,8 +106,8 @@ When a change comes through clean, the approval shows up in the dashboard Feed. 
 
 Builders on this ranch never share a checkout, and they don't talk to each other. Each task has its own branch and its own worktree. They coordinate through tasks, which is slower than chatter and much easier to audit.
 
-That holds while tasks are independent. Two tasks that edit the same file will both pass on their own and then conflict at the gate. When you can see that coming, file the second task with a dependency on the first, and it won't be ready until the first is complete. The [tasks reference](https://francois-esquire.github.io/foundry/marbles/core/tasks) covers dependencies.
+That holds while tasks are independent. Two tasks that edit the same file will both pass on their own and then conflict at the gate. When you can see that coming, file the second task with a dependency on the first, and it won't be ready until the first is complete. The [tasks reference](https://docs.foundry.sh/marbles/core/tasks) covers dependencies.
 
 Don't raise the pool to clear a backlog. A backlog at the gate means you are the constraint, and more builders make it longer. Either the changes are too big to read quickly, or the checks are letting through things you then have to catch by eye. Fix whichever it is.
 
-The docs build the same loop out from a GitHub issue to a pull request in [Software Factory](https://francois-esquire.github.io/foundry/marbles/use-cases/software-factory).
+The docs build the same loop out from a GitHub issue to a pull request in [Software Factory](https://docs.foundry.sh/marbles/use-cases/software-factory).

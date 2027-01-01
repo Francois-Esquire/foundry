@@ -1,3 +1,4 @@
 #!/bin/sh
 
+bun run docs:stamp-dates --staged
 bun run check --staged

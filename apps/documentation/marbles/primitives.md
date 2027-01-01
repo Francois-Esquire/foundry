@@ -1,6 +1,10 @@
 ---
-title: Primitives
+title: Marbles Primitives
 description: The building blocks of @foundry.sh/marbles, grouped by job, with what each one is for, when to use it, and how it fits with the rest.
+sidebar:
+  label: Primitives
+date: 2026-12-29
+lastModified: 2027-01-01
 ---
 
 Marbles has a small set of primitives. Each one does one job, and an

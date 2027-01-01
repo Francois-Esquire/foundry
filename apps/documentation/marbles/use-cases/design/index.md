@@ -1,8 +1,10 @@
 ---
-title: Design
-description: Use Marbles to guide a product design lifecycle from initial brief and wireframes through prototype iterations, handoff, and review evidence.
+title: Design Lifecycle in Marbles
+description: Guide a product design lifecycle in Marbles from brief and wireframes through prototype iterations, handoff, and review evidence.
 sidebar:
   label: The lifecycle
+date: 2026-11-12
+lastModified: 2027-01-01
 ---
 
 Start with the task a person needs to complete. Keep that task visible while

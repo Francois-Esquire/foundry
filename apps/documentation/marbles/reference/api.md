@@ -1,6 +1,10 @@
 ---
-title: API reference
+title: Marbles API Reference
 description: Complete authoring reference for @foundry.sh/marbles, organized by the eight Core pillars plus provider and library subpaths.
+sidebar:
+  label: API reference
+date: 2026-11-12
+lastModified: 2027-01-01
 ---
 
 Use this page to look up exact signatures, options, and return shapes for

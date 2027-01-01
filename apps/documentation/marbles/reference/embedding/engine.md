@@ -1,6 +1,10 @@
 ---
-title: Embedding the engine
+title: Embedding the Marbles Engine
 description: Embed Engine from @foundry.sh/marbles/lib in a Bun application with explicit stores, registered definitions, tasks, and lifecycle control.
+sidebar:
+  label: Embedding the engine
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 Embed `Engine` from `@foundry.sh/marbles/lib` when a Bun application needs to

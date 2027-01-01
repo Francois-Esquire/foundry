@@ -1,8 +1,10 @@
 ---
-title: Marbles
+title: Foundry Marbles
 description: Build durable TypeScript workflows with commands and coding agents. Isolate edits in a sandbox and pause a run for approval.
 sidebar:
   label: Introduction
+date: 2026-11-12
+lastModified: 2027-01-01
 ---
 
 Before you push, you run lint and tests, ask an agent to read the diff,
@@ -116,3 +118,25 @@ automations.
 
 To build, test, or maintain Marbles from source, see
 [Contributing](/marbles/contributing).
+
+## Frequently asked questions
+
+### Is Marbles free and open source?
+
+Yes. `@foundry.sh/marbles` is MIT-licensed and free to run locally. You only pay for any coding-agent subscriptions or model API keys you connect, and deterministic shell steps require no model credentials at all.
+
+### Does Marbles send my code or workflow state to a cloud service?
+
+No. Marbles is local-first: definitions live in `.foundry/marbles/` inside your repository, and run history, SQLite state, and artifacts stay on your machine under `$FOUNDRY_ROOT`. Code is only sent to the coding-agent harnesses or model providers you explicitly invoke.
+
+### Which coding agents and runtimes are supported?
+
+Marbles works with Claude Code, Codex, Pi, OpenCode, Antigravity, Hermes, Grok Build, and direct API models through AI SDK gateways. Headless CLI commands and embedded engines run on Node.js or Bun, while the interactive terminal dashboard (Control Room) requires Bun.
+
+### How is Marbles different from CI pipelines or ad-hoc agent scripts?
+
+Marbles executes durable TypeScript workflows locally with `durable()` step memoization, Git worktree and container sandbox isolation, quota-aware model routing, and `run.ask.approval` gates. Runs survive restarts, replay safely, and pause cleanly when a step needs a human decision.
+
+### Can I trigger Marbles workflows from inside Claude Code or Codex?
+
+Yes. Run `marbles mcp` to serve your workspace over STDIO MCP so any compatible coding agent can inspect definitions, enqueue workflows, follow run status, and manage the local task backlog.

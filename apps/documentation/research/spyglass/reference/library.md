@@ -1,6 +1,10 @@
 ---
-title: Library
-description: "Programmatic API reference for @foundry.sh/spyglass: scan, serve, and exportViewer functions, options, progress events, errors, and exported types."
+title: Spyglass Library API
+description: "Programmatic API reference for @foundry.sh/spyglass: scan, serve, exportViewer, options, progress events, errors, and types."
+sidebar:
+  label: Library
+date: 2026-12-05
+lastModified: 2027-01-01
 ---
 
 The CLI's scans, local server, and static viewer export, called from code. A

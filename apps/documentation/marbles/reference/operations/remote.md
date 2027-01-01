@@ -1,6 +1,10 @@
 ---
-title: Remote execution
+title: Marbles Remote Execution
 description: Prepare and run Marbles on a remote machine with local state and credentials, and understand the current single-host operational boundary.
+sidebar:
+  label: Remote execution
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 Marbles can run on another machine as a CLI process with its own project,

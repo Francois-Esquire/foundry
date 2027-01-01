@@ -24,9 +24,9 @@ This note adds a single agent to the ranch. It runs only when a check has failed
 
 ## An answer code can read
 
-An **[agent](https://francois-esquire.github.io/foundry/marbles/core/agents)** pairs a prompt with whichever coding harness you have configured. By default it replies in prose, and prose is a dead end for a workflow. The next step can't branch on a paragraph.
+An **[agent](https://docs.foundry.sh/marbles/core/agents)** pairs a prompt with whichever coding harness you have configured. By default it replies in prose, and prose is a dead end for a workflow. The next step can't branch on a paragraph.
 
-So ask for a shape. Pass a `zod` schema as `output` and the reply comes back [validated and typed](https://francois-esquire.github.io/foundry/marbles/core/agents#structured-output).
+So ask for a shape. Pass a `zod` schema as `output` and the reply comes back [validated and typed](https://docs.foundry.sh/marbles/core/agents#structured-output).
 
 <Snippet passage source={source} start="const cause" end="});" />
 
@@ -36,7 +36,7 @@ That is what the `quote` field is for. The agent has to quote the line of output
 
 ## Explain a failed check
 
-Configure a [provider](https://francois-esquire.github.io/foundry/marbles/get-started/installation#install-a-provider-adapter), then save this beside `checks.ts` as `.foundry/marbles/explain.ts`.
+Configure a [provider](https://docs.foundry.sh/marbles/get-started/installation#install-a-provider-adapter), then save this beside `checks.ts` as `.foundry/marbles/explain.ts`.
 
 <Snippet source={source} download="explain.ts" />
 
@@ -60,7 +60,7 @@ Now break a test and run it again. This time the agent gets the failure log and 
 
 Give an agent a job you could do yourself, at least at first. If you can't tell a good explanation from a bad one, you can't tell whether the agent is helping.
 
-When an answer disappoints you, change one thing at a time. [`extend`](https://francois-esquire.github.io/foundry/marbles/core/agents#choose-or-change-the-route-with-extend) copies an agent onto another harness and keeps the prompt fixed, so you learn which change made the difference.
+When an answer disappoints you, change one thing at a time. [`extend`](https://docs.foundry.sh/marbles/core/agents#choose-or-change-the-route-with-extend) copies an agent onto another harness and keeps the prompt fixed, so you learn which change made the difference.
 
 <InkCode code={`const onCodex = reader.extend({ provider: "codex" });`} />
 

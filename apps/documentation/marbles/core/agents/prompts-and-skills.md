@@ -1,6 +1,10 @@
 ---
-title: Prompts & skills
-description: Write portable prompts for every Marbles harness and load reusable skills from your project or TypeScript.
+title: Marbles Prompts & Skills
+description: Write portable prompts for every Marbles coding harness and load reusable skills from your project, workspace, or TypeScript.
+sidebar:
+  label: Prompts & skills
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 A skill holds instructions your team reuses. A [prompt](/prompts) can refer to

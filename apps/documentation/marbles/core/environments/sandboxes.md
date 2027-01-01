@@ -1,6 +1,10 @@
 ---
-title: Sandboxes
-description: Run commands and agent sessions inside isolated containers with Marbles sandbox, configuring mounts, seed files, lifetime, and exit checks.
+title: Marbles Sandboxes
+description: Run commands and agent sessions in isolated containers with Marbles sandbox, configuring mounts, seed files, lifetime, and checks.
+sidebar:
+  label: Sandboxes
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 `sandbox` runs commands and agent sessions inside an isolated container, backed

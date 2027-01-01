@@ -1,8 +1,10 @@
 ---
-title: Triggers
+title: Marbles Triggers
 description: Start Marbles workflows on a schedule, monitor files and HTTP sources for changes, or use an observer to respond to workspace events.
 sidebar:
   label: Overview
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 Triggers are how behavior happens without you typing a command. Marbles gives
