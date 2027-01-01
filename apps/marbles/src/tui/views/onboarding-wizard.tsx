@@ -1,5 +1,6 @@
 import { useKeyboard } from "@opentui/react";
 import { useCallback, useMemo, useState } from "react";
+import { ClaudeSandboxLoginDialog } from "~/components/blocks/claude-login-dialog";
 import { QuitDialog } from "~/components/blocks/quit-dialog";
 import { SetupFlow } from "~/components/layouts/setup-flow";
 import { theme } from "~/components/ui/theme";
@@ -29,6 +30,11 @@ export function OnboardingWizardView({
 }) {
   const [snapshot, setSnapshot] = useState(initialSnapshot);
   const [manual, setManual] = useState<{ readonly section?: SetupSection }>();
+  const [pendingClaudeLogin, setPendingClaudeLogin] = useState<{
+    readonly providerId?: string;
+    readonly reject: (error: Error) => void;
+    readonly resolve: (message: string) => void;
+  }>();
   const quit = useQuitGuard(onClose);
   const openManual = useCallback(
     (section?: SetupSection) =>
@@ -59,16 +65,51 @@ export function OnboardingWizardView({
         refreshAfter(() => actions.applyDetectedProviders(scope, providers)),
       installSkill: (scope: SetupScope) =>
         refreshAfter(() => actions.installSkill(scope)),
+      ...(actions.startClaudeSandboxLogin === undefined
+        ? {}
+        : {
+            loginClaudeSandbox: (providerId?: string) =>
+              new Promise<string>((resolve, reject) => {
+                setPendingClaudeLogin({
+                  ...(providerId === undefined ? {} : { providerId }),
+                  reject,
+                  resolve,
+                });
+              }),
+          }),
       openSetup: openManual,
     }),
     [actions, onDone, openManual, refreshAfter]
   );
+  const handleClaudeLoginComplete = useCallback(
+    (message: string) => {
+      const current = pendingClaudeLogin;
+      setPendingClaudeLogin(undefined);
+      actions.refresh().then(
+        (next) => {
+          setSnapshot(next);
+          current?.resolve(message);
+        },
+        () => current?.resolve(message)
+      );
+    },
+    [actions, pendingClaudeLogin]
+  );
+  const handleClaudeLoginCancel = useCallback(() => {
+    const current = pendingClaudeLogin;
+    setPendingClaudeLogin(undefined);
+    current?.reject(new Error("Claude Code sandbox sign-in was cancelled."));
+  }, [pendingClaudeLogin]);
   const context = useMemo(
     () => ({ kind: "onboarding" as const, setup: snapshot }),
     [snapshot]
   );
   useKeyboard((key) => {
-    if (manual !== undefined || quit.handleKey(key)) {
+    if (
+      pendingClaudeLogin !== undefined ||
+      manual !== undefined ||
+      quit.handleKey(key)
+    ) {
       return;
     }
     if (key.name === "q") {
@@ -100,14 +141,26 @@ export function OnboardingWizardView({
         </text>
       }
       overlay={
-        quit.quitting && (
-          <QuitDialog onCancel={quit.cancel} onConfirm={onClose} />
+        pendingClaudeLogin !== undefined &&
+        actions.startClaudeSandboxLogin !== undefined ? (
+          <ClaudeSandboxLoginDialog
+            onCancel={handleClaudeLoginCancel}
+            onComplete={handleClaudeLoginComplete}
+            {...(pendingClaudeLogin.providerId === undefined
+              ? {}
+              : { providerId: pendingClaudeLogin.providerId })}
+            startLogin={actions.startClaudeSandboxLogin}
+          />
+        ) : (
+          quit.quitting && (
+            <QuitDialog onCancel={quit.cancel} onConfirm={onClose} />
+          )
         )
       }
       title="Welcome"
     >
       <WizardView
-        active={!quit.quitting}
+        active={!(quit.quitting || pendingClaudeLogin !== undefined)}
         context={context}
         effects={effects}
         onClose={startAsItIs}

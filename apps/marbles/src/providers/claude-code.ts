@@ -45,6 +45,7 @@ function accountEnvironment(
     ? withoutVariables(host, [
         "ANTHROPIC_AUTH_TOKEN",
         "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_CUSTOM_HEADERS",
         "CLAUDE_CODE_USE_BEDROCK",
         "CLAUDE_CODE_USE_VERTEX",
         "CLAUDE_CODE_USE_FOUNDRY",
@@ -117,6 +118,7 @@ export const claudeCode = configurableProvider<ClaudeSettings>(
       "HOME",
       "USER",
       "CLAUDE_CONFIG_DIR",
+      "CLAUDE_CODE_MANAGED_SETTINGS_PATH",
       "CLAUDE_SECURESTORAGE_CONFIG_DIR",
       "CLAUDE_CODE_OAUTH_TOKEN",
       "CLAUDE_CODE_USE_*",
@@ -172,6 +174,12 @@ export const claudeCode = configurableProvider<ClaudeSettings>(
         { textGenerator }
       );
       const driverOptions = claudeDriverOptions(settings);
+      const boundAccount = Boolean(
+        settings.auth ||
+          settings.oauthToken ||
+          settings.apiKey ||
+          settings.baseURL
+      );
       return {
         dialect: claudeCodeDialect,
         execution: {
@@ -185,6 +193,7 @@ export const claudeCode = configurableProvider<ClaudeSettings>(
             })
           ),
           sandboxDriver: createSandboxClaudeCodeDriver(driverOptions),
+          ...(boundAccount ? { ignoreHostSettings: true } : {}),
           ...(assertAccount
             ? {
                 assertAccount: (_modelId, context) =>

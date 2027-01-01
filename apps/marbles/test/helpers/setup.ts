@@ -16,6 +16,7 @@ export function freshSetup(): SetupSnapshot {
     },
     providers: {
       activeScope: "none",
+      claudeSandboxSignedIn: false,
       configured: false,
       detected: [
         {

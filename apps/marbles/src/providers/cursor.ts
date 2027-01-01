@@ -10,7 +10,6 @@ import {
   resolveCursorApiKey,
 } from "@foundry/models/providers/cursor";
 import { grok as grokDialect } from "@foundry/prompts/providers/grok";
-import { cursor as cursorUsage } from "@foundry/usage/providers/cursor";
 import { z } from "zod";
 import {
   createLocalCursorDriver,
@@ -89,9 +88,6 @@ export const cursor = configurableProvider<CursorSettings>(
       const explicitApiKey = settings.apiKey
         ? credential(host, settings.apiKey)
         : undefined;
-      const explicitAuthToken = settings.authToken
-        ? credential(host, settings.authToken)
-        : undefined;
       const sdkInstalled = providerInstalled("@cursor/sdk");
       const workerCommand = cursorWorkerCommand(settings.workerPath);
       const textGenerator = createCatalogTextGenerator(
@@ -148,17 +144,6 @@ export const cursor = configurableProvider<CursorSettings>(
         },
         provider,
         textGenerator,
-        usage: cursorUsage({
-          ...(settings.apiEndpoint === undefined
-            ? {}
-            : { apiEndpoint: settings.apiEndpoint }),
-          ...(explicitApiKey === undefined ? {} : { apiKey: explicitApiKey }),
-          ...(explicitAuthToken === undefined
-            ? {}
-            : { authToken: explicitAuthToken }),
-          env,
-          name: id,
-        }),
       };
     },
     detect: ({ env }) =>

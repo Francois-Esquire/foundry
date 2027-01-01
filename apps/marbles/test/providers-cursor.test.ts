@@ -64,7 +64,7 @@ afterEach(() => {
 });
 
 describe("Marbles Grok Build (cursor) provider", () => {
-  it("registers builtin metadata, lists mocked /v1/models, wires usage under usageAccess fail-closed, and handles missing @cursor/sdk gracefully", async () => {
+  it("registers builtin metadata, lists mocked /v1/models, omits undocumented usage calls, and handles missing @cursor/sdk gracefully", async () => {
     expect(cursor.id, "canonical id").toBe("cursor");
     expect(cursor.label, "user-facing label").toBe("Grok Build");
     expect(BUILTIN_PROVIDER_EXPORTS.cursor, "exported builtin").toBe("cursor");
@@ -118,30 +118,49 @@ describe("Marbles Grok Build (cursor) provider", () => {
       instance.provider.available,
       "provider available with models and sdk"
     ).toBe(true);
-    expect(instance.usage, "usage account wired").toBeDefined();
+    expect(
+      instance.usage,
+      "omits undocumented Cursor usage reader"
+    ).toBeUndefined();
     const usageInstance = createUsage();
-    if (instance.usage) {
-      usageInstance.add(instance.usage);
-    }
     const usageQuery = vi.spyOn(usageInstance, "query");
-    const report = await createProviderUsageCache({
+    const disabledReport = await createProviderUsageCache({
       models: new Models({ providers: [instance.provider] }),
       usage: usageInstance,
       usageAccess: false,
     }).read({ force: true });
     expect(
-      report.accounts,
+      disabledReport.accounts,
       "usageAccess=false returns fail-closed disabled account snapshot"
     ).toEqual([
       expect.objectContaining({
         name: "cursor",
-        provider: "cursor",
         unsupported: "Local provider usage access is disabled in settings.",
       }),
     ]);
     expect(
       usageQuery,
-      "usageAccess=false never queries cursor usage"
+      "usageAccess=false never queries usage"
+    ).not.toHaveBeenCalled();
+
+    fetchSpy.mockClear();
+    const enabledReport = await createProviderUsageCache({
+      models: new Models({ providers: [instance.provider] }),
+      usage: usageInstance,
+      usageAccess: true,
+    }).read({ force: true });
+    expect(
+      enabledReport.accounts,
+      "usageAccess=true marks cursor as reporting no account limits without network calls"
+    ).toEqual([
+      expect.objectContaining({
+        name: "cursor",
+        unsupported: "This provider does not report account limits.",
+      }),
+    ]);
+    expect(
+      fetchSpy,
+      "reading usage makes zero network calls to Cursor"
     ).not.toHaveBeenCalled();
 
     mockCursorSdkInstalled = false;
@@ -173,21 +192,8 @@ describe("Marbles Grok Build (cursor) provider", () => {
     ).toBe(false);
 
     mockCursorSdkInstalled = true;
-    const customUsageUrls: string[] = [];
-    fetchSpy.mockImplementation(async (input, init) => {
-      const url = String(input);
-      if (url.endsWith("/GetCurrentPeriodUsage")) {
-        customUsageUrls.push(
-          `${url}|${new Headers(init?.headers).get("authorization") ?? ""}`
-        );
-        return new Response(
-          JSON.stringify({ planUsage: { totalPercentUsed: 33 } }),
-          { status: 200 }
-        );
-      }
-      return new Response("unexpected", { status: 404 });
-    });
-    const customUsageInstance = cursor.create({
+    fetchSpy.mockClear();
+    const customSettingsInstance = cursor.create({
       env: {
         CURSOR_API_KEY: "test-cursor-key",
         MY_CUSTOM_CURSOR_TOKEN: "explicit-token-99",
@@ -200,18 +206,11 @@ describe("Marbles Grok Build (cursor) provider", () => {
         authToken: "MY_CUSTOM_CURSOR_TOKEN",
       },
     });
-    const customUsage = createUsage();
-    if (customUsageInstance.usage) {
-      customUsage.add(customUsageInstance.usage);
-    }
-    const [customSnap] = await customUsage.query();
-    expect(customSnap?.failed).toBeUndefined();
     expect(
-      customUsageUrls,
-      "custom apiEndpoint works with explicit authToken setting"
-    ).toEqual([
-      "https://custom.cursor.example.com/aiserver.v1.DashboardService/GetCurrentPeriodUsage|Bearer explicit-token-99",
-    ]);
+      customSettingsInstance.usage,
+      "accepts legacy authToken setting without wiring a usage reader"
+    ).toBeUndefined();
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it("isolates sandbox credentials, forces sandboxOptions.enabled: false, and fails closed on native tool policy restrictions", async () => {
