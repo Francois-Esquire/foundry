@@ -1,6 +1,10 @@
 ---
-title: Durable & bail
-description: Use durable() to reuse completed work across Marbles retries and restarts, and return bail() to fail a step when another attempt cannot help.
+title: Marbles Durable & Bail
+description: Use durable() to reuse completed work across Marbles retries and restarts, and bail() to stop retrying when another attempt won't help.
+sidebar:
+  label: Durable & bail
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 Two compact runtime helpers control how failures and repeated executions behave

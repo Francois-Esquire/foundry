@@ -1,8 +1,10 @@
 ---
-title: Security
+title: Marbles Security
 description: Understand real trust boundaries in Marbles, from prompts and Git worktrees to sandboxes, tool profiles, secrets, and approval gates.
 sidebar:
   label: Security
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 Running automations locally and unattended only works if you know what a step

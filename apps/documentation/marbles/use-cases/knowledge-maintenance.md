@@ -1,6 +1,8 @@
 ---
 title: Knowledge maintenance
-description: Find docs made untrue by code, dead links, and stale commands, capture lessons from finished work, and ship each fix as an approved, checked PR.
+description: Catch docs made untrue by code, dead links, and stale commands, capture lessons from finished work, and ship checked, approved PRs.
+date: 2026-12-29
+lastModified: 2027-01-01
 ---
 
 ## The problem

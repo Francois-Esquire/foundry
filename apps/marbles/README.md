@@ -5,7 +5,7 @@ A local TypeScript runtime, daemon, terminal Control Room, and MCP server for au
 [![npm: @foundry.sh/marbles](https://img.shields.io/npm/v/@foundry.sh/marbles?label=%40foundry.sh%2Fmarbles&color=1c1a17)](https://www.npmjs.com/package/@foundry.sh/marbles)
 [![License: MIT](https://img.shields.io/badge/license-MIT-3f3f46)](https://github.com/Francois-Esquire/foundry/blob/main/LICENSE)
 
-**[Interactive walkthrough](https://foundry.sh/marbles/#walkthrough)** · **[Docs](https://francois-esquire.github.io/foundry/marbles)** · **[Primitives](https://francois-esquire.github.io/foundry/marbles/primitives)** · **[Solutions](https://francois-esquire.github.io/foundry/marbles/use-cases)** · **[Field Notes](https://foundry.sh/field-notes/)**
+**[Interactive walkthrough](https://foundry.sh/marbles/#walkthrough)** · **[Docs](https://docs.foundry.sh/marbles)** · **[Primitives](https://docs.foundry.sh/marbles/primitives)** · **[Solutions](https://docs.foundry.sh/marbles/use-cases)** · **[Field Notes](https://foundry.sh/field-notes/)**
 
 ## Install
 
@@ -117,9 +117,9 @@ Pass `--json` to data commands (`list`, `trigger`, `workspaces`, `tasks`, `runs`
 
 | Topic | Guide |
 | --- | --- |
-| Getting started & onboarding | [Installation](https://francois-esquire.github.io/foundry/marbles/get-started/installation) · [Quickstart](https://francois-esquire.github.io/foundry/marbles/get-started/quickstart) |
-| Primitives & complete systems | [Primitives map](https://francois-esquire.github.io/foundry/marbles/primitives) · [Seven Solutions](https://francois-esquire.github.io/foundry/marbles/use-cases) |
-| Control Room & Wizard | [Marbles UI](https://francois-esquire.github.io/foundry/marbles/get-started/marbles-ui) · [Dashboard](https://francois-esquire.github.io/foundry/marbles/dashboard) |
-| Reference | [API](https://francois-esquire.github.io/foundry/marbles/reference/api) · [CLI](https://francois-esquire.github.io/foundry/marbles/reference/cli) · [MCP](https://francois-esquire.github.io/foundry/marbles/reference/mcp) |
-| Operations & architecture | [State](https://francois-esquire.github.io/foundry/marbles/reference/operations/state) · [Security](https://francois-esquire.github.io/foundry/marbles/concepts/security) · [Troubleshooting](https://francois-esquire.github.io/foundry/marbles/reference/operations/troubleshooting) |
-| Embedding & contributing | [Embedding](https://francois-esquire.github.io/foundry/marbles/reference/embedding/engine) · [Contributing](https://francois-esquire.github.io/foundry/marbles/contributing) |
+| Getting started & onboarding | [Installation](https://docs.foundry.sh/marbles/get-started/installation) · [Quickstart](https://docs.foundry.sh/marbles/get-started/quickstart) |
+| Primitives & complete systems | [Primitives map](https://docs.foundry.sh/marbles/primitives) · [Seven Solutions](https://docs.foundry.sh/marbles/use-cases) |
+| Control Room & Wizard | [Marbles UI](https://docs.foundry.sh/marbles/get-started/marbles-ui) · [Dashboard](https://docs.foundry.sh/marbles/dashboard) |
+| Reference | [API](https://docs.foundry.sh/marbles/reference/api) · [CLI](https://docs.foundry.sh/marbles/reference/cli) · [MCP](https://docs.foundry.sh/marbles/reference/mcp) |
+| Operations & architecture | [State](https://docs.foundry.sh/marbles/reference/operations/state) · [Security](https://docs.foundry.sh/marbles/concepts/security) · [Troubleshooting](https://docs.foundry.sh/marbles/reference/operations/troubleshooting) |
+| Embedding & contributing | [Embedding](https://docs.foundry.sh/marbles/reference/embedding/engine) · [Contributing](https://docs.foundry.sh/marbles/contributing) |

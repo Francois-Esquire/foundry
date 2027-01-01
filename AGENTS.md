@@ -45,4 +45,7 @@ external-service suites from default tests using Vitest projects.
 Run `bun run fix` on changed code. See the `ultracite` skill for style rules.
 The [command guide](CONTRIBUTING.md#repository-commands) covers `bun run validate`
 and task-specific checks. Clean only named generated outputs and never run
-cleanup alongside builds, tests or typechecking.
+cleanup alongside builds, tests or typechecking. Documentation pages under
+`apps/documentation/{marbles,prompts,research}/` track `date` and `lastModified`
+in frontmatter (auto-stamped on commit via `bun run docs:stamp-dates --staged`)
+so builds stay on shallow clones.

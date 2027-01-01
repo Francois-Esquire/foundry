@@ -1,6 +1,10 @@
 ---
-title: Feed
+title: Marbles Feed
 description: Publish run milestones, human-readable results, linked artifacts, and live logs to the Marbles dashboard Feed during execution.
+sidebar:
+  label: Feed
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 The **Feed** is the dashboard view where people follow what automations did,

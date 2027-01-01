@@ -20,7 +20,7 @@ import source from "./compare.txt?raw";
 
 "The new prompt is better" is a claim with a short life. It was true on the few examples someone tried when it was written. Since then the examples have been forgotten, the model behind the provider may have changed, and the claim is still sitting in a pull request description.
 
-This note keeps that kind of answer current. Write down a few cases you can judge, run the old version and the new one on the same cases, keep what each one said, and run them again whenever the cases change. The parts are an agent, an artifact and a monitor, and the [primitives map](https://francois-esquire.github.io/foundry/marbles/primitives) shows where each one sits.
+This note keeps that kind of answer current. Write down a few cases you can judge, run the old version and the new one on the same cases, keep what each one said, and run them again whenever the cases change. The parts are an agent, an artifact and a monitor, and the [primitives map](https://docs.foundry.sh/marbles/primitives) shows where each one sits.
 
 ## Cases you can judge
 
@@ -39,13 +39,13 @@ Each case is a message and the label you would give it. If you can't decide the 
 
 ## One difference
 
-Two **[agents](https://francois-esquire.github.io/foundry/marbles/core/agents)** share a brief and differ by one sentence.
+Two **[agents](https://docs.foundry.sh/marbles/core/agents)** share a brief and differ by one sentence.
 
 <Snippet passage source={source} start="const brief" end="});" />
 
-That sentence is the thing under test. If you changed the prompt, the model and the provider together and the score went up, you would know the setup improved and nothing about which part did it. To test a model instead, keep one prompt and copy the agent onto another route with [`extend`](https://francois-esquire.github.io/foundry/marbles/core/agents#choose-or-change-the-route-with-extend).
+That sentence is the thing under test. If you changed the prompt, the model and the provider together and the score went up, you would know the setup improved and nothing about which part did it. To test a model instead, keep one prompt and copy the agent onto another route with [`extend`](https://docs.foundry.sh/marbles/core/agents#choose-or-change-the-route-with-extend).
 
-Both answer in a [shape code can read](https://francois-esquire.github.io/foundry/marbles/core/agents#structured-output), a single label from the same three. A call that fails is recorded with its error and counts as a miss, because dropping it would make a flaky setup look accurate. Cancelling the run stops it instead of scoring it.
+Both answer in a [shape code can read](https://docs.foundry.sh/marbles/core/agents#structured-output), a single label from the same three. A call that fails is recorded with its error and counts as a miss, because dropping it would make a flaky setup look accurate. Cancelling the run stops it instead of scoring it.
 
 ## Score with code
 
@@ -61,7 +61,7 @@ The totals are the headline, and `worse` is the part to read. A candidate can wi
 
 ## Keep the evidence
 
-Every run writes the cases, both prompts and every answer to one **[artifact](https://francois-esquire.github.io/foundry/marbles/core/artifacts)**, then posts the score to the [Feed](https://francois-esquire.github.io/foundry/marbles/core/runtime/feed).
+Every run writes the cases, both prompts and every answer to one **[artifact](https://docs.foundry.sh/marbles/core/artifacts)**, then posts the score to the [Feed](https://docs.foundry.sh/marbles/core/runtime/feed).
 
 <Snippet passage source={source} start="const version" end="return" />
 
@@ -69,17 +69,17 @@ Writing to the same artifact again adds a version and keeps the earlier one, and
 
 ## Compare on the same cases
 
-Configure a [provider](https://francois-esquire.github.io/foundry/marbles/get-started/installation#install-a-provider-adapter), save the cases above as `evals/cases.json`, and save this as `.foundry/marbles/compare.ts`.
+Configure a [provider](https://docs.foundry.sh/marbles/get-started/installation#install-a-provider-adapter), save the cases above as `evals/cases.json`, and save this as `.foundry/marbles/compare.ts`.
 
 <Snippet source={source} download="compare.ts" />
 
 Run **`marbles trigger same-cases`**. The result has a score for each side, the version id and the list of cases that got worse. The Feed shows the same score as a title. `marbles artifacts list` shows **Same cases**, and `marbles artifacts get <id> --file results.json` prints the latest answers next to the expected ones.
 
-The last export in the file is a **[monitor](https://francois-esquire.github.io/foundry/marbles/core/triggers/monitors)** on the cases file. Run `marbles trigger cases-changed` to poll it once. The first poll counts the existing file as new, so it starts a comparison of its own. Run `marbles start` to keep it polling every minute, then add a case and watch a new score arrive in the Feed.
+The last export in the file is a **[monitor](https://docs.foundry.sh/marbles/core/triggers/monitors)** on the cases file. Run `marbles trigger cases-changed` to poll it once. The first poll counts the existing file as new, so it starts a comparison of its own. Run `marbles start` to keep it polling every minute, then add a case and watch a new score arrive in the Feed.
 
 The monitor watches the cases and nothing else. When you edit the candidate's prompt, run `same-cases` yourself. Each case costs two model calls, so a file that changes often is a file that spends often.
 
-Neither agent is asked to change a file. The expected labels sit in the same repository, though, and the brief asking them not to use tools is a request a harness can ignore. [Freeze the comparison](https://francois-esquire.github.io/foundry/marbles/use-cases/evaluations/compare#freeze-the-comparison) explains how to keep answers out of a candidate's reach.
+Neither agent is asked to change a file. The expected labels sit in the same repository, though, and the brief asking them not to use tools is a request a harness can ignore. [Freeze the comparison](https://docs.foundry.sh/marbles/use-cases/evaluations/compare#freeze-the-comparison) explains how to keep answers out of a candidate's reach.
 
 <Practice title="Judge a change on the same cases as the thing it replaces.">
   A score means something only next to another score on the same questions. Change the cases between runs and a difference could come from the questions as easily as from the answers. Change two things at once and the score can't say which one helped.
@@ -93,8 +93,8 @@ A handful of cases catches regressions. It doesn't prove one prompt is better at
 
 Keep a few cases you never looked at while writing the candidate, and decide what counts as a win before you read the results. Marbles reports the evidence and leaves the decision to you.
 
-Add a [schedule](https://francois-esquire.github.io/foundry/marbles/core/triggers/schedules) only when something outside your files can change the answer, such as a provider moving its default model. Import `schedule` with the others and add one line.
+Add a [schedule](https://docs.foundry.sh/marbles/core/triggers/schedules) only when something outside your files can change the answer, such as a provider moving its default model. Import `schedule` with the others and add one line.
 
 <InkCode code={`export const nightly = schedule(sameCases).every("1d");`} />
 
-Both sides run on every pass, so a drop on both points at the provider and a drop on the candidate alone points at the change. The [evaluation loop](https://francois-esquire.github.io/foundry/marbles/use-cases/evaluations) in the docs covers the longer version, including [testing a skill](https://francois-esquire.github.io/foundry/marbles/use-cases/evaluations/skills) and [running checks when files change](https://francois-esquire.github.io/foundry/marbles/use-cases/evaluations/watch). [Evaluation pipelines](https://francois-esquire.github.io/foundry/marbles/use-cases/evaluations/pipeline) run a versioned suite on a schedule against an approved baseline, and [skill evolution](https://francois-esquire.github.io/foundry/marbles/use-cases/skill-evolution) uses the same kind of comparison to decide whether a changed skill is adopted.
+Both sides run on every pass, so a drop on both points at the provider and a drop on the candidate alone points at the change. The [evaluation loop](https://docs.foundry.sh/marbles/use-cases/evaluations) in the docs covers the longer version, including [testing a skill](https://docs.foundry.sh/marbles/use-cases/evaluations/skills) and [running checks when files change](https://docs.foundry.sh/marbles/use-cases/evaluations/watch). [Evaluation pipelines](https://docs.foundry.sh/marbles/use-cases/evaluations/pipeline) run a versioned suite on a schedule against an approved baseline, and [skill evolution](https://docs.foundry.sh/marbles/use-cases/skill-evolution) uses the same kind of comparison to decide whether a changed skill is adopted.

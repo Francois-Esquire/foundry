@@ -1,8 +1,10 @@
 ---
-title: How it works
-description: Understand Spyglass's universal WebAssembly engine, Bun and Node runtime boundaries, and the read-only analysis layers that build each dataset.
-seo:
-  title: How Spyglass Works
+title: How Spyglass Works
+description: Understand Spyglass's WebAssembly engine, Bun and Node runtime boundaries, and the read-only analysis layers behind each dataset.
+sidebar:
+  label: How it works
+date: 2026-12-05
+lastModified: 2027-01-01
 ---
 
 A Spyglass scan understands a workspace in layers. Each layer is computed from

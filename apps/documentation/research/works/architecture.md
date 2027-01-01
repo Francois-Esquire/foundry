@@ -1,6 +1,10 @@
 ---
-title: Architecture & control plane
-description: How Foundry Works separates its headless control plane, oRPC transport, encrypted vault, unified authorization, and sandboxed Module runtime.
+title: Works Architecture
+description: How Foundry Works separates its headless control plane, oRPC transport, encrypted vault, authorization, and sandboxed Module runtime.
+sidebar:
+  label: Architecture & control plane
+date: 2026-12-05
+lastModified: 2027-01-01
 ---
 
 Foundry Works splits its Electron shell cleanly from its headless control plane so persistence, authorization, builds, and execution can be tested and reasoned about independently of desktop windows.

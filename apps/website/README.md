@@ -1,6 +1,6 @@
 # foundry.sh
 
-The Astro site at [foundry.sh](https://foundry.sh) introduces Marbles, Works and Spyglass, and includes the Field Notes guide. Setup guides and API references live on the [documentation site](https://francois-esquire.github.io/foundry/).
+The Astro site at [foundry.sh](https://foundry.sh) introduces Marbles, Works and Spyglass, and includes the Field Notes guide. Setup guides and API references live on the [documentation site](https://docs.foundry.sh/).
 
 From the repository root:
 
@@ -84,7 +84,7 @@ Run `git worktree list` and count the ones nobody is using.
   groups them in reading order.
 - Give every chapter a `practice` line and one `Practice` block whose `title`
   repeats it. The Index lists each practice and links to the block.
-  Use `**[step](https://francois-esquire.github.io/foundry/marbles/core/workflows/steps)**`
+  Use `**[step](https://docs.foundry.sh/marbles/core/workflows/steps)**`
   for a quiet link to a primitive where the story introduces it.
 - Match `exercise` to one level-two heading so Things to try opens there.
   Reuse the topic names in the index when they apply. The section links come from level-two headings. Import `MarginNote` and

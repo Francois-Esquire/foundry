@@ -1,8 +1,10 @@
 ---
-title: Roadmap
-description: Follow the Marbles roadmap from standalone local TypeScript automation now to browser and MCP resources next and hosted collaboration later.
+title: Marbles Roadmap
+description: Follow the Marbles roadmap from local TypeScript automation today to browser and MCP resources next and hosted collaboration later.
 sidebar:
   label: Now, Next, Later
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 Marbles starts with local automation. Browser resources and an MCP definition

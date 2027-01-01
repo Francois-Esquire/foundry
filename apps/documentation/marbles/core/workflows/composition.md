@@ -1,6 +1,10 @@
 ---
-title: Composition
+title: Marbles Workflow Composition
 description: Compose Marbles steps in sequence or in parallel, nest workflows, share execution environments, and read workflow state inside a step.
+sidebar:
+  label: Composition
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 `workflow` names a set of steps (and nested workflows), validates its

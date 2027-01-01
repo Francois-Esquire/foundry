@@ -1,5 +1,6 @@
 ---
 import interRegular from "@foundry/assets/fonts/inter/inter-regular.woff2?url";
+import interSemibold from "@foundry/assets/fonts/inter/inter-semibold.woff2?url";
 import Arrow from "../components/arrow.astro";
 import { PondFooter } from "../components/pond-footer";
 import Wordmark from "../components/wordmark.astro";
@@ -9,22 +10,35 @@ import "../styles/global.css";
 import "../styles/product-page.css";
 import "../styles/paper.css";
 
+export interface Breadcrumb {
+  readonly href: string;
+  readonly name: string;
+}
+
 interface Props {
   article?: Note;
+  breadcrumbs?: readonly Breadcrumb[];
   description?: string;
+  jsonLd?: readonly Record<string, unknown>[];
+  mainEntityId?: string;
   noindex?: boolean;
   ogImage?: string;
   ogImageAlt?: string;
+  pageType?: "WebPage" | "CollectionPage";
   title?: string;
 }
 
 const {
   article,
+  breadcrumbs,
   title = "Foundry — Open-source local tools",
   description = site.description,
+  jsonLd = [],
+  mainEntityId,
   noindex = false,
-  ogImage = "/og.png",
-  ogImageAlt = "Foundry. An ink drawing of a kite tied to a wooden fence.",
+  ogImage = "/og/home.png",
+  ogImageAlt = "Foundry — Open-source local TypeScript tools for AI coding agents.",
+  pageType = "WebPage",
 } = Astro.props;
 const home = Astro.url.pathname === "/";
 const currentPath = Astro.url.pathname;
@@ -39,13 +53,88 @@ function current(href: string) {
     return "location";
   }
 }
+
 const siteOrigin = Astro.site ?? "https://foundry.sh";
 const origin = Astro.site
   ? Astro.site.toString().replace(/\/$/, "")
   : "https://foundry.sh";
 const canonical = new URL(Astro.url.pathname, siteOrigin);
 const ogImageUrl = new URL(ogImage, siteOrigin).href;
-const isMarblesSurface = Astro.url.pathname === "/marbles/";
+
+interface SoftwareSpec {
+  readonly description: string;
+  readonly id: string;
+  readonly name: string;
+  readonly operatingSystem: string;
+  readonly sameAs: readonly string[];
+  readonly softwareRequirements?: string;
+  readonly url: string;
+}
+
+const softwareByPath: Record<string, SoftwareSpec> = {
+  "/marbles/": {
+    description:
+      "Marbles runs TypeScript workflows locally. Combine shell commands with coding agents, schedule runs, and pause a step for human approval.",
+    id: "marbles",
+    name: "Foundry Marbles",
+    operatingSystem: "macOS, Linux",
+    sameAs: [
+      "https://www.npmjs.com/package/@foundry.sh/marbles",
+      site.repository,
+      `${site.docs}marbles`,
+    ],
+    softwareRequirements:
+      "Node.js or Bun. The terminal dashboard requires Bun.",
+    url: `${origin}/marbles/`,
+  },
+  "/prompts/": {
+    description:
+      "Write portable prompts in TypeScript and render skill, file, and agent references across Claude Code, Codex, Pi, Antigravity, Grok, Hermes, and OpenCode.",
+    id: "prompts",
+    name: "Foundry Prompts",
+    operatingSystem: "macOS, Linux, Windows",
+    sameAs: [site.repository, `${site.docs}prompts`],
+    url: `${origin}/prompts/`,
+  },
+  "/spyglass/": {
+    description:
+      "Explore an interactive island map of packages, files, imports, and Git history in a TypeScript workspace, or export a static viewer.",
+    id: "spyglass",
+    name: "Foundry Spyglass",
+    operatingSystem: "macOS, Linux, Windows",
+    sameAs: [
+      "https://www.npmjs.com/package/@foundry.sh/spyglass",
+      site.repository,
+      `${site.docs}research/spyglass`,
+    ],
+    url: `${origin}/spyglass/`,
+  },
+  "/works/": {
+    description:
+      "Build and customize small desktop apps called Modules with AI, each running in its own sandbox with an embedded Marbles engine.",
+    id: "works",
+    name: "Foundry Works",
+    operatingSystem: "macOS, Linux, Windows",
+    sameAs: [site.repository, `${site.docs}research/works`],
+    url: `${origin}/works/`,
+  },
+};
+
+const software = softwareByPath[currentPath];
+const resolvedMainEntityId =
+  mainEntityId ?? (software ? `${origin}/#${software.id}` : undefined);
+
+const resolvedBreadcrumbs: readonly Breadcrumb[] =
+  breadcrumbs ??
+  (home || noindex
+    ? []
+    : [
+        { href: "/", name: "Home" },
+        {
+          href: currentPath,
+          name: title.split(" — ")[0] ?? title,
+        },
+      ]);
 
 const graph: Record<string, unknown>[] = [
   {
@@ -60,18 +149,23 @@ const graph: Record<string, unknown>[] = [
     "@id": `${origin}/#website`,
     "@type": "WebSite",
     description: site.description,
+    inLanguage: "en",
     name: "Foundry",
     publisher: { "@id": `${origin}/#organization` },
     url: `${origin}/`,
   },
   {
     "@id": `${canonical.href}#webpage`,
-    "@type": "WebPage",
+    "@type": pageType,
+    ...(resolvedBreadcrumbs.length > 0
+      ? { breadcrumb: { "@id": `${canonical.href}#breadcrumb` } }
+      : {}),
     description,
     image: ogImageUrl,
+    inLanguage: "en",
     isPartOf: { "@id": `${origin}/#website` },
-    ...(isMarblesSurface
-      ? { mainEntity: { "@id": `${origin}/#marbles` } }
+    ...(resolvedMainEntityId
+      ? { mainEntity: { "@id": resolvedMainEntityId } }
       : {}),
     name: title,
     publisher: { "@id": `${origin}/#organization` },
@@ -79,45 +173,68 @@ const graph: Record<string, unknown>[] = [
   },
 ];
 
+if (resolvedBreadcrumbs.length > 0) {
+  graph.push({
+    "@id": `${canonical.href}#breadcrumb`,
+    "@type": "BreadcrumbList",
+    itemListElement: resolvedBreadcrumbs.map((crumb, index) => ({
+      "@type": "ListItem",
+      item: new URL(crumb.href, siteOrigin).href,
+      name: crumb.name,
+      position: index + 1,
+    })),
+  });
+}
+
 if (article) {
   graph.push({
+    "@id": `${canonical.href}#article`,
     "@type": "TechArticle",
+    articleSection: article.data.stage,
     author: { "@type": "Person", name: article.data.author },
     datePublished: article.data.published.toISOString(),
     description,
     headline: headline(article),
     image: ogImageUrl,
+    inLanguage: "en",
+    isPartOf: {
+      "@type": "CreativeWorkSeries",
+      name: "Foundry Field Notes",
+      url: `${origin}/field-notes/`,
+    },
+    keywords: article.data.topics,
     mainEntityOfPage: { "@id": `${canonical.href}#webpage` },
     publisher: { "@id": `${origin}/#organization` },
     url: canonical.href,
   });
 }
-if (isMarblesSurface) {
+
+if (software) {
   graph.push({
-    "@id": `${origin}/#marbles`,
+    "@id": `${origin}/#${software.id}`,
     "@type": "SoftwareApplication",
     applicationCategory: "DeveloperApplication",
-    description:
-      "Marbles runs TypeScript workflows locally. Combine shell commands with coding agents, schedule runs, and pause a step for human approval.",
+    description: software.description,
     image: ogImageUrl,
     license: "https://opensource.org/licenses/MIT",
-    name: "Foundry Marbles",
+    name: software.name,
     offers: {
       "@type": "Offer",
       price: "0",
       priceCurrency: "USD",
     },
-    operatingSystem: "macOS, Linux",
+    operatingSystem: software.operatingSystem,
     publisher: { "@id": `${origin}/#organization` },
-    sameAs: [
-      "https://www.npmjs.com/package/@foundry.sh/marbles",
-      site.repository,
-      `${site.docs}marbles`,
-    ],
-    softwareRequirements:
-      "Node.js or Bun. The terminal dashboard requires Bun.",
-    url: `${origin}/marbles/`,
+    sameAs: software.sameAs,
+    ...(software.softwareRequirements
+      ? { softwareRequirements: software.softwareRequirements }
+      : {}),
+    url: software.url,
   });
+}
+
+for (const node of jsonLd) {
+  graph.push(node);
 }
 
 const structuredData = JSON.stringify({
@@ -138,15 +255,29 @@ const structuredData = JSON.stringify({
     {!noindex && <link rel="canonical" href={canonical} />}
     <link rel="describedby" href="/llms.txt" type="text/plain" />
     <link rel="alternate" type="application/rss+xml" title="Foundry Field Notes" href="/field-notes/rss.xml" />
+    {article && <link rel="alternate" type="text/markdown" href={`/field-notes/${article.id}.md`} />}
     <link rel="describedby" href={`${site.docs}agent-readability.json`} type="application/json" />
+    <link rel="icon" href="/favicon.ico" sizes="32x32" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180" />
+    <link rel="manifest" href="/site.webmanifest" />
     <link rel="preload" href={interRegular} as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href={interSemibold} as="font" type="font/woff2" crossorigin />
     {
       !noindex && (
         <>
+          <meta property="og:locale" content="en_US" />
           <meta property="og:type" content={article ? "article" : "website"} />
-          {article && <meta property="article:published_time" content={article.data.published.toISOString()} />}
+          {article && (
+            <>
+              <meta property="article:published_time" content={article.data.published.toISOString()} />
+              <meta property="article:author" content={article.data.author} />
+              <meta property="article:section" content={article.data.stage} />
+              {article.data.topics.map((topic) => (
+                <meta property="article:tag" content={topic} />
+              ))}
+            </>
+          )}
           <meta property="og:site_name" content="Foundry" />
           <meta property="og:title" content={title} />
           <meta property="og:description" content={description} />
@@ -195,19 +326,19 @@ const structuredData = JSON.stringify({
           <p>Open source under the <a href={`${site.repository}/blob/main/LICENSE`}>MIT license</a>.</p>
         </div>
         <nav aria-label="Foundry">
-          <h2>Foundry</h2>
+          <p class="footer-heading">Foundry</p>
           <a href="/marbles/">Marbles</a>
           <a href="/prompts/">Prompts</a>
           <a href="/research/">Research</a>
         </nav>
         <nav aria-label="Field Notes">
-          <h2>Field Notes</h2>
+          <p class="footer-heading">Field Notes</p>
           <a href="/field-notes/">Contents</a>
           <a href="/field-notes/try/">Things to try</a>
           <a href="/field-notes/topics/">Index</a>
         </nav>
         <nav aria-label="Resources">
-          <h2>Resources</h2>
+          <p class="footer-heading">Resources</p>
           <a href="/tools/">Tools &amp; Libraries</a>
           <a href={site.docs}>Documentation</a>
           <a href={site.repository}>GitHub</a>

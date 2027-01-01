@@ -1,8 +1,10 @@
 ---
-title: Works
-description: Build and run sandboxed Modules in Works, a private Electron research app with versioned releases, an encrypted vault, and revocable permissions.
+title: Foundry Works
+description: Build and run sandboxed Modules in Works, an Electron research app with versioned releases, an encrypted vault, and revocable permits.
 sidebar:
   label: Introduction
+date: 2026-12-05
+lastModified: 2027-01-01
 ---
 
 Works is an Electron desktop app for building, reviewing, and running Modules. Each Module is a versioned micro-app that runs in a sandbox and needs permission to use host capabilities. Run this private research app from `apps/works` in a Foundry checkout.
@@ -60,3 +62,21 @@ bun run --cwd=apps/works typecheck
 - [Architecture & control plane](/research/works/architecture): `composeWorks`, oRPC over `MessagePort`, vault isolation, `@foundry/authorization`, and `module-app:` sandboxing.
 - [Modules & samples](/research/works/modules): on-disk layout (`~/.foundry/modules/`), immutable releases, and the `agentic-kit`, `documents`, and `sheets` modules in this repository.
 - Source specifications in the repository: [`apps/works/README.md`](https://github.com/Francois-Esquire/foundry/blob/main/apps/works/README.md), [`apps/works/docs/CONTEXT.md`](https://github.com/Francois-Esquire/foundry/blob/main/apps/works/docs/CONTEXT.md), and [`apps/works/docs/PHASE-ONE.md`](https://github.com/Francois-Esquire/foundry/blob/main/apps/works/docs/PHASE-ONE.md).
+
+## Frequently asked questions
+
+### Is Works published to npm or available as a prebuilt installer?
+
+No. Works is an MIT-licensed research application run from source inside a Foundry checkout (`apps/works`). It is not distributed as a standalone binary or npm package.
+
+### What do I need installed locally to run Works?
+
+You need Bun (matching Foundry's root `packageManager` version) and a local [Microsandbox](https://github.com/microsandbox/microsandbox) installation so Works can build and execute sandboxed Modules.
+
+### How does Works isolate Modules and protect credentials?
+
+Works separates the desktop shell from every Module: model and integration credentials stay in the host's encrypted vault, state lives in a local SQLite control plane, and each Module runs in a sandbox under explicit, revocable capability permits managed by `@foundry/authorization`.
+
+### How does Works differ from Marbles?
+
+Marbles is a CLI, background daemon, and terminal Control Room for running local TypeScript workflows and coding agents inside your repositories. Works is an Electron desktop harness exploring sandboxed, artifact-backed micro-apps (Modules) with versioned immutable releases and host capability contracts.

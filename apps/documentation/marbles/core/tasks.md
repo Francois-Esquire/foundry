@@ -1,6 +1,10 @@
 ---
-title: Tasks
+title: Marbles Tasks
 description: Keep a durable backlog in a Marbles workspace, track dependencies, handle concurrent edits, and dispatch work when a task becomes ready.
+sidebar:
+  label: Tasks
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 `tasks` is the workspace's durable backlog, backed by

@@ -1,8 +1,10 @@
 ---
-title: Configuration
-description: Use defineConfig in your Marbles workspace to set concurrency pools, providers, permission profiles, default environments, and module discovery.
-seo:
-  title: Marbles Configuration
+title: Marbles Configuration
+description: Use defineConfig in a Marbles workspace to set concurrency pools, providers, permission profiles, default environments, and discovery.
+sidebar:
+  label: Configuration
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 `defineConfig` configures your Marbles workspace from

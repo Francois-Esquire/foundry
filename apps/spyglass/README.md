@@ -4,7 +4,7 @@
 
 Spyglass maps the packages and files in a TypeScript workspace. Select a file to see its imports and which files depend on it.
 
-[Explore Foundry's map](https://francois-esquire.github.io/foundry/research/spyglass/try-it-out) · [Scan a public GitHub repository](https://foundry.sh/spyglass/scan/)
+[Explore Foundry's map](https://docs.foundry.sh/research/spyglass/try-it-out) · [Scan a public GitHub repository](https://foundry.sh/spyglass/scan/)
 
 ## Run it on your checkout
 
@@ -135,4 +135,4 @@ public/               viewer static files
 
 ## Documentation
 
-Read the full guides and reference in the [Spyglass documentation](https://francois-esquire.github.io/foundry/research/spyglass).
+Read the full guides and reference in the [Spyglass documentation](https://docs.foundry.sh/research/spyglass).

@@ -1,8 +1,10 @@
 ---
-title: Make it automatic
+title: Automate Marbles Workflows
 description: Trigger Marbles automations on schedules or file monitors, then connect a tasks backlog and observe so ready work dispatches itself.
 sidebar:
   label: Make it automatic
+date: 2026-11-24
+lastModified: 2027-01-01
 ---
 
 Running `marbles trigger` by hand is useful, but the point of scripting a

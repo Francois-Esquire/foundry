@@ -1,6 +1,10 @@
 ---
-title: Close the loop
-description: Close the software factory revision loop by returning findings to the builder, preserving reviewer memory, capping retries, and flagging failures.
+title: "Software Factory: Revision Loop"
+description: Close the software factory loop by returning review findings to the builder, keeping reviewer memory, capping retries, and escalating.
+sidebar:
+  label: Close the loop
+date: 2026-11-24
+lastModified: 2027-01-01
 ---
 
 A factory that only moves forward stalls on the first blocker. The revision

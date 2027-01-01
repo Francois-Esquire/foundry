@@ -1,6 +1,10 @@
 ---
-title: CLI
+title: Spyglass CLI Reference
 description: "Reference for the spyglass CLI binary: scan, serve, export, report, lens, and check commands, flags, output formats, and exit codes."
+sidebar:
+  label: CLI
+date: 2026-12-05
+lastModified: 2027-01-01
 ---
 
 The same scans and server are available from code: see the

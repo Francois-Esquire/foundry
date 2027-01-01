@@ -1,8 +1,10 @@
 ---
-title: SDK
-description: Run Marbles from a Node backend with one class, a SQLite store, and a mode for hosts that drive execution themselves, through @foundry.sh/marbles/sdk.
+title: Marbles SDK Reference
+description: Run Marbles from a Node backend via @foundry.sh/marbles/sdk with one class, SQLite persistence, and host-driven execution.
 sidebar:
   label: SDK
+date: 2026-12-23
+lastModified: 2027-01-01
 ---
 
 `@foundry.sh/marbles/sdk` is the entry for a Node backend. Its `Marbles` class

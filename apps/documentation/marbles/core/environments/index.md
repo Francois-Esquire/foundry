@@ -1,8 +1,10 @@
 ---
-title: Environments
-description: Choose where a Marbles step runs and which files it can access using workspaces, temporary Git worktrees, sandbox isolation, and shared environments.
+title: Marbles Environments
+description: Choose where a Marbles step runs and which files it accesses using workspaces, Git worktrees, sandboxes, and shared environments.
 sidebar:
   label: Overview
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 An environment decides where files live and where commands and agent sessions

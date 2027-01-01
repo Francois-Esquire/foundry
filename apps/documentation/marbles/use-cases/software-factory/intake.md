@@ -1,6 +1,10 @@
 ---
-title: Take work in
-description: Import GitHub issues into the Marbles task backlog with shared inputs and acceptance criteria, then dispatch ready tasks to the build stage.
+title: "Software Factory: Task Intake"
+description: Import GitHub issues into the Marbles task backlog with inputs and acceptance criteria, then dispatch ready tasks to build.
+sidebar:
+  label: Take work in
+date: 2026-11-24
+lastModified: 2027-01-01
 ---
 
 Work enters the factory as a task tagged `factory`. You can create one by

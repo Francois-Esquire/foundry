@@ -1,6 +1,10 @@
 ---
-title: Explore the map
+title: Explore the Spyglass Map
 description: Navigate the Spyglass browser map, read package islands, districts, and sea trade routes, inspect selections, and toggle chart settings.
+sidebar:
+  label: Explore the map
+date: 2026-12-05
+lastModified: 2027-01-01
 ---
 
 ```sh

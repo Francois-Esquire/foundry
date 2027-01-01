@@ -1,6 +1,10 @@
 ---
-title: Output
-description: Reference for the Spyglass state directory layout, atomic dataset publication, manifest schema, module shards, lenses, and dependency inventory.
+title: Spyglass Dataset Output
+description: Reference for Spyglass state directory layout, atomic dataset publication, manifest schema, module shards, lenses, and dependencies.
+sidebar:
+  label: Output
+date: 2026-12-05
+lastModified: 2027-01-01
 ---
 
 ```text

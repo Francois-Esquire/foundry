@@ -188,13 +188,14 @@ nav,
   grid-template-columns: 1.55fr 1fr 1fr 1fr;
   padding-block: 68px 16px;
 }
-.footer-links p {
+.footer-links > div p {
   margin-top: 18px;
   font-size: 14px;
 }
-.footer-links h2 {
-  margin-bottom: 12px;
+.footer-links .footer-heading {
+  margin: 0 0 12px;
   font: italic clamp(21px, 2vw, 29px) / 1.25 var(--book);
+  color: var(--ink);
   letter-spacing: -0.02em;
 }
 .footer-links nav a {
@@ -241,7 +242,7 @@ nav,
     gap: 28px 10px;
     padding-top: 44px;
   }
-  .footer-links h2 {
+  .footer-links .footer-heading {
     font-size: clamp(17px, 4.5vw, 24px);
   }
   .footer-links nav a {

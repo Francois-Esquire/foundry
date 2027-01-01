@@ -1,8 +1,10 @@
 ---
-title: Economics & usage
+title: Marbles Economics & Usage
 description: Inspect per-workflow spend, invocation counts, timing, provider limits, and model pricing in the Marbles TUI and tie them back to code.
 sidebar:
   label: Economics & usage
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 Once automations run on schedules and triggers, you need to see more than

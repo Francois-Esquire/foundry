@@ -1,8 +1,10 @@
 ---
-title: Evaluations
-description: Build a repeatable Marbles evaluation loop that compares models, harnesses, and skills on recorded cases with preserved evidence and checks.
+title: Marbles Evaluations
+description: Build a repeatable Marbles evaluation loop comparing models, harnesses, and skills on recorded cases with preserved evidence.
 sidebar:
   label: The evaluation loop
+date: 2026-11-12
+lastModified: 2027-01-01
 ---
 
 An evaluation asks whether a specific change improves the work you need done.

@@ -1,8 +1,10 @@
 ---
-title: Runs, threads & streams
+title: Marbles Runs, Threads & Streams
 description: Inspect run trees, follow live agent threads with tool calls and media, steer active steps, and trace stream events back to code.
 sidebar:
   label: Runs, threads & streams
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 Open **Runs** (`3`) to see runs that need you first: a run waiting on an

@@ -1,6 +1,10 @@
 ---
-title: Have it ready each morning
+title: Schedule Your Morning Briefing
 description: Schedule the morning briefing workflow locally with Marbles, handle missed mornings, and choose how to read and refine the daily report.
+sidebar:
+  label: Have it ready each morning
+date: 2026-11-12
+lastModified: 2027-01-01
 ---
 
 ## Prerequisites

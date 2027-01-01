@@ -1,6 +1,10 @@
 ---
-title: Brief and wireframes
+title: Design Brief and Wireframes
 description: Write a product brief, map user journeys and edge states, build plain wireframes and local prototypes, and record design decisions.
+sidebar:
+  label: Brief and wireframes
+date: 2026-11-12
+lastModified: 2027-01-01
 ---
 
 Write the brief before asking an agent for screens. Name who will use the

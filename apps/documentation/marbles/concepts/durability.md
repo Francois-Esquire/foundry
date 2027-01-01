@@ -1,8 +1,10 @@
 ---
-title: Durability
+title: Marbles Durability
 description: Learn what survives hot reloads, restarts, retries, and crashes in Marbles, and how to write steps that replay and repeat safely.
 sidebar:
   label: Durability
+date: 2026-11-24
+lastModified: 2027-01-01
 ---
 
 What happens if you close the dashboard, edit a workflow file, restart the

@@ -1,9 +1,37 @@
 export const site = {
   description:
-    "Open-source tools and primitives for building with AI. Piece together workflows with Marbles, write portable prompts, and explore Foundry Research.",
-  docs: "https://francois-esquire.github.io/foundry/",
+    "Open-source, local-first TypeScript tools for AI coding agents. Build durable workflows with Marbles, write portable prompts, and explore Research.",
+  docs: "https://docs.foundry.sh/",
   repository: "https://github.com/Francois-Esquire/foundry",
 };
+
+export interface FaqItem {
+  readonly answer: string;
+  readonly question: string;
+}
+
+export const faqs: readonly FaqItem[] = [
+  {
+    answer:
+      "Foundry is an MIT-licensed, local-first TypeScript toolkit for working with AI coding agents like Claude Code, Codex, Pi, and OpenCode. It is built as small, composable tools: Marbles for durable workflows, Prompts for portable cross-harness prompts, plus Works and Spyglass in Foundry Research.",
+    question: "What is Foundry?",
+  },
+  {
+    answer:
+      "Yes. Foundry is open source under the MIT license on GitHub. You can install Marbles, Prompts, and Spyglass for free and run them locally with your own model providers or coding agent subscriptions.",
+    question: "Is Foundry free and open source?",
+  },
+  {
+    answer:
+      "No. Marbles, Prompts, and Spyglass run locally on your machine and keep run history on disk in local SQLite. Your code is only sent to the model providers or coding harnesses you configure.",
+    question: "Does Foundry send my code to a cloud service?",
+  },
+  {
+    answer:
+      "Marbles workflows are plain TypeScript files in .foundry/marbles/, backed by local SQLite durability instead of a hosted control plane. They combine deterministic shell commands with any coding harness — Claude Code, Codex, Pi, OpenCode, and more — so plain code runs the checks and the agent handles judgment, without vendor lock-in.",
+    question: "How does Marbles compare to LangGraph, Temporal, or agent SDKs?",
+  },
+];
 
 export const worksArt = {
   height: 640,

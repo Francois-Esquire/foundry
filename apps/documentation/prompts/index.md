@@ -1,8 +1,10 @@
 ---
-title: Prompts
+title: Portable Prompts
 description: Write a prompt once in TypeScript and render its skill, file, and agent references in the dialect of each Marbles harness.
 sidebar:
   label: Introduction
+date: 2026-11-12
+lastModified: 2027-01-01
 ---
 
 ## One prompt, many dialects
@@ -162,3 +164,21 @@ rule files. [Linting](/prompts/lint) covers the ESLint, Oxlint, and Biome rules
 that check them statically using `@foundry/prompts`.
 
 ![One review written for Claude Code, Codex, and Pi, each reference highlighted in VS Code](../_shared/prompts/harnesses-dark.png)
+
+## Frequently asked questions
+
+### Do I need to install a separate package to use Portable Prompts?
+
+No. `@foundry.sh/marbles` re-exports the `prompt` tagged template, `prompt.skill`, and `Prompt` type directly. Inside the Foundry monorepo, the underlying MIT-licensed, Web-standard engine lives in `@foundry/prompts`.
+
+### Which coding-agent harnesses are supported?
+
+Built-in dialects render references for Claude Code, Codex, Pi, OpenCode, Antigravity, Hermes, Grok Build (via the Cursor SDK), and plain-text direct API models. Changing an agent's `provider` in Marbles automatically re-renders both its prompt and any `prompt.skill` bodies into the target dialect.
+
+### Does mentioning `$skill` or `@file` install a skill or grant file access?
+
+No. References capture structured intent and render into each harness's native syntax; they do not install missing skills or bypass permission boundaries. Attach skills with `skills.load()` or `skills.define()` and control file and tool access through agent permission profiles.
+
+### How can I catch broken prompt references before running an agent?
+
+Use `@foundry/linting` to check skill, agent, file, and command references statically in ESLint, Oxlint, or Biome, use `assemble(...)` for typed runtime diagnostics (`unresolved-reference`, `foreign-notation`, `template-only`), and install the Foundry Prompts VS Code extension for live syntax highlighting.

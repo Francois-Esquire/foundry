@@ -1,6 +1,8 @@
 ---
 title: Docs drift watcher
 description: Watch source files with a Marbles file monitor and run a structured agent check that publishes README and docs drift findings to the Feed.
+date: 2026-11-24
+lastModified: 2027-01-01
 ---
 
 Code changes faster than the README. Every rename leaves a stale command in

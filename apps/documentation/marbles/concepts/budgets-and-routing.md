@@ -1,8 +1,10 @@
 ---
-title: Budgets and routing
+title: Marbles Budgets & Routing
 description: Route workflows across models and subscriptions by quota, time windows, and reported spend while keeping costs visible automatically.
 sidebar:
   label: Budgets and routing
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 Once automations run in the background, token economics stops being an

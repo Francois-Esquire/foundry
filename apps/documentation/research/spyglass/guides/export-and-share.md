@@ -1,8 +1,10 @@
 ---
-title: Export and share a map
-description: Export a self-contained static Spyglass codebase map with spyglass export or exportViewer, refresh safely, and host it on any static server.
-seo:
-  title: Export and Share a Spyglass Map
+title: Export & Share a Spyglass Map
+description: Export a self-contained static Spyglass map with spyglass export or exportViewer, refresh safely, and deploy to any static host.
+sidebar:
+  label: Export and share a map
+date: 2026-12-05
+lastModified: 2027-01-01
 ---
 
 `spyglass serve` is built for exploring a workspace locally on `127.0.0.1`. When

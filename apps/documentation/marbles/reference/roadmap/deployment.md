@@ -1,8 +1,10 @@
 ---
-title: Deployment targets
+title: Marbles Deployment Targets
 description: Explore planned Marbles deployment targets across containers, serverless backends, and network protocols, plus the engine seams required.
 sidebar:
   label: Deployment targets
+date: 2026-11-12
+lastModified: 2027-01-01
 ---
 
 Marbles runs today as one process per machine, hosting every workspace in

@@ -1,6 +1,8 @@
 ---
 title: Adjust the design
-description: Guide focused design iterations using explicit levers like information order, density, typography, and feedback while keeping critique in context.
+description: Guide focused design iterations with levers like hierarchy, density, typography, and feedback while keeping critique in context.
+date: 2026-11-12
+lastModified: 2027-01-01
 ---
 
 A design lever is a variable you can change deliberately, such as content

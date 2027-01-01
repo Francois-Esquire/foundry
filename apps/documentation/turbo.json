@@ -8,7 +8,8 @@
         "$TURBO_ROOT$/packages/assets/**",
         "$TURBO_ROOT$/packages/prompts/package.json",
         "$TURBO_ROOT$/packages/prompts/src/**"
-      ]
+      ],
+      "outputs": [".vercel/**", "dist/**", ".blume/**"]
     },
     "docs:dev": {
       "cache": false,

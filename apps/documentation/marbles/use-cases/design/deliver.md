@@ -1,6 +1,10 @@
 ---
-title: Build and review
+title: Design Build and Review
 description: Hand off an approved design artifact to implementation with executable acceptance criteria, visual review checks, and post-delivery care.
+sidebar:
+  label: Build and review
+date: 2026-11-12
+lastModified: 2027-01-01
 ---
 
 Approve a specific design record before implementation. The handoff should

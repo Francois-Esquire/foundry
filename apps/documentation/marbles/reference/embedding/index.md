@@ -1,8 +1,10 @@
 ---
-title: Embedding
-description: Embed Marbles programmatically in your TypeScript app or test suite using @foundry.sh/marbles/lib, provider subpaths, and bundled packages.
+title: Embedding Marbles
+description: Embed Marbles in a TypeScript app or test suite with @foundry.sh/marbles/lib, provider subpaths, and bundled Foundry packages.
 sidebar:
   label: Overview
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 The `marbles` CLI is one host for your automations. When you want to run a

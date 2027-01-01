@@ -1,6 +1,8 @@
 ---
 title: Compare models and harnesses
 description: Run controlled baseline-versus-candidate comparisons across models and harnesses with frozen fixtures, fresh sessions, and clear scoring.
+date: 2026-11-12
+lastModified: 2027-01-01
 ---
 
 Start with a question you can answer, such as whether a candidate finds more

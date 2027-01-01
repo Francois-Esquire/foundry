@@ -1,8 +1,10 @@
 ---
-title: Workflows
-description: Structure durable Marbles work with step and workflow, wire typed steps together, and choose between nesting, invoking, and keyed enqueuing.
+title: Marbles Workflows
+description: Structure durable Marbles work with step and workflow, chain typed steps, and choose between nesting, invoking, and keyed enqueuing.
 sidebar:
   label: Overview
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 A `step` owns one piece of work. A `workflow` gives a set of steps a name,

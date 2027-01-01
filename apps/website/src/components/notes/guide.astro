@@ -1,27 +1,66 @@
 ---
-import SiteLayout from "../../layouts/site-layout.astro";
-import { fieldNotesDescription as description } from "../../notes";
+import SiteLayout, { type Breadcrumb } from "../../layouts/site-layout.astro";
+import { fieldNotesDescription, fieldNotesMetaDescription } from "../../notes";
 import "../../styles/notes.css";
+
+interface Props {
+  breadcrumbs?: readonly Breadcrumb[];
+  description?: string;
+  headingAccent?: string;
+  headingLead?: string;
+  jsonLd?: readonly Record<string, unknown>[];
+  lead?: string;
+  mainEntityId?: string;
+  ogImage?: string;
+  ogImageAlt?: string;
+  pageType?: "WebPage" | "CollectionPage";
+  title?: string;
+}
 
 const pages = [
   ["/field-notes/", "Contents"],
   ["/field-notes/try/", "Things to try"],
   ["/field-notes/topics/", "Index"],
 ];
-const title =
+const currentTab =
   pages.find(([url]) => url === Astro.url.pathname)?.[1] ?? "Contents";
+
+const {
+  breadcrumbs,
+  description = fieldNotesMetaDescription,
+  headingLead = "Field",
+  headingAccent = "Notes",
+  jsonLd,
+  lead = currentTab === "Contents" ? fieldNotesDescription : description,
+  mainEntityId,
+  ogImage = "/og/field-notes.png",
+  ogImageAlt = "Foundry Field Notes — A handbook for running AI coding agents locally without lowering your standards. An ink drawing of an open spiral notebook.",
+  pageType = "WebPage",
+  title = currentTab === "Contents"
+    ? "Field Notes — Foundry"
+    : `${currentTab} — Field Notes — Foundry`,
+} = Astro.props;
 ---
-<SiteLayout title={title==="Contents"?"Field Notes — Foundry":`${title} — Field Notes`} description={description}>
+<SiteLayout
+  title={title}
+  description={description}
+  ogImage={ogImage}
+  ogImageAlt={ogImageAlt}
+  breadcrumbs={breadcrumbs}
+  pageType={pageType}
+  mainEntityId={mainEntityId}
+  jsonLd={jsonLd}
+>
   <div class="handbook wrap">
     <header class="masthead">
-      <h1>Field <em>Notes</em></h1>
-      <p>{description}</p>
-      {title==="Contents" && <slot name="stages" />}
-      <img src="/art/notebook.svg" width="620" height="460" alt="" />
+      <h1>{headingLead} <em>{headingAccent}</em></h1>
+      <p>{lead}</p>
+      {currentTab === "Contents" && <slot name="stages" />}
+      <img src="/art/notebook.svg" width="620" height="460" alt="An ink drawing of an open spiral notebook." />
     </header>
     <div class="contents">
       <nav aria-label="Browse Field Notes">
-        {pages.map(([url,name])=><a href={url} aria-current={title===name?"page":undefined}>{name}</a>)}
+        {pages.map(([url,name])=><a href={url} aria-current={currentTab===name?"page":undefined}>{name}</a>)}
       </nav>
       <slot />
     </div>

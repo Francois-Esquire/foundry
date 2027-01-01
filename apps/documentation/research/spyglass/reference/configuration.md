@@ -1,8 +1,10 @@
 ---
-title: Configuration
-description: Reference for static JSON configuration in .foundry/spyglass/config.json, including exclusions, domains, architecture rules, and workspace inputs.
-seo:
-  title: Spyglass Configuration
+title: Spyglass Configuration
+description: "Reference for .foundry/spyglass/config.json static JSON configuration: exclusions, domains, architecture rules, and inputs."
+sidebar:
+  label: Configuration
+date: 2026-12-05
+lastModified: 2027-01-01
 ---
 
 Spyglass takes its runtime options from the command line. What a workspace
