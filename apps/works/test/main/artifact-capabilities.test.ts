@@ -3,6 +3,7 @@ import path from "node:path";
 import { Artifacts } from "@foundry/artifacts";
 import { nodeFileReader } from "@foundry/artifacts/node";
 import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
+import { SqliteArtifactStore } from "@foundry/artifacts/store/sqlite";
 import {
   MODULE_CAPABILITY_ACTION,
   MODULE_HOST_PRINCIPAL,
@@ -1020,5 +1021,81 @@ describe("artifact allow-once grants", () => {
         await env.sessions.shutdown();
       }
     });
+
+    it(
+      "forwards allowedFileRoots through composeWorks to both artifact storage and Module gateway",
+      async () => {
+        const dir = await tempDir("works-compose-allowed-roots-");
+        const allowedDir = path.join(dir, "allowed");
+        const outsideDir = path.join(dir, "outside");
+        await mkdir(allowedDir, { recursive: true });
+        await mkdir(outsideDir, { recursive: true });
+        const allowedFile = path.join(allowedDir, "report.md");
+        const outsideFile = path.join(outsideDir, "secret.md");
+        await writeFile(allowedFile, "# Allowed Report\n");
+        await writeFile(outsideFile, "# Secret Note\n");
+
+        const authority = await openWorksAuthorization(
+          path.join(dir, "authorization.sqlite")
+        );
+        onTestFinished(() => authority.close());
+
+        const composed = await composeTestWorks(dir, {
+          allowedFileRoots: [allowedDir],
+          authority,
+        });
+        const { works } = composed;
+        try {
+          const rawArtifacts = new Artifacts({
+            fileReader: nodeFileReader(),
+            store: new SqliteArtifactStore({
+              database: authority.database,
+              scope: "works-artifacts",
+            }),
+          });
+          const allowedDoc = await rawArtifacts.create({
+            entries: {
+              "report.md": { file: allowedFile, mime: "text/markdown" },
+            },
+            name: "Allowed Report",
+            type: "text/markdown",
+          });
+          const outsideDoc = await rawArtifacts.create({
+            entries: {
+              "secret.md": { file: outsideFile, mime: "text/markdown" },
+            },
+            name: "Outside Secret",
+            type: "text/markdown",
+          });
+
+          const { client, mod, session } = await startComposedArtifactModule(
+            composed,
+            "Confined Reader",
+            { runtimeInstanceId: "runtime-confined" }
+          );
+          for (const capability of ARTIFACT_CAPABILITY_NAMES) {
+            await works.rpc.access.approve(mod.id, capability);
+          }
+
+          const chunk = await client.call<ReadChunkResponse>("read", {
+            artifactId: allowedDoc.id,
+          });
+          expect(
+            Buffer.from(chunk.data, "base64").toString("utf8"),
+            "Module reads file-backed artifact inside allowedFileRoots"
+          ).toBe("# Allowed Report\n");
+
+          await expect(
+            client.call("read", { artifactId: outsideDoc.id }),
+            "Module is denied file-backed artifact outside allowedFileRoots"
+          ).rejects.toMatchObject({ code: "unauthorized" });
+
+          await session.return();
+        } finally {
+          await works.close();
+        }
+      },
+      COMPOSED_WORKS_TIMEOUT_MS
+    );
   });
 });

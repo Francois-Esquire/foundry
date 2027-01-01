@@ -78,6 +78,7 @@ const ARTIFACT_DDL = [
 ] as const;
 
 const WORKS_ARTIFACTS_SCOPE = "works-artifacts";
+const STARTUP_ORPHAN_GRACE_MS = 60_000;
 
 export interface OpenWorksArtifactsOptions {
   readonly allowedFileRoots?: readonly string[];
@@ -115,6 +116,7 @@ export async function openWorksArtifacts(
   await pruneOrphanBlobFiles({
     database: options.database,
     files,
+    orphanGraceMs: STARTUP_ORPHAN_GRACE_MS,
   });
   await artifacts.recover();
   return confineArtifactSubstrate(artifacts, options.allowedFileRoots);

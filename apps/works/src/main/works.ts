@@ -81,6 +81,7 @@ import { type QuitCleanup, shutdownInStages } from "./quit";
 import type { Vault } from "./vault/vault";
 
 export interface WorksOptions {
+  readonly allowedFileRoots?: readonly string[];
   readonly artifacts?: ArtifactSubstrate;
   readonly authority?: WorksAuthorization;
   readonly builds?: (sandboxes: ModuleSandboxes) => BuildRuntime;
@@ -244,6 +245,9 @@ async function composeOver(
   const artifactSubstrate =
     options.artifacts ??
     (await openWorksArtifacts({
+      ...(options.allowedFileRoots === undefined
+        ? {}
+        : { allowedFileRoots: options.allowedFileRoots }),
       blobDirectory: path.join(userData, "artifacts", "blobs"),
       database: authority.database,
     }));
@@ -265,6 +269,9 @@ async function composeOver(
   const workflows = new ModuleWorkflows({ execution, models: routes });
   teardown.add(0, workflows);
   const artifactHost = {
+    ...(options.allowedFileRoots === undefined
+      ? {}
+      : { allowedFileRoots: options.allowedFileRoots }),
     artifacts: artifactSubstrate,
     bindings: editorBindings,
     execution,

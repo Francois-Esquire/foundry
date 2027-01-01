@@ -64,7 +64,7 @@ import type {
   ContentLookup,
   ContentPageQuery,
 } from "./index";
-import { ownedWrite } from "./owned";
+import { normalizeStoredContent, ownedWrite } from "./owned";
 import {
   artifactBlobChunks,
   artifactBlobs,
@@ -105,22 +105,25 @@ export function pruneOrphanBlobFiles(
       if (!storableText(path)) {
         return false;
       }
-      const [row] = await database
-        .select({ id: artifactBlobs.id })
-        .from(artifactBlobs)
-        .where(eq(artifactBlobs.path, path))
-        .limit(1);
-      return row !== undefined;
+      return await database.transaction(async (tx) => {
+        const [row] = await tx
+          .select({ id: artifactBlobs.id })
+          .from(artifactBlobs)
+          .where(eq(artifactBlobs.path, path))
+          .limit(1);
+        return row !== undefined;
+      });
     },
-    listRetainedPaths: async () => {
-      const rows = await database
-        .select({ path: artifactBlobs.path })
-        .from(artifactBlobs)
-        .where(isNotNull(artifactBlobs.path));
-      return new Set(
-        rows.flatMap((row) => (row.path === null ? [] : [row.path]))
-      );
-    },
+    listRetainedPaths: async () =>
+      await database.transaction(async (tx) => {
+        const rows = await tx
+          .select({ path: artifactBlobs.path })
+          .from(artifactBlobs)
+          .where(isNotNull(artifactBlobs.path));
+        return new Set(
+          rows.flatMap((row) => (row.path === null ? [] : [row.path]))
+        );
+      }),
     ...(options.orphanGraceMs === undefined
       ? {}
       : { orphanGraceMs: options.orphanGraceMs }),
@@ -274,7 +277,7 @@ export class SqliteArtifactStore implements ArtifactStore {
             eq(artifactContents.id, id)
           )
         );
-      return row ?? null;
+      return row ? normalizeStoredContent(row) : null;
     });
   }
 
@@ -353,16 +356,15 @@ export class SqliteArtifactStore implements ArtifactStore {
               eq(artifactContents.artifactId, artifactId)
             )
           );
-        return (
-          rows
-            .filter(
-              (row) =>
-                row.metadata.sessionId === sessionId &&
-                row.metadata.messageId === messageId
-            )
-            .sort(compareCreated)
-            .at(-1) ?? null
-        );
+        const match = rows
+          .filter(
+            (row) =>
+              row.metadata.sessionId === sessionId &&
+              row.metadata.messageId === messageId
+          )
+          .sort(compareCreated)
+          .at(-1);
+        return match ? normalizeStoredContent(match) : null;
       }
       const rows = await this.#database
         .select(contentColumns)
@@ -377,7 +379,8 @@ export class SqliteArtifactStore implements ArtifactStore {
             sql`json_extract(${artifactContents.metadata}, '$.messageId') = ${messageId}`
           )
         );
-      return rows.sort(compareCreated).at(-1) ?? null;
+      const match = rows.sort(compareCreated).at(-1);
+      return match ? normalizeStoredContent(match) : null;
     });
   }
 
@@ -400,7 +403,7 @@ export class SqliteArtifactStore implements ArtifactStore {
           )
         )
         .limit(1);
-      return row ?? null;
+      return row ? normalizeStoredContent(row) : null;
     });
   }
 
@@ -550,11 +553,11 @@ export class SqliteArtifactStore implements ArtifactStore {
   }
 
   listContents(artifactId?: ArtifactId): Promise<readonly Content[]> {
-    return this.#run(() => {
+    return this.#run(async () => {
       if (artifactId !== undefined && !storableText(artifactId)) {
-        return Promise.resolve([]);
+        return [];
       }
-      return this.#database
+      const rows = await this.#database
         .select(contentColumns)
         .from(artifactContents)
         .where(
@@ -565,6 +568,7 @@ export class SqliteArtifactStore implements ArtifactStore {
               : eq(artifactContents.artifactId, artifactId)
           )
         );
+      return rows.map(normalizeStoredContent);
     });
   }
 
@@ -609,7 +613,12 @@ export class SqliteArtifactStore implements ArtifactStore {
         )
         .orderBy(asc(artifactContents.id))
         .limit(owned.limit + 1);
-      return pageFromRows(rows, owned.limit, undefined, (row) => row.id);
+      return pageFromRows(
+        rows.map(normalizeStoredContent),
+        owned.limit,
+        undefined,
+        (row) => row.id
+      );
     });
   }
 

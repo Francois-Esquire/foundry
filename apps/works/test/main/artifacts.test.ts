@@ -4,6 +4,7 @@ import {
   readdir,
   rm,
   symlink,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -179,17 +180,27 @@ describe("Works artifacts management", () => {
         );
       }
 
-      const orphanName = "00000000-0000-4000-8000-000000000001";
-      const orphan = path.join(blobDirectory, orphanName);
-      await writeFile(orphan, "stale");
+      const staleOrphanName = "00000000-0000-4000-8000-000000000001";
+      const freshOrphanName = "00000000-0000-4000-8000-000000000002";
+      const staleOrphan = path.join(blobDirectory, staleOrphanName);
+      const freshOrphan = path.join(blobDirectory, freshOrphanName);
+      await writeFile(staleOrphan, "stale");
+      await writeFile(freshOrphan, "fresh");
+      const staleTime = new Date(Date.now() - 120_000);
+      await utimes(staleOrphan, staleTime, staleTime);
       await openWorksArtifacts({
         blobDirectory,
         database: authority.database,
       });
       const remaining = await readdir(blobDirectory);
-      expect(remaining, "orphan blob pruned by startup recover").not.toContain(
-        orphanName
-      );
+      expect(
+        remaining,
+        "stale orphan blob pruned by startup recover"
+      ).not.toContain(staleOrphanName);
+      expect(
+        remaining,
+        "fresh orphan blob preserved within startup grace window"
+      ).toContain(freshOrphanName);
     } finally {
       authority.close();
     }

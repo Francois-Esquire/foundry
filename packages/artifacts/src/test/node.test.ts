@@ -1629,6 +1629,93 @@ describe("blob files", () => {
       "abandoned staging swept"
     ).rejects.toMatchObject({ code: "ENOENT" });
   });
+
+  it("refreshes mtime when promoting a previously staged blob file", async () => {
+    const root = join(await temporary("artifact-staging-mtime-"), "blobs");
+    const files = blobFiles(root);
+    const staging = required(files.staging);
+    const staged = await staging.stage(encoder.encode("staged-earlier"));
+    const stagingRoot = join(root, ".staging");
+    const [owner] = await readdir(stagingRoot);
+    const stagedFile = join(stagingRoot, required(owner), staged);
+    const stale = new Date(Date.now() - 5 * 60_000);
+    await utimes(stagedFile, stale, stale);
+    expect(
+      (await stat(stagedFile)).mtimeMs,
+      "staged file backdated"
+    ).toBeLessThan(Date.now() - 4 * 60_000);
+
+    const beforePromote = Date.now() - 5000;
+    const promoted = await staging.promote(staged);
+    const promotedStats = await stat(join(root, promoted));
+    expect(
+      promotedStats.mtimeMs,
+      "promoted file mtime refreshed to current time"
+    ).toBeGreaterThanOrEqual(beforePromote);
+  });
+
+  it("normalizes legacy blobId entries in JsonArtifactStore and keeps references across writes", async () => {
+    const dir = await temporary("artifact-json-legacy-");
+    const storePath = join(dir, "records.json");
+    const store = new JsonArtifactStore({ path: storePath });
+    const artifacts = new Artifacts({ store });
+    const created = await artifacts.create({
+      entries: { "legacy.txt": { bytes: "hello legacy" } },
+      name: "Legacy Json",
+      type: "text/plain",
+    });
+    const content = required(created.content);
+    const legacyEntry = content.tree["legacy.txt"];
+    if (legacyEntry?.type !== "file" || legacyEntry.blob === undefined) {
+      throw new Error("Expected blob-backed entry");
+    }
+    const legacyBlobId = legacyEntry.blob;
+
+    const raw = JSON.parse(await readFile(storePath, "utf8")) as {
+      contents: { tree: Record<string, Record<string, unknown>> }[];
+    };
+    const fileRecord = required(raw.contents[0]?.tree["legacy.txt"]);
+    fileRecord.blobId = fileRecord.blob;
+    fileRecord.blob = undefined;
+    await writeFile(storePath, JSON.stringify(raw, null, 2), "utf8");
+
+    const reopenedStore = new JsonArtifactStore({ path: storePath });
+    const reopened = new Artifacts({ store: reopenedStore });
+    const loadedContent = required(await reopenedStore.getContent(content.id));
+    expect(loadedContent.tree["legacy.txt"], "normalized to blob").toEqual({
+      blob: legacyBlobId,
+      bytes: legacyEntry.bytes,
+      digest: legacyEntry.digest,
+      mime: legacyEntry.mime,
+      type: "file",
+    });
+    expect(
+      await reopenedStore.findReferences(legacyBlobId),
+      "blob reference indexed on load"
+    ).toEqual({ blobIds: [], contentIds: [content.id] });
+    expect(
+      decoder.decode((await reopened.readFile(content.id, "legacy.txt"))?.blob),
+      "reads legacy blobId entry"
+    ).toBe("hello legacy");
+
+    await reopened.write({
+      artifactId: created.id,
+      changes: { put: { "added.txt": { bytes: "new file" } } },
+    });
+    expect(
+      await reopenedStore.findReferences(legacyBlobId),
+      "legacy blob reference retained after subsequent write"
+    ).toEqual({ blobIds: [], contentIds: [content.id] });
+    expect(
+      decoder.decode((await reopened.readFile(content.id, "legacy.txt"))?.blob),
+      "legacy file remains readable after write"
+    ).toBe("hello legacy");
+    const rewrittenText = await readFile(storePath, "utf8");
+    expect(
+      rewrittenText,
+      "persisted JSON uses blob instead of blobId"
+    ).not.toContain('"blobId"');
+  });
 });
 
 describe("file-backed artifact reader and watcher", () => {

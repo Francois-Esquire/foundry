@@ -68,6 +68,8 @@ export function stagingArea(
       const published = join(base, name);
       await rename(await stagedPath(staged), published);
       try {
+        const now = new Date();
+        await utimes(published, now, now);
         await syncDirectory(base);
       } catch (error) {
         await rm(published, { force: true }).catch(() => undefined);

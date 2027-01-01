@@ -3,7 +3,10 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
+  renameSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -88,19 +91,192 @@ it("keeps other scopes' blobs intact during per-workspace start and prunes only 
     opened.close();
   }
 
-  const stray = join(blobsDir, randomUUID());
-  writeFileSync(stray, "bytes no record names");
+  const staleStray = join(blobsDir, randomUUID());
+  const freshStray = join(blobsDir, randomUUID());
+  writeFileSync(staleStray, "stale bytes no record names");
+  writeFileSync(freshStray, "fresh bytes within grace window");
+  const staleTime = new Date(Date.now() - 120_000);
+  utimesSync(staleStray, staleTime, staleTime);
 
   const hosted = await HostedWorkspaces.open({
     artifacts: artifactsDir,
     marblesDir,
   });
   try {
-    expect(existsSync(stray)).toBe(false);
+    expect(existsSync(staleStray)).toBe(false);
+    expect(existsSync(freshStray)).toBe(true);
     expect(existsSync(join(blobsDir, alphaBlobPath))).toBe(true);
     expect(existsSync(join(blobsDir, betaBlobPath))).toBe(true);
   } finally {
     await hosted.close();
+  }
+});
+
+it("migrates legacy per-scope blob files into the shared flat blobs directory on host open", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "crash-legacy-blobs-"));
+  made.push(dir);
+  const marblesDir = join(dir, "marbles");
+  const artifactsDir = join(dir, "artifacts");
+  const blobsDir = artifactBlobsPath(artifactsDir);
+  mkdirSync(marblesDir, { recursive: true });
+
+  const opened = await initializeDatabase(databasePath(marblesDir));
+  let legacyBlobName: string;
+  let contentId: string;
+  try {
+    const files = blobFiles(blobsDir);
+    const store = new SqliteArtifactStore({
+      database: opened.database,
+      scope: "ws-legacy",
+    });
+    const artifacts = new Artifacts({ files, store });
+    const created = await artifacts.create({
+      entries: { "note.txt": { bytes: "legacy payload" } },
+      name: "legacy",
+      type: "text/plain",
+    });
+    const { content, contentId: createdContentId } = created;
+    const node = content?.tree["note.txt"];
+    if (
+      createdContentId === null ||
+      node?.type !== "file" ||
+      node.blob === undefined
+    ) {
+      throw new Error("Expected blob-backed artifact entry");
+    }
+    contentId = createdContentId;
+    legacyBlobName = (await store.getBlob(node.blob))?.path ?? "";
+  } finally {
+    opened.close();
+  }
+
+  const legacyScopeDir = join(artifactsDir, "ws-legacy");
+  const legacyScopeBlobs = join(legacyScopeDir, "blobs");
+  mkdirSync(legacyScopeBlobs, { recursive: true });
+  renameSync(
+    join(blobsDir, legacyBlobName),
+    join(legacyScopeBlobs, legacyBlobName)
+  );
+  rmSync(blobsDir, { force: true, recursive: true });
+
+  const conflictBlobName = randomUUID();
+  const secondScopeBlobs = join(artifactsDir, "ws-other", "blobs");
+  const secondStaging = join(secondScopeBlobs, ".staging", "keep");
+  mkdirSync(secondStaging, { recursive: true });
+  writeFileSync(join(secondScopeBlobs, conflictBlobName), "legacy-duplicate");
+  mkdirSync(blobsDir, { recursive: true });
+  writeFileSync(join(blobsDir, conflictBlobName), "existing-destination");
+
+  const hosted = await HostedWorkspaces.open({
+    artifacts: artifactsDir,
+    marblesDir,
+  });
+  try {
+    expect(existsSync(join(blobsDir, legacyBlobName))).toBe(true);
+    expect(existsSync(legacyScopeDir)).toBe(false);
+    expect(existsSync(secondStaging)).toBe(true);
+    expect(readFileSync(join(blobsDir, conflictBlobName), "utf8")).toBe(
+      "existing-destination"
+    );
+
+    const store = new SqliteArtifactStore({
+      database: hosted.database,
+      scope: "ws-legacy",
+    });
+    const artifacts = new Artifacts({ files: blobFiles(blobsDir), store });
+    const file = await artifacts.readFile(contentId as never, "note.txt");
+    expect(new TextDecoder().decode(file?.blob)).toBe("legacy payload");
+  } finally {
+    await hosted.close();
+  }
+});
+
+it("preserves another profile's committed blobs when a second marblesDir shares the same artifacts directory", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "crash-shared-artifacts-"));
+  made.push(dir);
+  const firstMarblesDir = join(dir, "profile-a");
+  const secondMarblesDir = join(dir, "profile-b");
+  const sharedArtifacts = join(dir, "shared-artifacts");
+  const blobsDir = artifactBlobsPath(sharedArtifacts);
+  mkdirSync(firstMarblesDir, { recursive: true });
+  mkdirSync(secondMarblesDir, { recursive: true });
+
+  let committedBlobName: string;
+  let contentId: string;
+  const firstDb = await initializeDatabase(databasePath(firstMarblesDir));
+  try {
+    const store = new SqliteArtifactStore({
+      database: firstDb.database,
+      scope: "ws-a",
+    });
+    const artifacts = new Artifacts({ files: blobFiles(blobsDir), store });
+    const created = await artifacts.create({
+      entries: { "report.txt": { bytes: "profile-a committed data" } },
+      name: "report",
+      type: "text/plain",
+    });
+    const { content, contentId: createdContentId } = created;
+    const node = content?.tree["report.txt"];
+    if (
+      createdContentId === null ||
+      node?.type !== "file" ||
+      node.blob === undefined
+    ) {
+      throw new Error("Expected blob-backed artifact entry");
+    }
+    contentId = createdContentId;
+    committedBlobName = (await store.getBlob(node.blob))?.path ?? "";
+  } finally {
+    firstDb.close();
+  }
+
+  const staleTime = new Date(Date.now() - 120_000);
+  utimesSync(join(blobsDir, committedBlobName), staleTime, staleTime);
+
+  const secondBeforeOwner = await HostedWorkspaces.open({
+    artifacts: sharedArtifacts,
+    marblesDir: secondMarblesDir,
+  });
+  try {
+    expect(existsSync(join(blobsDir, committedBlobName))).toBe(true);
+  } finally {
+    await secondBeforeOwner.close();
+  }
+
+  const firstHosted = await HostedWorkspaces.open({
+    artifacts: sharedArtifacts,
+    marblesDir: firstMarblesDir,
+  });
+  await firstHosted.close();
+
+  const secondHosted = await HostedWorkspaces.open({
+    artifacts: sharedArtifacts,
+    marblesDir: secondMarblesDir,
+  });
+  try {
+    expect(existsSync(join(blobsDir, committedBlobName))).toBe(true);
+  } finally {
+    await secondHosted.close();
+  }
+
+  const verifyFirst = await HostedWorkspaces.open({
+    artifacts: sharedArtifacts,
+    marblesDir: firstMarblesDir,
+  });
+  try {
+    const artifacts = new Artifacts({
+      files: blobFiles(blobsDir),
+      store: new SqliteArtifactStore({
+        database: verifyFirst.database,
+        scope: "ws-a",
+      }),
+    });
+    const read = await artifacts.readFile(contentId as never, "report.txt");
+    expect(new TextDecoder().decode(read?.blob)).toBe(
+      "profile-a committed data"
+    );
+  } finally {
+    await verifyFirst.close();
   }
 });
 

@@ -279,10 +279,13 @@ or opt-in `artifacts.recover({ pruneOrphanFiles: true })` for a dedicated single
 Close Workspaces and the filesystem when their owner stops.
 
 For `file`-backed entries on Node/Bun, `@foundry/artifacts/node` exports `nodeFileReader()`
-and `artifactFileWatcher()` (plus `trackedArtifactFiles(tree)`). `artifactFileWatcher()`
-combines lazy `stat` (`mtimeMs` + `size`) caching before re-hashing with debounced OS-native
-`fs.watch` handles on unique parent directories—handling atomic editor saves/renames,
-filtering down to tracked filenames, and opening watchers only while subscribed.
+and `artifactFileWatcher()` (plus `trackedArtifactFiles(tree)`). `nodeFileReader()` reads
+any path recorded in `ContentTree` without path-confinement checks, so hosts accepting input
+from untrusted callers should wrap or confine `fileReader` (and validate incoming `file`
+locators) at their boundary. `artifactFileWatcher()` combines lazy `stat` (`mtimeMs` + `size`)
+caching before re-hashing with debounced OS-native `fs.watch` handles on unique parent
+directories—handling atomic editor saves/renames, filtering down to tracked filenames, and
+opening watchers only while subscribed.
 
 ## Public entries
 
