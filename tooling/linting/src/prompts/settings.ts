@@ -63,7 +63,7 @@ function listDirectory(directory: string, kind: "agent" | "skill"): string[] {
   if (cached !== undefined && now - cached.at < LISTING_TTL_MS) {
     return [...cached.names];
   }
-  let listed: string[] = [];
+  let listed: string[];
   try {
     const entries = readdirSync(directory, { withFileTypes: true });
     listed = entries
@@ -75,7 +75,7 @@ function listDirectory(directory: string, kind: "agent" | "skill"): string[] {
         kind === "skill" ? entry.name : entry.name.replace(MARKDOWN, "")
       );
   } catch {
-    // A directory read failure lists nothing: the kind is covered and no name resolves.
+    listed = [];
   }
   listings.set(directory, { at: now, names: listed });
   return listed;

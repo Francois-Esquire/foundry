@@ -134,9 +134,8 @@ caller's context can support:
 4. Test the reading against the behavior. Add a qualifier only to resolve a concrete
    collision or a plausible misunderstanding that context cannot resolve. Do not encode
    every implementation detail or guard against hypothetical future names.
-5. Define precise semantics in the existing architecture documentation or a short
-   declaration comment when needed. A name need not carry its whole definition, but a
-   comment cannot rescue a misleading name or two conflicting meanings in one context.
+5. Define precise semantics in the existing architecture documentation. If a name
+   suggests the wrong behavior or has two meanings in one context, resolve the ambiguity.
 
 The check is complete when each name reads correctly in use and each retained qualifier
 resolves an identifiable ambiguity. Keep this reasoning brief; record only consequential

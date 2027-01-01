@@ -1,4 +1,3 @@
-// Domain concept; store holds the persisted representation and converters.
 export interface Domain {
   id: string;
   status: string;

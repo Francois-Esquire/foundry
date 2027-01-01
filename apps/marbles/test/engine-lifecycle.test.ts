@@ -285,9 +285,7 @@ it("bounds stop with graceMs when cancellation stalls and still tears down deliv
     kind: "step",
     name: "stuck",
   });
-  engine.observe(TASKS, function onTask() {
-    // observer registers delivery so start() claims the delivery lease
-  });
+  engine.observe(TASKS, () => undefined, { name: "onTask" });
   await engine.start();
   try {
     expect(
@@ -336,9 +334,7 @@ it("tears down delivery and queue when cancellation fails during stop", async ()
     kind: "step",
     name: "running",
   });
-  engine.observe(TASKS, function onTask() {
-    // observer registers delivery so start() claims the delivery lease
-  });
+  engine.observe(TASKS, () => undefined, { name: "onTask" });
   await engine.start();
   try {
     expect(

@@ -148,16 +148,22 @@ async function emitWorktreeLifecycle(
   if (await emitActiveWorktreeEvent(payload)) {
     return;
   }
-  try {
-    const hostEmitter = activeHost()?.bindings.emitWorktreeEvent;
-    if (hostEmitter !== undefined) {
-      await hostEmitter(payload);
-      return;
-    }
-  } catch {
-    // Fall back to emitter captured at creation time when host routing is ambiguous/outside a run.
+  if (!(await emitHostWorktreeEvent(payload))) {
+    await fallbackEmitter?.(payload);
   }
-  await fallbackEmitter?.(payload);
+}
+
+async function emitHostWorktreeEvent(payload: WorktreeEvent): Promise<boolean> {
+  try {
+    const emit = activeHost()?.bindings.emitWorktreeEvent;
+    if (!emit) {
+      return false;
+    }
+    await emit(payload);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function createWorktreeHandle(

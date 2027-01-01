@@ -286,7 +286,6 @@ describe("a file database other connections and processes share", () => {
 
     let externalAttempt: string | undefined;
     const saved = await writeTransaction(db, async (tx) => {
-      // Even before any write runs, BEGIN IMMEDIATE already holds the write lock.
       externalAttempt = execInAnotherProcess(path, [
         "BEGIN IMMEDIATE",
         "INSERT INTO items (scope, id, item_count, data, note) VALUES ('s', 'ext', 1, x'01', 'ext')",
@@ -342,9 +341,7 @@ describe("a file database other connections and processes share", () => {
             rows = statement.all(...params) as unknown as unknown[][];
             rowIndex = -1;
           },
-          free() {
-            // node:sqlite statements are finalized automatically.
-          },
+          free: () => undefined,
           get(params?: SQLInputValue[]) {
             if (params !== undefined) {
               statement.setReturnArrays(true);

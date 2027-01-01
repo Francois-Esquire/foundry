@@ -951,7 +951,6 @@ describe("generation runtime and source watcher in-process", () => {
       },
       watcher: { start: () => undefined, stop: () => undefined },
     });
-    // Connect via in-memory transport with immediate register reply.
     let onMsg: ((m: Message) => void) | undefined;
     const duplex: Transport = {
       ...transport,
@@ -1094,7 +1093,6 @@ describe("generation runtime and source watcher in-process", () => {
       await hosted.registry.touch(wsA, configA, { hosted: true });
       await hosted.registry.touch(wsB, configB, { hosted: true });
 
-      // Unhost B mid-stage so load() must resolve B's ID before pruning it.
       const origStage = hosted.stageRegistered.bind(hosted);
       hosted.stageRegistered = async () => {
         const staged = await origStage();
@@ -1110,7 +1108,6 @@ describe("generation runtime and source watcher in-process", () => {
         peers: [{ id: "1", pid: process.pid, started: null }],
       });
 
-      // Finding 1: detach queued behind an in-flight reload must NOT exclude host from retireHosts().
       const releaseReload = Promise.withResolvers<unknown>();
       runtime.requestSteward = () => releaseReload.promise;
       const reloading = coordinator.reload(wsA.id);
@@ -1125,7 +1122,6 @@ describe("generation runtime and source watcher in-process", () => {
       expect(peerCalls).toBe(2);
       expect((await hosted.registry.read(wsA.id))?.hosted).toBe(false);
 
-      // Finding 2: legacy pre-upgrade steward timeout message is recognized as peer timeout.
       expect(
         isPeerTimeout(
           new RemoteError({
@@ -1135,21 +1131,24 @@ describe("generation runtime and source watcher in-process", () => {
         )
       ).toBe(true);
 
-      // Finding 3: unhostPeer awaits in-flight unregister close even after map removal.
       const closeGate = Promise.withResolvers<boolean>();
-      let closeSettled = false;
-      hosted.unregister = () =>
-        closeGate.promise.finally(() => {
-          closeSettled = true;
-        });
-      const retryUnhost = coordinator.unhostPeer(wsA.id);
-      await new Promise((r) => setTimeout(r, 15));
-      expect(closeSettled).toBe(false);
+      const closing = Promise.withResolvers<void>();
+      const order: string[] = [];
+      hosted.unregister = async () => {
+        closing.resolve();
+        const removed = await closeGate.promise;
+        order.push("closed");
+        return removed;
+      };
+      const retryUnhost = coordinator.unhostPeer(wsA.id).then(() => {
+        order.push("unhosted");
+      });
+      await closing.promise;
+      await new Promise<void>((resolve) => setImmediate(resolve));
       closeGate.resolve(true);
       await retryUnhost;
-      expect(closeSettled).toBe(true);
+      expect(order).toEqual(["closed", "unhosted"]);
 
-      // Finding 4: dashboard.snapshot re-validates host after peer gather.
       let hostAlive = true;
       const staleSnapshot = vi.fn();
       const cmds = hostCommands({

@@ -148,8 +148,10 @@ function finishCoastSeparation(regions: IslandGeometry[], gap: number): void {
     [...regions].sort((a, b) => a.id.localeCompare(b.id)),
     gap
   );
-  for (let step = 0; step < 250 && separate() > 0.001; step += 1) {
-    // Finish separation after attraction stops.
+  for (let step = 0; step < 250; step += 1) {
+    if (!(separate() > 0.001)) {
+      break;
+    }
   }
 }
 

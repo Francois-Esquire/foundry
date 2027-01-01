@@ -1,4 +1,5 @@
 import path from "node:path";
+import { trySync } from "@foundry/lib/errors";
 import { ORPCError } from "@orpc/server";
 import type { RouterContext } from "./api/context";
 import { RemoteDesktopError, RemoteDesktopHost } from "./api/desktop-relay";
@@ -154,11 +155,7 @@ export async function startWorksDaemon(
       ...(token === undefined ? {} : { token }),
     });
   } catch (error) {
-    try {
-      desktopRelay.detach("Daemon startup failed");
-    } catch {
-      // Preserve startup error while ensuring Works still closes cleanly.
-    }
+    trySync(() => desktopRelay.detach("Daemon startup failed"));
     await works.close();
     throw error;
   }

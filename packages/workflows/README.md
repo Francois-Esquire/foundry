@@ -258,6 +258,8 @@ workflow.stateChanges: ReadableStream<WorkflowState>;
 workflow.setRunId(id);
 ```
 
+The queue assigns run IDs. `setRunId` remains available for older hosts and has no effect.
+
 ```typescript
 type WorkflowResult<O> =
   WorkflowComplete<O> | WorkflowFailed | WorkflowCancelled;

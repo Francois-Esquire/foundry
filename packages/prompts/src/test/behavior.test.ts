@@ -466,7 +466,6 @@ describe("cookedToRaw", () => {
   it("maps cooked offsets across unescaped CRLF template newlines", () => {
     const raw = "line1\r\n$review\r\nend";
     const toRaw = cookedToRaw(raw);
-    // Cooked is "line1\n$review\nend": "$review" sits at [6, 13), "end" at [14, 17).
     expect(raw.slice(toRaw(6), toRaw(13)), "second line slice").toBe("$review");
     expect(raw.slice(toRaw(14), toRaw(17)), "third line slice").toBe("end");
     expect(toRaw(17), "end of cooked reaches end of raw").toBe(raw.length);

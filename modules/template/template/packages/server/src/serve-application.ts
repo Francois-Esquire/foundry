@@ -11,8 +11,6 @@ export async function serveApplication(
 ): Promise<Response> {
   const url = new URL(request.url);
   if (options.developmentAppOrigin !== undefined) {
-    // Assigned, not resolved: a path starting with "//" would otherwise
-    // name another host.
     const target = new URL(options.developmentAppOrigin);
     target.pathname = url.pathname;
     target.search = url.search;

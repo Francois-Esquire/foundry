@@ -774,7 +774,6 @@ export class Modules {
       authTransaction !== undefined
     ) {
       if (authStore instanceof MemoryAuthorizationStore) {
-        // MemoryAuthorizationStore commits infallibly, so keeping it outer rolls auth back if the module store fails at commit.
         return await authTransaction((txAuthStore) =>
           this.#exclusive((store) =>
             work(
@@ -790,7 +789,6 @@ export class Modules {
         );
       }
       if (this.#store instanceof MemoryModuleStore) {
-        // MemoryModuleStore commits infallibly, so keeping it outer rolls module state back if the auth store fails at commit.
         return await this.#exclusive((store) =>
           authTransaction((txAuthStore) =>
             work(

@@ -31,7 +31,6 @@ const FENCE_PICKETS = 6;
 fn paperColor() -> vec3f { return params.paper.rgb; }
 fn inkColor() -> vec3f {
   let luminance = dot(params.paper.rgb, vec3f(0.2126, 0.7152, 0.0722));
-  // Foundry ink (#1c1a17) on light paper, warm paper (#fbf9f4) on dark surfaces.
   return select(vec3f(0.1098, 0.102, 0.0902), vec3f(0.9843, 0.9765, 0.9569), luminance < 0.45);
 }
 
@@ -63,7 +62,6 @@ fn triangle(p: vec2f, a: vec2f, b: vec2f, c: vec2f) -> f32 {
 fn coverage(d: f32, aa: f32) -> f32 { return 1.0 - smoothstep(0.0, aa, d); }
 fn stroke(d: f32, width: f32, aa: f32) -> f32 { return coverage(d - width, aa); }
 
-// Equidistant fisheye projection: 3D world point -> 2D sky-screen point.
 fn project3D(world: vec3f) -> vec3f {
   let cx = dot(world, params.camRight.xyz);
   let cy = dot(world, params.camUp.xyz);
@@ -75,7 +73,6 @@ fn project3D(world: vec3f) -> vec3f {
   return vec3f(xy, cz);
 }
 
-// Inverse equidistant fisheye: 2D sky-screen point -> normalized 3D world ray.
 fn unproject(screen: vec2f) -> vec3f {
   let rho = length(screen);
   let theta = rho * params.fov;
@@ -88,19 +85,14 @@ fn unproject(screen: vec2f) -> vec3f {
   );
 }
 
-// ============================================================================
-// LAYER 1: 3D FISHEYE WATERCOLOR CLOUDS (camera-projected sky dome)
-// ============================================================================
 fn cloudWash(screen: vec2f, uv: vec2f, grain: f32, wash: f32) -> f32 {
   if (uv.y > 0.78) { return 0.0; }
   let ray = unproject(screen);
   if (ray.y < 0.04) { return 0.0; }
 
-  // Project onto an overhead cloud canopy so clouds curve naturally with the fisheye camera.
   let skyPos = ray.xz / (ray.y + 0.30);
   let drift = vec2f(params.time * 0.015 * params.wind, -params.time * 0.004 * params.wind);
 
-  // Domain-warped 3-octave FBM for crisp, feathery watercolor cumulus wisps (not blurry blobs).
   let p = skyPos * vec2f(0.68, 0.88) - drift + vec2f(0.42, -0.22);
   let warp = vec2f(
     gradientNoise(ORIGIN, 0, vec3f(p * 1.15, 0.3), 101u, 11u),
@@ -112,12 +104,10 @@ fn cloudWash(screen: vec2f, uv: vec2f, grain: f32, wash: f32) -> f32 {
   let n2 = gradientNoise(ORIGIN, 2, vec3f(q * 2.2, 3.6), 101u, 15u);
   let fbm = n0 * 0.56 + n1 * 0.29 + n2 * 0.15;
 
-  // Carve into sparse, distinct cumulus ribbons with delicate watercolor pigment-edge pooling.
   let body = smoothstep(0.16, 0.52, fbm);
   let rim = smoothstep(0.10, 0.22, fbm) * (1.0 - smoothstep(0.24, 0.44, fbm));
   let fineEdge = smoothstep(0.20, 0.30, fbm) * (1.0 - smoothstep(0.32, 0.48, fbm));
 
-  // Secondary lighter wisp band in Fold 2 so the lower sky has gentle atmosphere too.
   let p2 = skyPos * vec2f(0.52, 0.72) - drift * 0.65 + vec2f(-1.25, 1.05);
   let m0 = gradientNoise(ORIGIN, 0, vec3f(p2 + warp * 0.24, 4.1), 101u, 16u);
   let m1 = gradientNoise(ORIGIN, 1, vec3f(p2 * 1.6, 5.2), 101u, 17u);
@@ -132,12 +122,6 @@ fn cloudWash(screen: vec2f, uv: vec2f, grain: f32, wash: f32) -> f32 {
   return clamp(pigment * params.cloudOpacity, 0.0, 0.28);
 }
 
-// ============================================================================
-// LAYER 2: WEATHERED RIGHT-EDGE PICKET FENCE + KITE & SWEEPING STRING
-// ============================================================================
-// Truly vertical 3D wooden pickets standing along the right side of the viewer.
-// Extending each picket's base deep down (-Y = -4.8) guarantees every single slat
-// enters at a natural fisheye diagonal from the RIGHT EDGE and NEVER shows a cut-off bottom.
 fn picketTop(i: i32) -> vec3f {
   let fi = f32(i);
   let stepDir = vec3f(0.05, 0.0, -0.27);
@@ -150,7 +134,6 @@ fn picketBase(i: i32) -> vec3f {
   let top = picketTop(i);
   let fi = f32(i);
   let lean = sin(fi * 1.9 + 0.4) * 0.08;
-  // Deep vertical drop + slight outward lean -> exits strictly off the right edge of the fisheye lens!
   return vec3f(top.x + 1.15 + lean, -4.4, top.z);
 }
 
@@ -174,14 +157,12 @@ fn paintPicket(
   var grainB = 100.0;
   var shadeSide = 100.0;
 
-  // Subdivide into 6 segments so fisheye curvature bends the vertical slats smoothly.
   for (var s = 0; s < 6; s++) {
     let t0 = f32(s) / 6.0;
     let t1 = f32(s + 1) / 6.0;
     let c0 = mix(root, topC, t0);
     let c1 = mix(root, topC, t1);
 
-    // Subtle organic wood-edge wobble so slats look hand-hewn, not CAD rectangles.
     let w0 = halfW * (1.0 + 0.045 * sin(t0 * 14.0 + fi * 3.1));
     let w1 = halfW * (1.0 + 0.045 * sin(t1 * 14.0 + fi * 3.1));
 
@@ -197,12 +178,10 @@ fn paintPicket(
     shape = min(shape, min(triangle(p, bl.xy, br.xy, tr.xy), triangle(p, bl.xy, tr.xy, tl.xy)));
     outline = min(outline, min(segment(p, bl.xy, tl.xy), segment(p, br.xy, tr.xy)));
 
-    // Shaded right third of each wooden slat for 3D hand-inked volume.
     let sm0 = mix(bl.xy, br.xy, 0.66);
     let sm1 = mix(tl.xy, tr.xy, 0.66);
     shadeSide = min(shadeSide, min(triangle(p, sm0, br.xy, tr.xy), triangle(p, sm0, tr.xy, sm1)));
 
-    // Organic wavy wood-grain fibers along the slat.
     let g0a = mix(bl.xy, br.xy, 0.24 + 0.04 * sin(t0 * 9.0 + fi));
     let g1a = mix(tl.xy, tr.xy, 0.24 + 0.04 * sin(t1 * 9.0 + fi));
     let g0b = mix(bl.xy, br.xy, 0.52 + 0.05 * cos(t0 * 11.0 + fi * 2.0));
@@ -213,7 +192,6 @@ fn paintPicket(
     grainB = min(grainB, segment(p, g0c, g1c));
   }
 
-  // Rustic weathered beveled/blunt wooden cap (NOT a sharp cartoon pencil tip!).
   let capL = project3D(topC - tangent * halfW);
   let capR = project3D(topC + tangent * halfW);
   let capPeakL = project3D(topC - tangent * (halfW * 0.38) + axis * 0.055);
@@ -234,9 +212,7 @@ fn paintPicket(
   if (inside > 0.001) {
     let woodWash = 0.045 + 0.05 * clamp(washDensity(p * 7.5 + vec2f(fi * 1.7, 0.0)), -0.5, 0.5);
     color = mix(color, mix(paperColor(), inkColor(), woodWash), inside);
-    // Subtle hand-inked shadow wash along the shaded edge of the slat.
     color = mix(color, inkColor(), coverage(shadeSide, aa) * inside * 0.14);
-    // Fine ink wood-grain etching lines.
     color = mix(color, inkColor(), stroke(grainA, penWidth * 0.32, aa) * inside * 0.42);
     color = mix(color, inkColor(), stroke(grainB, penWidth * 0.28, aa) * inside * 0.52);
   }
@@ -309,7 +285,6 @@ fn paintString(p: vec2f, baseColor: vec3f, aa: f32, penWidth: f32) -> vec3f {
   return mix(baseColor, inkColor(), stroke(d, penWidth * 0.56, aa) * 0.90);
 }
 
-// Flat open diamond kite facing the upward-looking viewer, gently breathing in the breeze.
 fn kitePoint(local: vec3f) -> vec3f {
   let toViewer = normalize(-params.kitePos.xyz);
   let refUp = vec3f(-0.42, 0.0, 0.91);
@@ -376,17 +351,12 @@ fn paintKiteAndTail(p: vec2f, baseColor: vec3f, aa: f32, penWidth: f32) -> vec3f
   return color;
 }
 
-// ============================================================================
-// LAYER 3: ORGANIC WATERCOLOR MEADOW GRASS + MARBLES MINI-SCENE
-// ============================================================================
-// Wide, flattened elliptical bottom boundary (much wider than it is tall).
 fn groundBottomEdge(u: f32) -> f32 {
   let nx = (u - 0.5) * 2.0;
   let arc = 1.0 - sqrt(max(0.02, 1.0 - nx * nx * 0.90));
   return 0.960 - 0.082 * arc;
 }
 
-// Hair-thin, organically arching botanical ink stroke with continuous taper.
 fn fineGrassStroke(
   gp: vec2f,
   base: vec2f,
@@ -420,8 +390,6 @@ fn fineGrassStroke(
   return minVal;
 }
 
-// Organic wind-swept meadow grass: 3 independently rooted blades per cell guided by a smooth
-// wind flow field (no repeated \ | / forks, no robotic parallel //// hatching).
 fn organicMeadowInk(
   gp: vec2f,
   foldAspect: f32,
@@ -442,7 +410,6 @@ fn organicMeadowInk(
       let cell = baseCell + vec2f(f32(cx), f32(cy));
       let cellSeed = hash21(cell + vec2f(17.3, 5.3));
 
-      // Natural clumping pockets + sunlit clearing evaluated at cell center.
       let cellCenter = (cell + vec2f(0.5)) * cellSize - layerOffset;
       let cellU = cellCenter.x / foldAspect + 0.5;
       if (cellU < 0.05 || cellU > 0.97) {
@@ -466,7 +433,6 @@ fn organicMeadowInk(
         continue;
       }
 
-      // Smooth low-frequency wind flow so nearby blades sway & bend organically together.
       let flow = gradientNoise(ORIGIN, 0, vec3f(cellCenter * 1.8, 0.6), 304u, 32u);
 
       for (var b = 0; b < 3; b++) {
@@ -475,7 +441,6 @@ fn organicMeadowInk(
         let r2 = hash21(cell + vec2f(9.7 + fb * 3.1, 2.9 + fb * 8.9));
         let r3 = hash21(cell + vec2f(4.1 + fb * 7.3, 13.7 + fb * 1.7));
 
-        // Independent jittered root inside the cell (never meeting at a single V-point!).
         let root = (cell + vec2f(0.06 + r1 * 0.88, 0.06 + r2 * 0.88)) * cellSize - layerOffset;
         let rootU = root.x / foldAspect + 0.5;
         let localBottom = (groundBottomEdge(rootU) - 0.66) / 0.34 - 0.03;
@@ -484,12 +449,10 @@ fn organicMeadowInk(
           continue;
         }
 
-        // Wide natural height variety: mostly short meadow blades + occasional tall graceful stems.
         let tallAccent = select(1.0, 1.65, r3 > 0.82);
         let rimBoost = 0.72 + 0.44 * (1.0 - smoothstep(localTop, localTop + 0.16, root.y)) + 0.32 * smoothstep(0.66, 0.96, rootU);
         let h = (0.028 + r3 * 0.048) * heightScale * rimBoost * tallAccent;
 
-        // Flow-guided gentle lean with individual blade personality (can arch left or right naturally).
         let lean = (flow * 0.036 + (r1 - 0.44) * 0.055) * heightScale * tallAccent;
         let bend = 0.14 + r2 * 0.28;
         let w = penW * (0.30 + r2 * 0.22);
@@ -505,7 +468,6 @@ fn organicMeadowInk(
   return ink;
 }
 
-// Delicate hand-inked glass marble matching the reference study.
 fn paintMarble(
   gp: vec2f,
   center: vec2f,
@@ -579,7 +541,6 @@ fn paintGroundFold(
   let rightBankRise = smoothstep(0.58, 0.98, uv.x) * 0.06;
   let topY = 0.815 + 0.022 * (nx * nx) - rightBankRise;
 
-  // Feathered watercolor vignette along the wide flattened elliptical curve (matches Little Pond's dissolve).
   let edgeOrganic = wash * 0.016 + grain * 0.10;
   let bottomDissolve = 1.0 - smoothstep(bottomY - 0.042 + edgeOrganic, bottomY + 0.010 + edgeOrganic, uv.y);
   let sideDissolve = smoothstep(0.02, 0.14, uv.x + wash * 0.025) * smoothstep(1.00, 0.88, uv.x - wash * 0.02);
@@ -591,17 +552,14 @@ fn paintGroundFold(
 
   var color = baseColor;
 
-  // 1. Richer pale-gray watercolor meadow ground wash with paper granulation & soft edge pooling.
   let earthN1 = gradientNoise(ORIGIN, 1, vec3f(gp * 2.0, 0.9), 202u, 21u);
   let earthN2 = gradientNoise(ORIGIN, 2, vec3f(gp * 3.4, 1.8), 202u, 22u);
   let pooling = smoothstep(-0.15, 0.55, washDensity(gp * 2.4 + vec2f(3.1, -1.9)));
   let washMask = topDissolve * bottomDissolve * sideDissolve;
-  // Slightly lighter sunlit patch in the central marble clearing, darker watercolor rim along the flanks & edge.
   let clearingLight = 1.0 - 0.28 * exp(-dot((gp - vec2f(0.01 * foldAspect, 0.74)) / vec2f(0.28 * foldAspect, 0.16), (gp - vec2f(0.01 * foldAspect, 0.74)) / vec2f(0.28 * foldAspect, 0.16)));
   let meadowPigment = washMask * clearingLight * clamp(0.095 + earthN1 * 0.032 + earthN2 * 0.018 + pooling * 0.045, 0.0, 0.18);
   color = mix(color, inkColor(), meadowPigment);
 
-  // 2. Back meadow layer: pale, airy, multi-directional grass clumps.
   let backGrass = organicMeadowInk(
     gp,
     foldAspect,
@@ -615,7 +573,6 @@ fn paintGroundFold(
   );
   color = mix(color, inkColor(), backGrass * bottomDissolve);
 
-  // 3. Mid meadow layer: crisp organic grass pockets with left & right arching blades.
   let midGrass = organicMeadowInk(
     gp,
     foldAspect,
@@ -629,14 +586,12 @@ fn paintGroundFold(
   );
   color = mix(color, inkColor(), midGrass * bottomDissolve);
 
-  // 4. Mini-scene of 5 glass marbles nestled cleanly in the sunlit central clearing:
   color = paintMarble(gp, vec2f(-0.11 * foldAspect, 0.72), 0.048, 0.7, gaa, gPen, color);
   color = paintMarble(gp, vec2f(0.11 * foldAspect, 0.68), 0.034, 4.9, gaa, gPen, color);
   color = paintMarble(gp, vec2f(0.045 * foldAspect, 0.715), 0.036, 1.8, gaa, gPen, color);
   color = paintMarble(gp, vec2f(0.145 * foldAspect, 0.725), 0.035, 3.3, gaa, gPen, color);
   color = paintMarble(gp, vec2f(0.095 * foldAspect, 0.765), 0.038, 2.4, gaa, gPen, color);
 
-  // 5. Crisp foreground meadow wisps along the left & right flanks.
   let frontGrass = organicMeadowInk(
     gp,
     foldAspect,
@@ -665,7 +620,6 @@ fn paintSky(uv: vec2f, pixel: f32) -> vec4f {
 @fragment fn fs_main(@location(0) uv: vec2f) -> @location(0) vec4f {
   let pixel = fwidth(uv.y);
   if (params.fixedView == 1u) { return paintSky(uv, pixel); }
-  // Upper 2 folds (uv.y in 0..0.67) share the sky-dome aspect ratio; Fold 3 holds the meadow & marbles.
   let skyUv = vec2f(uv.x, uv.y * 1.5);
   let skyAspect = params.aspect * 1.5;
   let screen = vec2f((skyUv.x - 0.5) * skyAspect, 0.5 - skyUv.y) * 2.0;
@@ -680,11 +634,9 @@ fn paintSky(uv: vec2f, pixel: f32) -> vec4f {
 
   var color = paperColor();
 
-  // Layer 1: 3D fisheye watercolor clouds across Fold 1 & Fold 2.
   let cloud = cloudWash(screen, uv, grain, wash);
   color = mix(color, inkColor(), cloud);
 
-  // Layer 2: Sweeping kite string, open diamond kite, and vertical weathered right-edge picket fence.
   if (uv.y < 0.74) {
     color = paintString(screen, color, aa, penWidth);
   }
@@ -700,10 +652,8 @@ fn paintSky(uv: vec2f, pixel: f32) -> vec4f {
     color = paintKnot(screen, color, aa, penWidth);
   }
 
-  // Layer 3: Organic watercolor meadow grass + marbles mini-scene ending in a wide flattened elliptical wash.
   color = paintGroundFold(uv, color, grain, wash, gaa, penWidth);
 
-  // Texture belongs to pigment. Empty pixels stay exactly the warm paper base color.
   let pigmentCoverage = clamp(length(color - paperColor()) * 3.0, 0.0, 1.0);
   return vec4f(clamp(color + grain * pigmentCoverage, vec3f(0.0), vec3f(1.0)), 1.0);
 }

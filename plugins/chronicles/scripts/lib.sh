@@ -1,10 +1,6 @@
-# Shared helpers for the Chronicles status scripts. Sourced, not executed.
-# Every script is read-only and exits 0: a non-zero exit aborts the skill that invokes it.
-
 project="${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
 root="$project/docs/chronicles"
 
-# Extracts a blockquote metadata field (> **Key:** value), including wrapped continuation lines.
 field() {
   awk -v key="$2" '
     BEGIN { prefix = "> **" key ":**"; plen = length(prefix); found = 0; out = "" }

@@ -119,7 +119,6 @@ export function createBuildRuntime(
   };
 }
 
-/** Runs one guest command and keeps the last 32,768 UTF-16 code units of its combined output. */
 export async function runBuildCommand(
   processes: { readonly spawn: NonNullable<SandboxProcessesFacet["spawn"]> },
   argv: readonly string[],

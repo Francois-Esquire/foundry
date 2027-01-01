@@ -169,7 +169,6 @@ fn coastAt(uv: vec2f, island: u32) -> f32 {
   return textureSampleLevel(coasts, linear, at, i32(island / cells), 0.0).r;
 }
 
-// Match maps/bake-layout.ts and view/selection-resolve.wgsl.
 const BANKS_PER_PAGE = 128u;
 
 fn footprintPages() -> u32 {
@@ -285,7 +284,6 @@ struct SeaFloor {
   past: f32,
 }
 
-// Match maps/bake-layout.ts and scene/water.wgsl.
 const RING_BITS = 48u;
 
 fn seaFloor(p: vec2f, d: f32) -> SeaFloor {

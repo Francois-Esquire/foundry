@@ -1,4 +1,3 @@
-// Two source behaviors here; ten test helpers in store/test.
 export interface Helper {
   h: number;
 }

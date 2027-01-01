@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Lists one effort's artifacts with their own status markers.
-# Never prints chronicles.md content, so phase skills stay outside the Chronicle boundary.
-# Usage: artifacts.sh [effort]
 set -u
 . "$(dirname "$0")/lib.sh"
 

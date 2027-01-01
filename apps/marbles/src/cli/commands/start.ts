@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
+import { tryAsync } from "@foundry/lib/errors";
 import { defineCommand } from "~/cli/command";
 import { UsageError } from "~/cli/errors";
 import { inspectProviderSetup } from "~/setup/providers";
@@ -52,25 +53,21 @@ export const startCommand = defineCommand({
             );
           }
 
-          try {
-            const providers = await inspectProviderSetup({
+          const providers = await tryAsync(() =>
+            inspectProviderSetup({
               rootDir: ctx.flags.rootDir,
               workspace: workspaceAt(ctx.flags.rootDir, result.id, result.root),
-            });
-            if (!providers.hasActiveProvider) {
-              const detected = providers.detected
-                .filter((entry) => entry.taken === undefined)
-                .map((entry) => entry.id);
-              const detectedHint =
-                detected.length > 0
-                  ? ` (detected: ${detected.join(", ")})`
-                  : "";
-              hints.push(
-                `No model providers configured${detectedHint}. Run 'marbles setup' to configure providers.`
-              );
-            }
-          } catch {
-            // Non-fatal: do not fail `marbles start` if provider inspection cannot read state.
+            })
+          );
+          if (providers && !providers.hasActiveProvider) {
+            const detected = providers.detected
+              .filter((entry) => entry.taken === undefined)
+              .map((entry) => entry.id);
+            const detectedHint =
+              detected.length > 0 ? ` (detected: ${detected.join(", ")})` : "";
+            hints.push(
+              `No model providers configured${detectedHint}. Run 'marbles setup' to configure providers.`
+            );
           }
         }
 

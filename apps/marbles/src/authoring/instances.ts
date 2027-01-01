@@ -290,10 +290,6 @@ export function agentInstance<OUTPUT extends Output.Output>(
 
 interface AgentFields<OUTPUT extends OutputSpec> extends AgentRoute {
   readonly mcp?: AgentDefinition["mcp"];
-  /**
-   * Optional system instructions for the agent (not a user turn).
-   * Defaults to `""` when omitted.
-   */
   readonly prompt?: string | Prompt;
   readonly settings?: AgentSettings<OUTPUT>;
   readonly skills?: SkillsInput;

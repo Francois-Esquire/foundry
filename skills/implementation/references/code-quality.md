@@ -147,9 +147,8 @@ Look for:
   by the work unit without an explicit lifecycle; and
 - dead exports, parameters, branches, fixtures, or abstractions left after refactoring.
 
-Keep comments that explain non-obvious constraints, external behavior, safety reasons,
-or decisions the code cannot express. Similar code is not necessarily duplication when
-it represents separate policies.
+Express intent in names and control flow. Record non-obvious constraints and
+tradeoffs in the relevant documentation. Similar code can represent separate policies.
 
 ## Tests and instrumentation
 

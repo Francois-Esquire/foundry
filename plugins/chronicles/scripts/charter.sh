@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Prints the current product map state for Charter: which root artifacts exist,
-# the Visions and their status, the Order index, and the roadmap's global map.
 set -u
 . "$(dirname "$0")/lib.sh"
 

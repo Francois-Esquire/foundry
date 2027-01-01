@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { trySync } from "@foundry/lib/errors";
 
 export function openBrowser(url: string): void {
   let command: string;
@@ -13,14 +14,12 @@ export function openBrowser(url: string): void {
     command = "xdg-open";
     args = [url];
   }
-  try {
+  trySync(() => {
     const child = spawn(command, args, {
       detached: true,
       stdio: "ignore",
     });
     child.on("error", () => undefined);
     child.unref();
-  } catch {
-    // Best-effort browser launch.
-  }
+  });
 }

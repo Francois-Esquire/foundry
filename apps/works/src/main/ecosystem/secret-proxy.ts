@@ -199,11 +199,9 @@ function isBlockedIpv6(ip: string): boolean {
     h0 === 0 && h1 === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0;
 
   if (prefixZero5 && h5 === 0) {
-    // Unspecified (::), loopback (::1), and IPv4-compatible (::/96)
     return true;
   }
   if (prefixZero5 && h5 === 0xff_ff) {
-    // IPv4-mapped IPv6 (::ffff:0:0/96)
     return isBlockedIpv4Octets(
       Math.floor(h6 / 256),
       h6 % 256,
@@ -218,7 +216,6 @@ function isBlockedIpv6(ip: string): boolean {
     h[4] === 0 &&
     h5 === 0
   ) {
-    // NAT64 well-known prefix (64:ff9b::/96)
     return isBlockedIpv4Octets(
       Math.floor(h6 / 256),
       h6 % 256,
@@ -226,11 +223,11 @@ function isBlockedIpv6(ip: string): boolean {
     );
   }
   return (
-    (h0 >= 0xfc_00 && h0 <= 0xfd_ff) || // ULA fc00::/7
-    (h0 >= 0xfe_80 && h0 <= 0xfe_bf) || // Link-local fe80::/10
-    (h0 >= 0xfe_c0 && h0 <= 0xfe_ff) || // Deprecated site-local fec0::/10
-    h0 >= 0xff_00 || // Multicast ff00::/8
-    (h0 === 0x20_01 && h1 === 0x0d_b8) // Documentation 2001:db8::/32
+    (h0 >= 0xfc_00 && h0 <= 0xfd_ff) ||
+    (h0 >= 0xfe_80 && h0 <= 0xfe_bf) ||
+    (h0 >= 0xfe_c0 && h0 <= 0xfe_ff) ||
+    h0 >= 0xff_00 ||
+    (h0 === 0x20_01 && h1 === 0x0d_b8)
   );
 }
 
@@ -457,7 +454,6 @@ function utf8BoundaryIndex(encoded: Buffer, maxBytes: number): number {
   if (encoded.byteLength <= maxBytes) {
     return encoded.byteLength;
   }
-  // Step back past any incomplete UTF-8 continuation bytes (0x80..0xBF) at the cut boundary.
   let end = maxBytes;
   while (end > 0) {
     const byte = encoded[end] ?? 0;

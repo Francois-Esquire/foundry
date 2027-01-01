@@ -12,9 +12,7 @@ function words(frame: string): string {
   return frame.replace(PANEL_TEXT, " ");
 }
 
-function close() {
-  // Quitting is covered in dashboard-quit.test.tsx.
-}
+const close = () => undefined;
 
 afterEach(async () => {
   await unmount();

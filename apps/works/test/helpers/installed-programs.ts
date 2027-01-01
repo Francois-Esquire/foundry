@@ -137,6 +137,9 @@ export function fakePrograms(
   });
   return {
     artifacts,
+    capabilities: options.providers.map(
+      ({ registration }) => registration.descriptor.capability
+    ),
     invocations,
     modules,
     mounted,

@@ -72,8 +72,6 @@ export function advanceBoat(
       Math.sin(desiredHeading - boat.heading),
       Math.cos(desiredHeading - boat.heading)
     );
-    // Steering needs forward travel. Ease the turn radius for nearby goals
-    // so a close click cannot trap the boat in an endless orbit.
     const turnRadius = Math.min(TURN_RADIUS, distance * 0.45);
     const alignment = Math.max(0, Math.cos(error));
     const cruising = settings.speed * Math.min(1, distance / 0.8);
@@ -85,7 +83,6 @@ export function advanceBoat(
     desiredTurn = Math.max(-rudderLimit, Math.min(rudderLimit, error * 2.5));
   }
   boat.turnRate += (desiredTurn - boat.turnRate) * (1 - Math.exp(-dt * 7));
-  // Keep residual rudder motion from rotating a stopped boat.
   const turnLimit =
     boat.speed / Math.min(TURN_RADIUS, Math.max(0.09, distance) * 0.45);
   boat.turnRate = Math.max(-turnLimit, Math.min(turnLimit, boat.turnRate));
@@ -94,8 +91,6 @@ export function advanceBoat(
   boat.z += Math.sin(boat.heading) * boat.speed * dt;
   boat.heel +=
     (-boat.turnRate * boat.speed * 0.22 - boat.heel) * (1 - Math.exp(-dt * 3));
-  // Apparent wind changes with heading and forward motion. Cloth takes time
-  // to refill on the other tack instead of popping through the mast.
   const breeze = 0.9 + 0.12 * Math.sin(time * 0.73);
   const windAcross = Math.sin(0.7 - boat.heading) * breeze;
   const windAlong = Math.cos(0.7 - boat.heading) * breeze - boat.speed;

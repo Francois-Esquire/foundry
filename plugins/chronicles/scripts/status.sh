@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Prints Chronicles effort state for Core: every effort's status and phase, or one
-# effort's Chronicle header, current handoff, and artifacts.
-# Usage: status.sh [effort]
 set -u
 . "$(dirname "$0")/lib.sh"
 
