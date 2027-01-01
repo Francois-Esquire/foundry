@@ -1083,7 +1083,7 @@ describe("sandbox authentication", () => {
     const authenticators = {
       "claude-code": vi.fn(async ({ oauthToken }: { oauthToken?: string }) => ({
         kind: "oauth" as const,
-        token: oauthToken ?? "keychain",
+        token: oauthToken ?? "supplied",
       })),
       codex: vi.fn(async () => ({ kind: "chatgpt" as const, tokens })),
       pi: vi.fn(async () => ({ apiKey: "pi-key", kind: "apiKey" as const })),
@@ -1100,7 +1100,7 @@ describe("sandbox authentication", () => {
     ).resolves.toEqual({ kind: "oauth", token: "explicit" });
     await expect(
       sandboxAuth("claude-code", {}, authenticators)
-    ).resolves.toEqual({ kind: "oauth", token: "keychain" });
+    ).resolves.toEqual({ kind: "oauth", token: "supplied" });
     await expect(
       sandboxAuth("codex", { apiKey: "key" }, authenticators)
     ).resolves.toEqual({ apiKey: "key", kind: "apiKey" });

@@ -1,7 +1,6 @@
-import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { homedir, userInfo } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { execFileRecorded } from "@foundry/lib/node/spawn-record";
 import { PI_DEFAULT_MODEL } from "@foundry/models/drivers/pi";
 import { codexApiKey } from "@foundry/models/providers/codex";
@@ -16,12 +15,6 @@ import {
 } from "~/lib/managers/cli-harnesses";
 
 const execute = execFileRecorded;
-const claudeLogin = z.object({
-  claudeAiOauth: z.object({
-    accessToken: z.string().min(1),
-    expiresAt: z.number(),
-  }),
-});
 
 const codexLogin = z.object({
   auth_mode: z.enum(["chatgpt", "chatgptAuthTokens"]).optional(),
@@ -68,113 +61,6 @@ export async function codexSubscriptionTokens(
   }
   throw new Error(
     "Codex subscription login is unavailable. Sign in with Codex on the host before starting a sandbox session."
-  );
-}
-
-export interface ClaudeLoginLocation {
-  readonly account: string;
-  readonly file: string;
-  readonly service: string;
-}
-
-const KEYCHAIN_ACCOUNT = /^[a-zA-Z0-9._-]+$/;
-
-export function claudeLoginLocation(
-  env: Readonly<Record<string, string | undefined>> = {},
-  host: { readonly home: string; readonly user: string } = {
-    home: homedir(),
-    user: userInfo().username,
-  }
-): ClaudeLoginLocation {
-  for (const name of ["HOME", "CLAUDE_CONFIG_DIR"] as const) {
-    const value = env[name];
-    if (value !== undefined && !isAbsolute(value)) {
-      throw unlocatable(name);
-    }
-  }
-  const secureDir = env.CLAUDE_SECURESTORAGE_CONFIG_DIR;
-  if (secureDir && !isAbsolute(secureDir)) {
-    throw unlocatable("CLAUDE_SECURESTORAGE_CONFIG_DIR");
-  }
-  const home = env.HOME ?? host.home;
-  const config = (env.CLAUDE_CONFIG_DIR ?? join(home, ".claude")).normalize(
-    "NFC"
-  );
-  const secure = env.CLAUDE_SECURESTORAGE_CONFIG_DIR;
-  let hashed: string | undefined;
-  if (secure === undefined) {
-    hashed = env.CLAUDE_CONFIG_DIR ? config : undefined;
-  } else {
-    hashed = secure ? secure.normalize("NFC") : undefined;
-  }
-  const suffix = hashed
-    ? `-${createHash("sha256").update(hashed).digest("hex").slice(0, 8)}`
-    : "";
-  const storage =
-    secure === undefined
-      ? config
-      : (secure || join(home, ".claude")).normalize("NFC");
-  const user = env.USER ?? host.user;
-  return {
-    account: KEYCHAIN_ACCOUNT.test(user) ? user : "claude-code-user",
-    file: join(storage, ".credentials.json"),
-    service: `Claude Code-credentials${suffix}`,
-  };
-}
-
-function unlocatable(name: string): Error {
-  return new Error(
-    `This provider's Claude Code login cannot be located: its ${name} is empty or not an absolute path. Make it absolute, or supply CLAUDE_CODE_OAUTH_TOKEN from claude setup-token.`
-  );
-}
-
-export async function claudeSubscriptionToken(
-  options: {
-    env?: Readonly<Record<string, string>>;
-    platform?: string;
-    readKeychain?: (location: ClaudeLoginLocation) => Promise<string>;
-    readCredentials?: (path: string) => Promise<string>;
-    oauthToken?: string;
-  } = {}
-): Promise<string> {
-  const explicit = options.oauthToken;
-  if (explicit) {
-    return explicit;
-  }
-  const location = claudeLoginLocation(options.env);
-  const sources: (() => Promise<string>)[] = [];
-  if ((options.platform ?? process.platform) === "darwin") {
-    const readKeychain =
-      options.readKeychain ??
-      (async ({ account, service }: ClaudeLoginLocation) =>
-        (
-          await execute(
-            "/usr/bin/security",
-            ["find-generic-password", "-a", account, "-w", "-s", service],
-            options.env ? { env: { ...options.env } } : {}
-          )
-        ).stdout);
-    sources.push(() => readKeychain(location));
-  }
-  const readCredentials =
-    options.readCredentials ?? ((path: string) => readFile(path, "utf8"));
-  sources.push(() => readCredentials(location.file));
-  for (const read of sources) {
-    let login: ReturnType<typeof claudeLogin.safeParse>;
-    try {
-      login = claudeLogin.safeParse(JSON.parse(await read()));
-    } catch {
-      continue;
-    }
-    if (
-      login.success &&
-      login.data.claudeAiOauth.expiresAt > Date.now() + 60_000
-    ) {
-      return login.data.claudeAiOauth.accessToken;
-    }
-  }
-  throw new Error(
-    "Claude Code subscription login is unavailable or expired. Sign in with Claude Code on the host, or supply CLAUDE_CODE_OAUTH_TOKEN from claude setup-token."
   );
 }
 
@@ -293,13 +179,16 @@ async function authenticateClaudeCode(
       "A custom Claude Code endpoint requires its API key for sandbox sessions."
     );
   }
-  return {
-    kind: "oauth",
-    token: await claudeSubscriptionToken({
-      env: options.env,
-      oauthToken: options.env?.CLAUDE_CODE_OAUTH_TOKEN,
-    }),
-  };
+  const oauthToken = options.env?.CLAUDE_CODE_OAUTH_TOKEN?.trim();
+  if (oauthToken) {
+    return {
+      kind: "oauth",
+      token: oauthToken,
+    };
+  }
+  throw new Error(
+    'Claude Code sandbox sessions require an API key or an explicit setup token. Run "claude setup-token" on the host, store the token in an environment variable such as CLAUDE_CODE_OAUTH_TOKEN, and name that variable in the provider\'s oauthToken setting, or use an API key.'
+  );
 }
 
 async function authenticateCodex(

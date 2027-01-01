@@ -31,11 +31,15 @@ before running this example. It edits the mounted project and requires a
 working `bun test` command. Review the permission profile for your project.
 
 A sandbox session prepares the Linux CLI before its first turn. MicroSandbox
-consumes the base image directly. Claude Code and Codex use the selected provider
-instance's API key, or their subscription login when no key is configured.
+consumes the base image directly. For Claude Code, a sandbox uses the selected
+provider instance's API key or an explicit token you generated with
+`claude setup-token` (via the provider's `oauthToken` setting,
+`CLAUDE_CODE_OAUTH_TOKEN`, or a per-session `oauthToken`); Marbles does not read
+the host Claude login for sandboxes. Codex uses the selected provider instance's
+API key, or its subscription login when no key is configured.
 Pi uses the instance’s API key or resolves the selected model’s saved credential on the host.
 A native CLI session can supply an explicit `apiKey`. A Claude Code session
-can instead supply the selected subscription’s `oauthToken`.
+can instead supply an explicit `oauthToken`.
 Only the selected credential enters the sandbox process. Host login directories
 and subscription refresh credentials remain on the host. See
 [Named provider instances](/marbles/core/agents/providers#named-provider-instances).

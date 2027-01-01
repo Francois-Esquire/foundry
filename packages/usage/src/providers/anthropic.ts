@@ -20,16 +20,8 @@ export type {
   AnthropicEarlyResets,
   EnvBillingDetection,
 } from "./anthropic/limits";
-// biome-ignore lint/performance/noBarrelFile: Provider subpath exposes its pure env billing detector and stateless OAuth usage reader.
+// biome-ignore lint/performance/noBarrelFile: Provider subpath exposes its pure env billing detector alongside the Anthropic provider.
 export { detectAnthropicEnvBilling } from "./anthropic/limits";
-export type {
-  AnthropicFetch,
-  AnthropicOAuthUsageOptions,
-} from "./anthropic/oauth";
-export {
-  decodeAnthropicOAuthUsage,
-  readAnthropicOAuthUsage,
-} from "./anthropic/oauth";
 
 export interface AnthropicOptions {
   readonly auth?: "login" | "env";
