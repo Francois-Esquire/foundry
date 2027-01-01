@@ -20,8 +20,6 @@ const appRoot = resolve(
   process.env.FOUNDRY_MODULE_APP_PATH ??
     fileURLToPath(new URL("../../app/dist", import.meta.url)),
 );
-// Bracket lookup: bun build inlines dot-access NODE_ENV at bundle time, which
-// would freeze the built Program in development mode.
 const developmentAppOrigin =
   // biome-ignore lint/complexity/useLiteralKeys: bun build inlines dot-access NODE_ENV at bundle time
   process.env["NODE_ENV"] === "production"
@@ -54,7 +52,6 @@ const yoga = createYoga({
   plugins: productionPlugins,
 });
 
-// The host connects to the Gateway socket; the Module SDK owns its protocol.
 const gateway = createProgramGateway();
 
 Bun.serve({
@@ -73,9 +70,6 @@ Bun.serve({
     if (url.pathname.startsWith("/_foundry/")) {
       return new Response("Not found", { status: 404 });
     }
-    // The host theme for this app's views. Select works.system.theme under the
-    // alias "theme" in foundry.module.json; until Access approves it the relay
-    // answers with an error and views keep their CSS appearance.
     if (url.pathname === MODULE_THEME_PATH) {
       server.timeout(request, 0);
       return relayModuleTheme(gateway, request);

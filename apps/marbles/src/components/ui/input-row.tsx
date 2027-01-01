@@ -84,7 +84,6 @@ export function InputRow({
           error instanceof NativeError &&
           error.status === NativeStatus.OutputBusy
         ) {
-          // The next native frame supplies the width through onSizeChange.
           return;
         }
         throw error;

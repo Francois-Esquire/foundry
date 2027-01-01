@@ -65,21 +65,21 @@ const log = (line: string) => {
   process.stdout.write(`${line}\n`);
 };
 
+async function pageTarget() {
+  const response = await fetch(`http://127.0.0.1:${port}/json`);
+  const targets = (await response.json()) as {
+    type: string;
+    webSocketDebuggerUrl: string;
+  }[];
+  return targets.find((target) => target.type === "page")?.webSocketDebuggerUrl;
+}
+
 async function findPage(): Promise<string> {
   for (let attempt = 0; attempt < 60; attempt += 1) {
     await sleep(250);
-    try {
-      const response = await fetch(`http://127.0.0.1:${port}/json`);
-      const targets = (await response.json()) as {
-        type: string;
-        webSocketDebuggerUrl: string;
-      }[];
-      const page = targets.find((target) => target.type === "page");
-      if (page) {
-        return page.webSocketDebuggerUrl;
-      }
-    } catch {
-      // The browser is still starting.
+    const target = await pageTarget().catch(() => undefined);
+    if (target) {
+      return target;
     }
   }
   throw new Error("The browser never exposed a page target.");

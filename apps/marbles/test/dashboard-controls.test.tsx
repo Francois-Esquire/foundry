@@ -20,9 +20,7 @@ import {
 const WRITE_STEP = /Step\s+: write/;
 const WORKSPACE_PICKER_BORDER = /╭─Workspaces/g;
 
-function close() {
-  // Quitting is covered in dashboard-quit.test.tsx.
-}
+const close = () => undefined;
 
 afterEach(unmount);
 

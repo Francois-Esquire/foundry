@@ -90,7 +90,6 @@ describe("shared setup engine", () => {
         rootDir: state,
       });
 
-    // 1. Fresh state: needs auto-setup
     const initial = await inspect();
     expect(initial.providers.hasActiveProvider, "initial providers").toBe(
       false
@@ -109,7 +108,6 @@ describe("shared setup engine", () => {
     expect(initial.skills.installed, "initial skills").toBe(false);
     expect(needsAutoSetup(initial), "needsAutoSetup fresh").toBe(true);
 
-    // 2. Providers: add global, toggle off/on, add local instance, configure, remove
     const ws = workspaceAt(
       state,
       initial.workspace.workspaceId,
@@ -200,7 +198,6 @@ describe("shared setup engine", () => {
       "falls back to global"
     ).toBe("global");
 
-    // 3. Workspace scaffolding: creates files and never overwrites
     const scaffolded = await scaffoldWorkspace({
       configPath: initial.workspace.configPath,
       skipIfExists: true,
@@ -222,7 +219,6 @@ describe("shared setup engine", () => {
       "configured workspace + global provider fallback skips auto-setup"
     ).toBe(false);
 
-    // 4. Local .mcp.json: preserves existing servers/keys, idempotent, safe remove
     const mcpPath = join(workspaceDir, ".mcp.json");
     await writeFile(
       mcpPath,
@@ -273,7 +269,6 @@ describe("shared setup engine", () => {
       },
     });
 
-    // 5. Global MCP targets: Claude Code JSON, Cursor JSON, Codex TOML
     await writeFile(
       join(homeDir, ".claude.json"),
       JSON.stringify({ theme: "dark" })
@@ -387,7 +382,6 @@ describe("shared setup engine", () => {
     const codexPath = join(codexDir, "config.toml");
     await mkdir(codexDir, { recursive: true });
 
-    // 1. Complex TOML with multiline string containing fake header + [[skills.config]] + [mcp_servers.marbles.env] + preceding comment
     const complexToml = [
       'prompt = """',
       "line 1",
@@ -410,15 +404,12 @@ describe("shared setup engine", () => {
     ].join("\n");
     await writeFile(codexPath, complexToml);
 
-    // Already detected via quoted header -> install is unchanged (no duplicate!)
     expect(
       installMcpTarget({ homeDir, root: workspaceDir, targetId: "codex" })
         .action
     ).toBe("unchanged");
     expect(await readFile(codexPath, "utf8")).toBe(complexToml);
 
-    // Removal strips both [mcp_servers."marbles"] and [mcp_servers.marbles.env],
-    // preserves [[skills.config]], its leading comment, and the blank lines inside the multiline string.
     expect(
       removeMcpTarget({ homeDir, root: workspaceDir, targetId: "codex" }).action
     ).toBe("removed");
@@ -433,7 +424,6 @@ describe("shared setup engine", () => {
       '# Keep this comment for skills\n[[skills.config]]\nname = "demo"'
     );
 
-    // 2. Inline [mcp_servers]\nmarbles = { ... } is detected and never duplicated
     const inlineToml =
       '[mcp_servers]\nmarbles = { command = "custom-marbles", args = ["mcp"] }\n';
     await writeFile(codexPath, inlineToml);
@@ -449,7 +439,6 @@ describe("shared setup engine", () => {
   });
 
   it("preserves symlinks, file modes (0600 for new global configs), and custom JSON MCP entries", async () => {
-    // 1. New global config created with 0o600
     await mkdir(join(homeDir, ".cursor"), { recursive: true });
     const cursorPath = join(homeDir, ".cursor", "mcp.json");
     expect(
@@ -460,7 +449,6 @@ describe("shared setup engine", () => {
       expect((await stat(cursorPath)).mode % 0o1000).toBe(0o600);
     }
 
-    // 2. Symlinked .claude.json stays a symlink and updates its target in place
     const realClaude = join(root, "dotfiles-claude.json");
     await writeFile(realClaude, JSON.stringify({ existing: true }), {
       mode: 0o600,
@@ -477,7 +465,6 @@ describe("shared setup engine", () => {
       mcpServers: { marbles: MARBLES_MCP_SERVER },
     });
 
-    // 3. Custom JSON MCP entry is preserved without overwriting
     const customLocal = join(workspaceDir, ".mcp.json");
     const customPayload = {
       mcpServers: {
@@ -495,7 +482,6 @@ describe("shared setup engine", () => {
   });
 
   it("toggles requested scope when provider exists in both scopes, establishes custom --source identity before local persist, and propagates skill abort", async () => {
-    // 1. Custom --source ./automation scaffolds first so local providers persist under the final workspaceId
     const customResult = await runNonInteractiveSetup({
       config: "./automation",
       directory: workspaceDir,
@@ -512,7 +498,6 @@ describe("shared setup engine", () => {
       "codex",
     ]);
 
-    // 2. Dual-scope toggle edits only the requested scope
     const ws = workspaceAt(
       state,
       customResult.snapshot.workspace.workspaceId,
@@ -534,7 +519,6 @@ describe("shared setup engine", () => {
       scope: "global",
       workspace: ws,
     });
-    // Now codex exists in both global (enabled) and local (disabled). Disabling global must only touch global.
     await toggleSetupProvider({
       enabled: false,
       id: "codex",
@@ -558,7 +542,6 @@ describe("shared setup engine", () => {
       afterDual.providers.local.find((p) => p.id === "codex")?.enabled
     ).toBe(false);
 
-    // 3. Explicit --global non-interactive setup does not write local .mcp.json or workspace files
     const freshRepo = join(root, "global-only-repo");
     await mkdir(freshRepo, { recursive: true });
     const globalOnly = await runNonInteractiveSetup({
@@ -574,7 +557,6 @@ describe("shared setup engine", () => {
     expect(globalOnly.mcp).toBeUndefined();
     expect(globalOnly.snapshot.mcp.local.installed).toBe(false);
 
-    // 4. Deleted-source needsAutoSetup returns true when recordedConfig !== null and hasSource === false
     expect(
       needsAutoSetup({
         ...afterDual,
@@ -606,7 +588,6 @@ describe("shared setup engine", () => {
     expect(unbundled.installed).toBe(false);
     expect(unbundled.message).toContain("has no bundled docs or skill");
 
-    // 7. Local .mcp.json symlink cannot write outside workspace
     const outsideTarget = join(root, "outside-host.json");
     await writeFile(
       outsideTarget,
@@ -627,8 +608,6 @@ describe("shared setup engine", () => {
       keep: true,
     });
 
-    // 8. Codex TOML inline mcp_servers table is refused without corruption,
-    // and multiline strings with '[' in dotted Marbles assignments don't delete later sections
     const codexDir = join(homeDir, ".codex");
     await mkdir(codexDir, { recursive: true });
     const codexPath = join(codexDir, "config.toml");

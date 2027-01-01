@@ -1,5 +1,6 @@
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
+import { trySync } from "@foundry/lib/errors";
 
 import { credits, type ReportedLimit, window } from "../../limit";
 import type { Reading } from "../../snapshot";
@@ -133,23 +134,13 @@ const connect = (child: CodexProcess) => {
   child.stderr?.resume();
   const closeStreams = () => {
     closeReadline();
-    try {
+    trySync(() => {
       if (!child.stdin.destroyed) {
         child.stdin.end();
       }
-    } catch {
-      // Ignore stream shutdown errors.
-    }
-    try {
-      child.stdout.destroy();
-    } catch {
-      // Ignore stream shutdown errors.
-    }
-    try {
-      child.stderr?.destroy();
-    } catch {
-      // Ignore stream shutdown errors.
-    }
+    });
+    trySync(() => child.stdout.destroy());
+    trySync(() => child.stderr?.destroy());
   };
   return {
     close: closeStreams,

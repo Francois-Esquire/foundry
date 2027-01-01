@@ -211,7 +211,7 @@ const refusal = (account: Record<string, unknown>): Reading | undefined => {
   }
 };
 
-export const windowOf = (
+const windowOf = (
   build: (fields: { usedPercent: number; resetsAt?: Date }) => ReportedLimit,
   value: unknown
 ): ReportedLimit | undefined => {
@@ -238,9 +238,7 @@ const dollars = (value: unknown): number | undefined => {
   return Number.isFinite(amount) && amount >= 0 ? amount : undefined;
 };
 
-export const capOf = (
-  limits: Record<string, unknown>
-): ReportedLimit | undefined => {
+const capOf = (limits: Record<string, unknown>): ReportedLimit | undefined => {
   const spend = record(limits.spend);
   const used = dollars(record(spend.used));
   const cap = dollars(record(spend.limit));
@@ -284,7 +282,7 @@ export const capOf = (
   }
 };
 
-export const modelWindowsOf = (scoped: unknown): ReportedLimit[] => {
+const modelWindowsOf = (scoped: unknown): ReportedLimit[] => {
   const found = new Map<string, ReportedLimit>();
   for (const entry of (Array.isArray(scoped) ? scoped : []).map(record)) {
     const model = text(entry.display_name);
@@ -302,7 +300,7 @@ export const modelWindowsOf = (scoped: unknown): ReportedLimit[] => {
   return [...found.values()];
 };
 
-export const detailsOf = (extraUsage: unknown): AnthropicDetails => {
+const detailsOf = (extraUsage: unknown): AnthropicDetails => {
   const extra = record(extraUsage);
   const disabledReason = text(extra.disabled_reason);
   return typeof extra.is_enabled === "boolean"

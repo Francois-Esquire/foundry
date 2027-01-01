@@ -1,3 +1,4 @@
+import { trySync } from "@foundry/lib/errors";
 import type { ModuleEndpoint } from "./controller";
 
 const CSP =
@@ -248,13 +249,13 @@ function responseLifetime(
               }
             } catch (error) {
               end();
-              settle(() => stream.error(error));
+              trySync(() => stream.error(error));
             }
           },
           start(stream) {
             const onAbort = () => {
               reader.cancel().catch(() => undefined);
-              settle(() =>
+              trySync(() =>
                 stream.error(new Error("The Module app stopped serving"))
               );
             };
@@ -273,14 +274,6 @@ function responseLifetime(
     end,
     signal: controller.signal,
   };
-}
-
-function settle(action: () => void): void {
-  try {
-    action();
-  } catch {
-    // Already closed, errored or cancelled.
-  }
 }
 
 function modulePath(address: URL): string | null {

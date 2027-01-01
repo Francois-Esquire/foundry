@@ -76,10 +76,7 @@ process.exit(0);
     script,
     `import { constants, Database } from "bun:sqlite";
 const held = new Database(${JSON.stringify(file)});
-// The last close takes the side files on every platform: some SQLite
-// builds (Apple's) keep the WAL file by default.
 held.fileControl(constants.SQLITE_FCNTL_PERSIST_WAL, 0);
-// A read, so the side files are there and in use.
 held.query("select count(*) from marbles_workspaces").get();
 process.stdout.write("ready\\n");
 process.stdin.once("data", () => {

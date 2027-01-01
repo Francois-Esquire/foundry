@@ -1,4 +1,3 @@
-// Produced in equal measure by core, store, and app; no package dominates.
 export interface Split {
   p: number;
 }

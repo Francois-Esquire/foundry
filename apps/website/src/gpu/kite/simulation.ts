@@ -7,10 +7,8 @@ const TOTAL_NODES = STRING_NODES + TAIL_NODES;
 
 const SIMULATION_STEP = 1 / 120;
 
-/** 3D world position of the top of the foreground anchor fence picket on Fold 2's right edge. */
 export const FENCE_ANCHOR: Vec3 = { x: 0.98, y: 0.85, z: -0.58 };
 
-/** Resting 3D world position of the kite high in Fold 1's open sky. */
 const KITE_HOME: Vec3 = { x: 1.42, y: 3.85, z: 0.58 };
 
 interface KiteState {
@@ -23,7 +21,6 @@ interface KiteState {
 }
 
 export interface KiteSimulation {
-  /** Packed vec4f array: [0..STRING_NODES-1] string, [STRING_NODES..TOTAL_NODES-1] tail. */
   data: Float32Array<ArrayBuffer>;
   kite: KiteState;
   remainder: number;
@@ -79,7 +76,6 @@ function stepKite(
   const t = sim.time;
   const { wind } = settings;
 
-  // Gentle afternoon gusts drifting left-to-right (matching Little Pond).
   const gust =
     (0.65 * Math.sin(t * 0.62) +
       0.35 * Math.sin(t * 1.47 + 1.1) +
@@ -88,7 +84,6 @@ function stepKite(
   const thermal =
     (0.55 * Math.sin(t * 0.48 + 0.7) + 0.25 * Math.cos(t * 1.18)) * wind;
 
-  // Figure-8 hovering target in the upper-right sky.
   const targetX = KITE_HOME.x + 0.34 * Math.sin(t * 0.52) + gust * 0.22;
   const targetY =
     KITE_HOME.y +
@@ -107,7 +102,6 @@ function stepKite(
   kite.pos.y += kite.vel.y * dt;
   kite.pos.z += kite.vel.z * dt;
 
-  // Keep the kite gently tethered at its line length from the fence post.
   const dx = kite.pos.x - FENCE_ANCHOR.x;
   const dy = kite.pos.y - FENCE_ANCHOR.y;
   const dz = kite.pos.z - FENCE_ANCHOR.z;
@@ -120,7 +114,6 @@ function stepKite(
     kite.pos.z = FENCE_ANCHOR.z + dz * scale;
   }
 
-  // Gentle sky-plane sway so the kite stays open and flat to the viewer looking up.
   const desiredBank = -kite.vel.x * 0.22 + Math.sin(t * 1.1) * 0.08 * wind;
   const desiredPitch = kite.vel.y * 0.14 + gust * 0.05;
   const desiredYaw = Math.sin(t * 0.65) * 0.09 * wind;
@@ -131,7 +124,6 @@ function stepKite(
 
   kite.tugEnergy *= Math.exp(-dt * 2.2);
 
-  // Tail follows the kite's bottom tip with soft trailing waves.
   const tailRootX = kite.pos.x + 0.06;
   const tailRootY = kite.pos.y - 0.19;
   const tailRootZ = kite.pos.z + 0.03;
@@ -156,7 +148,6 @@ function stepKite(
       Math.sin(t * 5.6 - i * 0.72) * (0.18 + kite.tugEnergy * 0.18) * wind;
     const flutterY = Math.cos(t * 4.3 - i * 0.58) * 0.1 * wind;
 
-    // Wind carries the tail gently down and to the right.
     vel.x += (0.85 * wind + wave * 0.4 - vel.x * 3.8) * dt;
     vel.y += (-0.52 + flutterY - vel.y * 3.8) * dt;
     vel.z += (0.18 * wind + wave * 0.65 - vel.z * 3.8) * dt;
@@ -173,7 +164,6 @@ function stepKite(
     curr.y = prev.y + (sy / len) * segLen;
     curr.z = prev.z + (sz / len) * segLen;
 
-    // Dampen extreme whip on the tip.
     const damp = 1 - frac * 0.02;
     vel.x *= damp;
     vel.y *= damp;
@@ -190,7 +180,6 @@ function packNodes(sim: KiteSimulation, wind: number): void {
   const by = kite.pos.y - 0.04;
   const bz = kite.pos.z;
 
-  // Sweeping C-arc bow to the left across the two folds.
   const bowScale =
     (1.05 + 0.14 * Math.sin(time * 0.78) * wind) *
     (1 - Math.min(0.45, kite.tugEnergy * 0.22));
@@ -198,7 +187,6 @@ function packNodes(sim: KiteSimulation, wind: number): void {
 
   for (let i = 0; i < STRING_NODES; i += 1) {
     const u = i / (STRING_NODES - 1);
-    // Asymmetric bell curve: fuller bow in the upper-middle of the line.
     const arch = Math.sin(Math.PI * u) * (0.75 + 0.45 * Math.sin(Math.PI * u));
     const ripple =
       Math.sin(u * 12 - time * 9.5) * Math.sin(Math.PI * u) * tugRipple;

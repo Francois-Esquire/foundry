@@ -53,6 +53,8 @@ export interface ProviderSettingSnapshot {
   readonly enabled: boolean;
   readonly id: string;
   readonly label: string;
+  readonly plugin?: string;
+  readonly sandboxSignedIn?: boolean;
   readonly status: "configured" | "detected";
 }
 
@@ -86,7 +88,10 @@ export function providerSettingEntries(
 }
 
 export type ProviderSettingAction =
-  | { readonly id: string; readonly kind: "enable" | "disable" }
+  | {
+      readonly id: string;
+      readonly kind: "disable" | "enable" | "sandbox-login" | "sandbox-logout";
+    }
   | { readonly kind: "setup-detected" };
 
 export interface SettingsSnapshot {

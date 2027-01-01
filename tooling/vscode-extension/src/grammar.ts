@@ -4,7 +4,6 @@ import {
   typescriptInjection,
 } from "@foundry/prompts/grammar";
 
-// VS Code reads injection targets from the extension manifest.
 function injectionFile({
   $schema,
   injectionSelector,

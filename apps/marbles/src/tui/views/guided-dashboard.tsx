@@ -6,7 +6,12 @@ import {
   useMemo,
   useState,
 } from "react";
+import {
+  ClaudeSandboxLoginDialog,
+  type StartClaudeLogin,
+} from "~/components/blocks/claude-login-dialog";
 import type { JsonValue } from "~/model/json";
+import type { SettingsChange } from "~/model/settings";
 import type { SetupScope, SetupSection, SetupSnapshot } from "~/setup/types";
 import { type WizardRequest, wizardOpening } from "~/tui/state/wizard";
 import { DashboardView } from "~/tui/views/dashboard";
@@ -19,9 +24,12 @@ export interface WizardHost {
   readonly knowledge: WizardKnowledgeSource;
   readonly refreshSetup?: () => Promise<void>;
   readonly setup?: () => SetupSnapshot;
+  readonly startClaudeSandboxLogin?: StartClaudeLogin;
 }
 
 type GuidedDashboardProps = ComponentProps<typeof DashboardView> & {
+  readonly onClaudeSandboxLoginComplete?: (message: string) => Promise<void>;
+  readonly startClaudeSandboxLogin?: StartClaudeLogin;
   readonly wizard?: WizardHost;
 };
 
@@ -62,14 +70,62 @@ function hosted(
 }
 
 export function GuidedDashboard({
+  onClaudeSandboxLoginComplete,
+  startClaudeSandboxLogin: directStartClaudeLogin,
   wizard: host,
   ...props
 }: GuidedDashboardProps) {
-  const { hosted: workspace, snapshot } = props;
+  const { hosted: workspace, onSettings, snapshot } = props;
   const [request, setRequest] = useState<WizardRequest>();
   const [revision, setRevision] = useState(0);
+  const [pendingClaudeLogin, setPendingClaudeLogin] = useState<{
+    readonly providerId?: string;
+    readonly reject?: (error: Error) => void;
+    readonly resolve?: (message: string) => void;
+  }>();
+  const startClaudeLogin =
+    directStartClaudeLogin ?? host?.startClaudeSandboxLogin;
   const close = useCallback(() => setRequest(undefined), []);
   const changed = useCallback(() => setRevision((count) => count + 1), []);
+  const handleClaudeLoginComplete = useCallback(
+    (message: string) => {
+      const current = pendingClaudeLogin;
+      setPendingClaudeLogin(undefined);
+      const refresh = async () => {
+        await onClaudeSandboxLoginComplete?.(message);
+        await host?.refreshSetup?.().catch(() => undefined);
+        changed();
+      };
+      refresh().then(
+        () => current?.resolve?.(message),
+        () => current?.resolve?.(message)
+      );
+    },
+    [changed, host, onClaudeSandboxLoginComplete, pendingClaudeLogin]
+  );
+  const handleClaudeLoginCancel = useCallback(() => {
+    const current = pendingClaudeLogin;
+    setPendingClaudeLogin(undefined);
+    current?.reject?.(new Error("Claude Code sandbox sign-in was cancelled."));
+  }, [pendingClaudeLogin]);
+  const wrappedSettings = useMemo(() => {
+    if (!onSettings) {
+      return;
+    }
+    return async (changes: SettingsChange): Promise<void> => {
+      if (
+        changes.providerAction?.kind === "sandbox-login" &&
+        startClaudeLogin !== undefined
+      ) {
+        const providerId = changes.providerAction.id;
+        await new Promise<string>((resolve, reject) => {
+          setPendingClaudeLogin({ providerId, reject, resolve });
+        }).catch(() => undefined);
+        return;
+      }
+      await onSettings(changes);
+    };
+  }, [onSettings, startClaudeLogin]);
   const setup = useMemo(
     () => host?.setup?.(),
     [host, request, revision, snapshot.settings]
@@ -87,13 +143,26 @@ export function GuidedDashboard({
   const controlled = opening?.controlled === true;
   const ready = workspace === undefined || workspace.state === "ready";
   const input = opening?.input;
-  const effects = useMemo(
-    () =>
-      host && controlled
-        ? hosted(host.effects, close, changed, ready, input)
-        : NO_EFFECTS,
-    [host, controlled, close, changed, ready, input]
-  );
+  const effects = useMemo(() => {
+    if (!(host && controlled)) {
+      return NO_EFFECTS;
+    }
+    const base = hosted(host.effects, close, changed, ready, input);
+    if (startClaudeLogin === undefined) {
+      return base;
+    }
+    return {
+      ...base,
+      loginClaudeSandbox: (providerId?: string) =>
+        new Promise<string>((resolve, reject) => {
+          setPendingClaudeLogin({
+            ...(providerId === undefined ? {} : { providerId }),
+            reject,
+            resolve,
+          });
+        }),
+    };
+  }, [host, controlled, close, changed, ready, input, startClaudeLogin]);
   useEffect(() => {
     if (request === undefined || !controlled || !host?.refreshSetup) {
       return;
@@ -112,7 +181,12 @@ export function GuidedDashboard({
     };
   }, [host, request, controlled, changed]);
   useKeyboard((key) => {
-    if (request !== undefined && key.ctrl && key.name === "c") {
+    if (
+      pendingClaudeLogin === undefined &&
+      request !== undefined &&
+      key.ctrl &&
+      key.name === "c"
+    ) {
       key.preventDefault();
       close();
     }
@@ -122,14 +196,26 @@ export function GuidedDashboard({
       <DashboardView
         {...props}
         onOpenWizard={host && setRequest}
-        paused={request !== undefined}
+        onSettings={wrappedSettings}
+        paused={request !== undefined || pendingClaudeLogin !== undefined}
       />
       {opening !== undefined && host !== undefined && (
         <WizardOverlay
+          active={pendingClaudeLogin === undefined}
           context={opening.context}
           effects={effects}
           knowledge={host.knowledge}
           onClose={close}
+        />
+      )}
+      {pendingClaudeLogin !== undefined && startClaudeLogin !== undefined && (
+        <ClaudeSandboxLoginDialog
+          onCancel={handleClaudeLoginCancel}
+          onComplete={handleClaudeLoginComplete}
+          {...(pendingClaudeLogin.providerId === undefined
+            ? {}
+            : { providerId: pendingClaudeLogin.providerId })}
+          startLogin={startClaudeLogin}
         />
       )}
     </>

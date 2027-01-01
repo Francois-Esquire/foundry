@@ -982,7 +982,6 @@ class DefaultModuleProgramSupervisor implements ModuleProgramSupervisor {
         const selected = await this.options.store.transaction(
           async (registry, effects) => {
             const next = await selectIn(registry);
-            // Mark commit before carry-over effects so a post-commit failure does not roll back the swapped checkout.
             effects.afterCommit(() => {
               committed = next;
               return Promise.resolve();

@@ -36,7 +36,7 @@ Spyglass analyzes TypeScript and JavaScript workspaces declared in `pnpm-workspa
 
 ### Can I enforce architecture rules in CI or share a map statically?
 
-Yes. Declare domains and boundary rules in `.foundry/spyglass/config.json` and run `spyglass check` in CI (exiting `3` on violations), or run `spyglass export <dir>` to generate a self-contained static viewer bundle for any static host.
+Yes. Declare domains and boundary rules in `.foundry/spyglass/config.json`, then run `spyglass scan .` followed by `spyglass check .` in CI (exiting `3` on violations), or run `spyglass export <dir>` to generate a self-contained static viewer bundle for any static host.
 
 ### What does a local Git checkout add compared to the browser scanner?
 

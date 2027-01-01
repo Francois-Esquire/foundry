@@ -244,8 +244,6 @@ describe("cancellation finalizers, union capacity, startup pools, and lossless t
               pool: "pair",
             });
 
-            // Remote cancels local1 in the store while its local finalizer blocks:
-            // store now has only 1 running run (remoteClaim), while local queue holds 1 finalizing slot (local1).
             yield* cancelJob(store, local1.id, "remote-cancel");
             yield* TestClock.adjust(50);
             yield* Deferred.await(cleanupEntered);
@@ -428,7 +426,6 @@ describe("cancellation finalizers, union capacity, startup pools, and lossless t
             );
             yield* Deferred.await(cleanupEntered);
 
-            // Advance well past the 90ms lease TTL in 30ms heartbeat ticks while cleanup is blocked.
             const recoveredDuringCleanup: string[] = [];
             for (let tick = 0; tick < 6; tick += 1) {
               yield* TestClock.adjust(30);

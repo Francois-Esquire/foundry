@@ -71,7 +71,6 @@ describe("bundled agent knowledge", () => {
       throw new Error("build the package before running unit tests");
     }
 
-    // 1. prepare-distribution output: version-stamped copy, unstamped source, curated llms.txt
     expect(getBundledVersion(root), "version").toBe(version);
     expect(readLlmsIndex(root), "index header").toContain(
       `# @foundry.sh/marbles ${version}`
@@ -98,7 +97,6 @@ describe("bundled agent knowledge", () => {
       UnknownDocError
     );
 
-    // 2. `marbles docs` CLI
     const listing = await marbles("docs");
     expect(listing.stdout, "docs listing").toContain(`Marbles ${version} docs`);
     expect(listing.stdout, "docs lists api").toContain("  api ");
@@ -126,7 +124,6 @@ describe("bundled agent knowledge", () => {
       "choose one of: api, patterns"
     );
 
-    // 3. `marbles skill` CLI + offline install
     const summary = await marbles("skill");
     expect(summary.stdout, "skill summary").toContain(
       `marbles skill ${version}:`

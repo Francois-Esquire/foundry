@@ -367,7 +367,6 @@ describe("the resource views", () => {
       (await readResourceView(state, (view) => view.latestChangeSequence())) ??
       0;
 
-    // Daemon stopped, no observer registered: create, edit twice, delete.
     const created = await changeTasks(state, workspace.id, (tasks) =>
       tasks.create({ tags: ["review"], title: "Review" })
     );
@@ -387,7 +386,6 @@ describe("the resource views", () => {
       tasks.delete(created.id, { expectedRevision: edited2.revision })
     );
 
-    // After restart, a reader with the earlier checkpoint sees one coalesced tombstone with attribution.
     const page = await readResourceView(state, (view) =>
       view.changesSince({ after: checkpoint })
     );
@@ -403,7 +401,6 @@ describe("the resource views", () => {
       await readResourceView(state, (view) => view.get("task", created.id))
     ).toBeUndefined();
 
-    // A newly registered observer picks up from now without replaying old offline work.
     const seen: string[] = [];
     const catalog = Catalog.collect([
       observe(
@@ -456,7 +453,6 @@ describe("the resource views", () => {
       expect(first.id).not.toBe(second.id);
       expect(second.title).toBe("Review");
 
-      // Duplicate explicit session ID in another workspace fails without overwriting; same-workspace createSession is idempotent and preserves original.
       await expect(
         ws1Sessions.createSession({ id: "shared-id", title: "Overwrite same" })
       ).resolves.toMatchObject({ id: "shared-id", title: "Review" });
@@ -464,7 +460,6 @@ describe("the resource views", () => {
         ws2Sessions.createSession({ id: "shared-id", title: "Overwrite other" })
       ).rejects.toThrow(DuplicateResourceIdError);
 
-      // Concurrent cross-workspace creation of the same explicit ID: exactly one wins.
       const concurrent = await Promise.allSettled([
         ws1Sessions.createSession({ id: "race-id", title: "From ws1" }),
         ws2Sessions.createSession({ id: "race-id", title: "From ws2" }),
@@ -476,7 +471,6 @@ describe("the resource views", () => {
         concurrent.filter((result) => result.status === "rejected")
       ).toHaveLength(1);
 
-      // A task may reuse the same raw ID as a session.
       const task = await changeTasks(state, "ws2", (tasks) =>
         tasks.create({ id: "shared-id", title: "Task with same ID" })
       );
@@ -510,7 +504,6 @@ describe("the resource views", () => {
       const registry = new WorkspaceRegistry({ database });
       const view = new ResourceView({ database });
 
-      // 1. Workspace: initial touch records a marker; routine lastSeen-only touch does not.
       await registry.touch(ws1, null, { hosted: true });
       const afterWs1 = await view.latestChangeSequence();
       expect(afterWs1).toBeGreaterThan(0);
@@ -523,7 +516,6 @@ describe("the resource views", () => {
       const afterUnhost = await view.latestChangeSequence();
       expect(afterUnhost).toBeGreaterThan(afterWs1);
 
-      // 2. Task: create, cross-workspace edit preserving attribution, and failed revision rollback.
       const task = await changeTasks(state, ws1.id, (tasks) =>
         tasks.create({ tags: ["ship"], title: "Ship it" })
       );
@@ -554,7 +546,6 @@ describe("the resource views", () => {
         workspaceId: ws1.id,
       });
 
-      // 3. Session: create and failed revision rollback.
       const sessionStore = new DatabaseSessionStore({
         database,
         scope: ws1.id,
@@ -576,7 +567,6 @@ describe("the resource views", () => {
         "failed session write produces no marker"
       ).toBe(beforeSessionRollback);
 
-      // Message-only write for an existing session emits a fresh, non-removed marker.
       await sessionStore.commit({
         putMessages: [
           {
@@ -605,7 +595,6 @@ describe("the resource views", () => {
         },
       ]);
 
-      // Message written before any session row exists neither emits a marker nor reserves the ID.
       const beforeOrphanMsg = await view.latestChangeSequence();
       await sessionStore.commit({
         putMessages: [
@@ -629,7 +618,6 @@ describe("the resource views", () => {
       }).createSession({ id: "orphan-session", title: "Real session" });
       expect(ws2Session.id).toBe("orphan-session");
 
-      // 4. Artifact: create and delete.
       const stores = workspaceStores(database, ws1.id);
       const artifacts = new Artifacts({ store: stores.artifacts });
       const artifact = await artifacts.create({
@@ -638,7 +626,6 @@ describe("the resource views", () => {
         type: "text/plain",
       });
 
-      // 5. Sandbox: put and delete.
       await stores.containers.commit({
         putContainers: [
           {
@@ -652,12 +639,10 @@ describe("the resource views", () => {
         ],
       });
 
-      // 6. Run: commit via DatabaseRunStore and delete.
       const runStore = new DatabaseRunStore({ database, scope: ws1.id });
       const queue = await runStore.open(() => undefined);
       await putRun(queue, "rn-catchup", "complete", { output: "ok" });
 
-      // Verify all six kinds appear in catch-up with correct attribution.
       const allChanges = await view.changesSince({ after: 0 });
       expect(allChanges.items.map((item) => item.ref.kind)).toEqual([
         "workspace",
@@ -677,11 +662,9 @@ describe("the resource views", () => {
           ?.workspaceId
       ).toBeNull();
 
-      // Paginated catch-up with a write occurring between page 1 and page 2.
       const page1 = await view.changesSince({ after: 0, limit: 2 });
       expect(page1.hasMore).toBe(true);
       expect(page1.items).toHaveLength(2);
-      // Mutate an already-present resource (session) AND delete sandbox between pages.
       await stores.containers.commit({ deleteContainers: ["sb-1"] });
       await Effect.runPromise(
         queue.commit({ deleteRuns: ["rn-catchup" as RunId] })
@@ -713,7 +696,6 @@ describe("the resource views", () => {
         },
       ]);
 
-      // Next catch-up interval sees the writes that happened between page 1 and page 2.
       const nextInterval = await view.changesSince({ after: page2.cursor });
       expect(nextInterval.items).toEqual([
         {
@@ -736,7 +718,6 @@ describe("the resource views", () => {
         },
       ]);
 
-      // ResourceView task reads (list/get with tags & depth) and readStatus.
       const child = await changeTasks(state, ws1.id, (tasks) =>
         tasks.create({ parentId: task.id, title: "Subtask" })
       );
@@ -762,7 +743,6 @@ describe("the resource views", () => {
         { hosted: false, id: ws1.id, root: ws1.root },
       ]);
 
-      // Same-commit delete + put emits a live marker (removed: false), not a tombstone.
       const beforeReplace = await view.latestChangeSequence();
       await stores.containers.commit({
         deleteContainers: ["sb-replace"],
@@ -787,7 +767,6 @@ describe("the resource views", () => {
         },
       ]);
 
-      // Future `through` is clamped to the committed head so later writes are not skipped.
       const head = await view.latestChangeSequence();
       const clamped = await view.changesSince({
         after: head,
@@ -808,7 +787,6 @@ describe("the resource views", () => {
         { ref: { id: afterClamped.id, kind: "task" }, removed: false },
       ]);
 
-      // Deleting in ws1 preserves ws1's tombstone and rejects recreating the same ID in ws2.
       await changeTasks(state, ws1.id, (tasks) =>
         tasks.delete(afterClamped.id, {
           expectedRevision: afterClamped.revision,

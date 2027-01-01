@@ -139,4 +139,4 @@ Marbles executes durable TypeScript workflows locally with `durable()` step memo
 
 ### Can I trigger Marbles workflows from inside Claude Code or Codex?
 
-Yes. Run `marbles mcp` to serve your workspace over STDIO MCP so any compatible coding agent can inspect definitions, enqueue workflows, follow run status, and manage the local task backlog.
+Yes. With the Marbles daemon hosting your workspace (`marbles start` or `marbles`), register `marbles mcp` as a STDIO MCP server so any compatible coding agent can inspect definitions, enqueue workflows, follow run status, and manage the local task backlog.

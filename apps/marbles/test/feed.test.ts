@@ -223,7 +223,6 @@ describe("engine", () => {
     const unwritten = artifact({ name: "unwritten", type: "text/plain" });
 
     const publishAll = step("publish-all").do(async () => {
-      // 1. Milestone with upsert key
       await feed.post({
         caption: "Draft progress",
         key: "progress",
@@ -237,7 +236,6 @@ describe("engine", () => {
         title: "Progress v2",
       });
 
-      // 2. Ambient artifact unpopulated: passing `artifact` omits link cleanly
       expect(artifact.populated).toBe(false);
       await feed.post({
         artifact,
@@ -246,7 +244,6 @@ describe("engine", () => {
         title: "Before Files",
       });
 
-      // 3. Populate ambient artifact (single-file + multi-file merge) and attach with artifact-backed image
       await artifact.write("notes.md", "# Notes\nLine 1");
       await artifact.write({
         "metrics.json": JSON.stringify({ ok: true }),
@@ -262,7 +259,6 @@ describe("engine", () => {
         video: diskVideo,
       });
 
-      // 4. Declared ArtifactInstance attachment (and unwritten refusal)
       await expect(
         feed.post({ artifact: unwritten, title: "Should fail" })
       ).rejects.toThrow('artifact "unwritten" has no written version yet');
@@ -277,7 +273,6 @@ describe("engine", () => {
         title: "Declared Post",
       });
 
-      // 5. Explicit ArtifactVersion attachment
       await feed.post({
         artifact: declaredVersion,
         caption: "Attached by version",
@@ -470,7 +465,6 @@ describe("engine", () => {
       "plan.md",
     ]);
 
-    // Second run gets its own isolated ambient artifact
     const runTwo = await engine.launch<{
       artifactId: string | null;
       finalFiles: readonly string[];
@@ -592,7 +586,6 @@ describe("engine", () => {
     const store = openFeed(undefined, workspace());
 
     const concurrent = step("concurrent-push").do(async () => {
-      // Unawaited write raced against feed.post({ artifact, images }) + a second fast feed.post
       await Promise.all([
         artifact.write("chart.png", PNG),
         feed.post({
@@ -689,7 +682,6 @@ describe("engine", () => {
     const other = artifact({ name: "other-art", type: "text/plain" });
 
     const multi = step("multi-checks").do(async () => {
-      // #9: 1-arg ambient batch containing keys named kind/id/name/type
       await artifact.write({
         id: "1",
         kind: "artifact",
@@ -698,7 +690,6 @@ describe("engine", () => {
       });
       const v1 = await artifact.write("pic.png", PNG);
 
-      // #2: explicit artifact: ref preserved through Node resolver
       await feed.post({
         artifact,
         caption: "first snapshot",
@@ -706,7 +697,6 @@ describe("engine", () => {
         title: "Snapshot 1",
       });
 
-      // #8: mismatched { artifactId, contentId } rejected
       const otherVersion = await other.write({ "x.txt": "other" });
       await expect(
         feed.post({

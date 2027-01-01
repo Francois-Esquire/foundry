@@ -82,7 +82,6 @@ describe("marbles providers CLI", () => {
     fakeCodex(bin);
     vi.stubEnv("PATH", bin);
 
-    // 1. Initial list before setup (text + JSON)
     const initialText = await run(["providers"]);
     expect(initialText.exitCode, "initial list text exit").toBe(0);
     expect(initialText.stdout, "initial list text").toContain("(none)");
@@ -143,7 +142,6 @@ describe("marbles providers CLI", () => {
       ],
     });
 
-    // 2. Non-interactive setup without --yes refuses with actionable error
     const refusedNonInteractive = await run(["providers", "setup"], {
       interactive: false,
     });
@@ -160,7 +158,6 @@ describe("marbles providers CLI", () => {
     expect(refusedJson.exitCode, "json without --yes refusal exit").toBe(1);
     expect(refusedJson.stderr, "json without --yes refusal").toContain("--yes");
 
-    // 3. Headless setup with --yes --json saves detected providers
     const setupJson = await run(["providers", "setup", "--yes", "--json"]);
     expect(setupJson.exitCode, "setup --yes --json exit").toBe(0);
     expect(JSON.parse(setupJson.stdout), "setup --yes --json").toEqual({
@@ -175,12 +172,10 @@ describe("marbles providers CLI", () => {
       saved: ["claude-code", "codex"],
     });
 
-    // 4. Re-running setup -y when already configured is a clean no-op
     const rerun = await run(["providers", "setup", "-y"]);
     expect(rerun.exitCode, "rerun setup -y exit").toBe(0);
     expect(rerun.stdout, "rerun setup -y").toContain("already configured");
 
-    // 5. Disable codex, verify list reflects enabled/disabled state
     const disabled = await run(["providers", "disable", "codex"]);
     expect(disabled.exitCode, "disable codex exit").toBe(0);
     expect(disabled.stdout.trim(), "disable codex text").toBe(
@@ -196,6 +191,7 @@ describe("marbles providers CLI", () => {
           id: "claude-code",
           label: "Claude Code",
           plugin: "claude-code",
+          sandboxSignedIn: false,
           scope: "machine",
         },
         {
@@ -236,7 +232,6 @@ describe("marbles providers CLI", () => {
       ],
     });
 
-    // 6. Re-enable codex with --json
     const enabled = await run(["providers", "enable", "codex", "--json"]);
     expect(enabled.exitCode, "enable codex exit").toBe(0);
     expect(JSON.parse(enabled.stdout), "enable codex json").toEqual({
@@ -246,7 +241,6 @@ describe("marbles providers CLI", () => {
       scope: "machine",
     });
 
-    // 7. Enable/disable an unconfigured provider gives a clear actionable error
     const missing = await run(["providers", "enable", "pi"]);
     expect(missing.exitCode, "enable unconfigured exit").toBe(1);
     expect(missing.stderr, "enable unconfigured error").toContain(
@@ -256,7 +250,6 @@ describe("marbles providers CLI", () => {
       "marbles providers setup --yes"
     );
 
-    // 8. Adding pi to PATH later lets setup -y add just pi without overwriting existing providers
     const piBin = join(bin, "pi");
     writeFileSync(piBin, "#!/bin/sh\n");
     chmodSync(piBin, 0o755);
@@ -270,7 +263,6 @@ describe("marbles providers CLI", () => {
   }, 15_000);
 
   it("reports workspace-reserved providers and empty detection cleanly", async () => {
-    // Empty PATH: nothing detected, all defaults report unavailable reason
     vi.stubEnv("PATH", bin);
     const emptySetup = await run(["providers", "setup", "--yes", "--json"]);
     expect(emptySetup.exitCode, "empty setup exit").toBe(0);
@@ -282,7 +274,6 @@ describe("marbles providers CLI", () => {
       saved: [],
     });
 
-    // Reserve claude-code at workspace scope, then add claude + codex CLIs
     const state = join(root, "marbles");
     await providerStoreAt(state).update("ws-1", () => ({
       workspace: {
@@ -339,7 +330,6 @@ describe("marbles providers CLI", () => {
     const state = join(root, "marbles");
     const store = providerStoreAt(state);
 
-    // 1. Custom machine entry id and workspace-configured plugin are excluded from unavailable
     await store.update("ws-only", () => ({
       machine: {
         providers: [
@@ -359,7 +349,6 @@ describe("marbles providers CLI", () => {
       "configured plugins (custom id + workspace scope) excluded from unavailable"
     ).toEqual(["pi", "antigravity", "hermes", "cursor", "opencode"]);
 
-    // 2. Concurrent initialize between discovery and save reports configured: true
     const raceRoot = mkdtempSync(join(tmpdir(), "marbles-providers-race-"));
     try {
       const raceState = join(raceRoot, "marbles");
@@ -383,7 +372,6 @@ describe("marbles providers CLI", () => {
         saved: [],
       });
 
-      // 3. Setup conflict on CLI exits nonzero while preserving structured JSON output
       vi.stubEnv("FOUNDRY_ROOT", raceRoot);
       const providerSetupModule = await import("~/workspace/provider-setup");
       const originalDiscover = discoverProviderSetup;
@@ -460,7 +448,7 @@ describe("marbles providers CLI", () => {
     });
 
     expect(() => parseArgs(["providers", "bogus"])).toThrow(
-      "providers takes list, setup [--yes], enable <id>, or disable <id>"
+      "providers takes list, setup [--yes], enable <id>, disable <id>, login [claude-code], or logout [claude-code]"
     );
     expect(() => parseArgs(["providers", "list", "--yes"])).toThrow(
       "--yes is only valid with setup"

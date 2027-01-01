@@ -818,8 +818,6 @@ export class Artifacts implements ArtifactSubstrate {
 
   async #removeUnowned(paths: ReadonlySet<string>): Promise<void> {
     const { files } = this.#limits;
-    // Without a store transaction we cannot fence concurrent attaches between
-    // checking ownership and unlinking; leave unowned files for recover().
     if (!files || paths.size === 0 || this.#store.transaction === undefined) {
       return;
     }

@@ -4,6 +4,24 @@ import {
   type StandardErrorCode,
 } from "@foundry/core/errors";
 
+export function trySync<T>(operation: () => T): T | undefined {
+  try {
+    return operation();
+  } catch {
+    return undefined;
+  }
+}
+
+export async function tryAsync<T>(
+  operation: () => Promise<T>
+): Promise<T | undefined> {
+  try {
+    return await operation();
+  } catch {
+    return undefined;
+  }
+}
+
 export interface RevisionConflictErrorOptions extends DomainErrorOptions {
   readonly actualRevision?: number | null;
   readonly expectedRevision?: number | null;

@@ -1427,7 +1427,6 @@ describe("Cursor driver, worker, catalog, and text generator", () => {
   });
 
   it("survives abort during pending spawn, aborts active host tools on interrupt without crashing worker, sets ELECTRON_RUN_AS_NODE, and bounds text-gen kill teardown", async () => {
-    // 1. Abort during pending spawn must not leave a dead peer for the next turn
     const spawnGate = Promise.withResolvers<FakeCursorWorker>();
     const spawnStarted = Promise.withResolvers<void>();
     let spawnCount = 0;
@@ -1463,7 +1462,6 @@ describe("Cursor driver, worker, catalog, and text generator", () => {
     ).rejects.toThrow();
     expect(deadWorker.killed, "aborted pending child is killed").toBe(true);
 
-    // 2. Subsequent turn spawns a fresh worker; interrupt() aborts in-flight host tool without crashing worker
     const enteredTool = Promise.withResolvers<void>();
     let toolAborted = false;
     const secondStream = await driver.run(
@@ -1525,7 +1523,6 @@ describe("Cursor driver, worker, catalog, and text generator", () => {
       "worker stays alive after graceful interrupt with active host tool"
     ).toBe(false);
 
-    // 3. Same live worker handles the next turn; early iterator return() cancels turn and aborts active tool
     const thirdEntered = Promise.withResolvers<void>();
     let thirdToolAborted = false;
     const thirdStream = await driver.run(
@@ -1571,7 +1568,6 @@ describe("Cursor driver, worker, catalog, and text generator", () => {
     expect(spawnCount, "same worker reused across turns").toBe(2);
     await driver.close?.();
 
-    // 4. ELECTRON_RUN_AS_NODE=1 when spawning process.execPath
     const nodeDriverEnvs: Record<string, string>[] = [];
     const nodeDriver = createNodeCursorDriver({
       agentId: "agent-electron-env",
@@ -1594,7 +1590,6 @@ describe("Cursor driver, worker, catalog, and text generator", () => {
       "createNodeCursorDriver sets ELECTRON_RUN_AS_NODE=1 for process.execPath"
     ).toBe("1");
 
-    // 5. Text generator sets ELECTRON_RUN_AS_NODE=1 and bounds hanging child.kill()
     const textGenEnvs: Record<string, string>[] = [];
     const killCalled = Promise.withResolvers<void>();
     vi.useFakeTimers();
@@ -1630,7 +1625,6 @@ describe("Cursor driver, worker, catalog, and text generator", () => {
       vi.useRealTimers();
     }
 
-    // 6. Stale host tool settling after turn 2 starts must not leak into turn 2's onToolEvent
     const workerForStale = new FakeCursorWorker();
     const staleDriver = createCursorDriver({
       agentId: "agent-cursor-stale-tool",

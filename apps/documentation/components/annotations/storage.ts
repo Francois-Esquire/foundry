@@ -100,11 +100,14 @@ export function savePrevious(
   pathname: string,
   document: AnnotationDocument
 ): boolean {
+  return tryStore(() =>
+    window.localStorage.setItem(previousKey(pathname), encodeDocument(document))
+  );
+}
+
+function tryStore(write: () => void): boolean {
   try {
-    window.localStorage.setItem(
-      previousKey(pathname),
-      encodeDocument(document)
-    );
+    write();
     return true;
   } catch {
     return false;
@@ -141,14 +144,12 @@ export function rememberLink(pathname: string, payload: string): void {
   const value = digest(payload);
   const links = knownLinks(pathname).filter((entry) => entry !== value);
   links.push(value);
-  try {
+  tryStore(() =>
     window.localStorage.setItem(
       linksKey(pathname),
       JSON.stringify(links.slice(-MAX_KNOWN_LINKS))
-    );
-  } catch {
-    // Without a record, the link is treated as shared and never overwrites local notes silently.
-  }
+    )
+  );
 }
 
 export function isKnownLink(pathname: string, payload: string): boolean {

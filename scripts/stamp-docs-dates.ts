@@ -151,10 +151,78 @@ function hasValidDate(source: string): boolean {
   return field !== null && ISO_DAY_PATTERN.test(field[1]?.trim() ?? "");
 }
 
+function unstagedDocFiles(): Set<string> {
+  const output = execFileSync("git", ["diff", "--name-only", "-z"], {
+    cwd: REPO_ROOT,
+    encoding: "utf8",
+  });
+  return new Set(
+    output.split("\0").filter((file) => DOC_FILE_PATTERN.test(file))
+  );
+}
+
+function readStagedContent(relPath: string): string {
+  return execFileSync("git", ["show", `:${relPath}`], {
+    cwd: REPO_ROOT,
+    encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024,
+  });
+}
+
+function writeStagedBlob(relPath: string, content: string): void {
+  const hash = execFileSync("git", ["hash-object", "-w", "--stdin"], {
+    cwd: REPO_ROOT,
+    encoding: "utf8",
+    input: content,
+  }).trim();
+  execFileSync(
+    "git",
+    ["update-index", "--cacheinfo", `100644,${hash},${relPath}`],
+    { cwd: REPO_ROOT }
+  );
+}
+
+function stampStagedFiles(files: readonly string[], date: string): string[] {
+  const partiallyStaged = unstagedDocFiles();
+  const changed: string[] = [];
+
+  for (const relPath of files) {
+    const staged = readStagedContent(relPath);
+    const nextStaged = updateFrontmatterDates(staged, {
+      date: hasValidDate(staged) ? undefined : date,
+      lastModified: date,
+    });
+    if (nextStaged === staged) {
+      continue;
+    }
+
+    writeStagedBlob(relPath, nextStaged);
+
+    const absPath = join(REPO_ROOT, relPath);
+    if (existsSync(absPath)) {
+      if (partiallyStaged.has(relPath)) {
+        const working = readFileSync(absPath, "utf8");
+        const nextWorking = updateFrontmatterDates(working, {
+          date: hasValidDate(working) ? undefined : date,
+          lastModified: date,
+        });
+        if (nextWorking !== working) {
+          writeFileSync(absPath, nextWorking, "utf8");
+        }
+      } else {
+        writeFileSync(absPath, nextStaged, "utf8");
+      }
+    }
+
+    changed.push(relPath);
+  }
+
+  return changed;
+}
+
 function stampFiles(
   files: readonly string[],
-  resolveDates: (file: string) => { date?: string; lastModified: string },
-  stage: boolean
+  resolveDates: (file: string) => { date?: string; lastModified: string }
 ): string[] {
   const changed: string[] = [];
   for (const relPath of files) {
@@ -173,9 +241,6 @@ function stampFiles(
       changed.push(relPath);
     }
   }
-  if (stage && changed.length > 0) {
-    execFileSync("git", ["add", "--", ...changed], { cwd: REPO_ROOT });
-  }
   return changed;
 }
 
@@ -185,25 +250,17 @@ const today = todayIsoDate();
 if (args.has("--seed")) {
   const history = readGitHistoryDates();
   const files = collectDocFiles();
-  const changed = stampFiles(
-    files,
-    (file) => ({
-      date: history.published.get(file) ?? today,
-      lastModified: history.modified.get(file) ?? today,
-    }),
-    false
-  );
+  const changed = stampFiles(files, (file) => ({
+    date: history.published.get(file) ?? today,
+    lastModified: history.modified.get(file) ?? today,
+  }));
   process.stdout.write(
     `Seeded frontmatter dates on ${changed.length}/${files.length} documentation pages.\n`
   );
 } else if (args.has("--staged")) {
   const files = stagedDocFiles();
   if (files.length > 0) {
-    const changed = stampFiles(
-      files,
-      () => ({ date: today, lastModified: today }),
-      true
-    );
+    const changed = stampStagedFiles(files, today);
     if (changed.length > 0) {
       process.stdout.write(
         `Stamped docs frontmatter dates on ${changed.length} staged page(s).\n`
@@ -222,11 +279,10 @@ if (args.has("--seed")) {
     );
     process.exit(0);
   }
-  const changed = stampFiles(
-    explicit,
-    () => ({ date: today, lastModified: today }),
-    false
-  );
+  const changed = stampFiles(explicit, () => ({
+    date: today,
+    lastModified: today,
+  }));
   process.stdout.write(
     `Stamped docs frontmatter dates on ${changed.length}/${explicit.length} page(s).\n`
   );

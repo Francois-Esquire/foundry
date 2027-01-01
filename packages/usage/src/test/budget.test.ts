@@ -139,7 +139,6 @@ describe("BudgetAccount primitive", () => {
       weekly: { usedPercent: 88 },
     });
 
-    // Next query hits the endpoint fresh (no stale caching across queries).
     litellmSpend = 525;
     const budgetView = await usage.budget("claude-code");
     expect(litellmCalls, "fresh HTTP call on subsequent query").toBe(2);
@@ -157,7 +156,6 @@ describe("BudgetAccount primitive", () => {
       "exhausted on snapshot"
     ).toBe(true);
 
-    // Custom POST endpoint with JSON body, custom parser, and configured cap fallback.
     let postedMethod: string | undefined;
     let postedBody: string | undefined;
     let postedContentType: string | null = null;
@@ -202,7 +200,6 @@ describe("BudgetAccount primitive", () => {
       "fallback identity from name and label"
     ).toEqual({ id: "corp-proxy", plan: "Enterprise Proxy" });
 
-    // Prepaid remaining-only budget and custom reader.
     const prepaid = budgetAccount({
       name: "prepaid-pool",
       read: () => ({ remaining: 140.25 }),
@@ -217,7 +214,6 @@ describe("BudgetAccount primitive", () => {
       billing: "prepaid",
     });
 
-    // Remaining + cap derives spent automatically.
     const derived = budgetAccount({
       cap: 300,
       name: "derived-spend",
@@ -234,7 +230,6 @@ describe("BudgetAccount primitive", () => {
       startsAt: PREV_MONTH,
     });
 
-    // Built-in parser handles LiteLLM user_info & team_info shapes too.
     expect(
       parseGatewayBudget({
         user_id: "u-1",
@@ -265,7 +260,6 @@ describe("BudgetAccount primitive", () => {
       spent: 250.5,
     });
 
-    // Advance past reset -> period expired returns empty limits & undefined budget.
     now = NEXT_MONTH;
     expect(await usage.budget("litellm"), "expired period").toBe(undefined);
     expect((await usage.query("litellm")).limits, "expired limits").toEqual([]);
@@ -315,7 +309,6 @@ describe("BudgetAccount primitive", () => {
       "budget rejects on HTTP error"
     ).rejects.toThrow("HTTP 401");
 
-    // In-flight coalescing with partial abort: aborting waiter 1 does not fail waiter 2.
     let underlyingAborted = false;
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
@@ -353,7 +346,6 @@ describe("BudgetAccount primitive", () => {
   it("enforces HTTPS for credentials, bounds response size, isolates per-caller timeouts, clears aborted flights, and keeps parser scopes consistent", async () => {
     const usage = createUsage({ clock: () => NOW });
 
-    // Refuses plaintext HTTP on non-loopback hosts even without credential headers, and never invokes fetch.
     let insecureFetchCalls = 0;
     usage.add(
       budgetAccount({
@@ -375,7 +367,6 @@ describe("BudgetAccount primitive", () => {
       0
     );
 
-    // Allows loopback HTTP with credentials.
     usage.add(
       budgetAccount({
         endpoint: {
@@ -391,7 +382,6 @@ describe("BudgetAccount primitive", () => {
       "allows loopback HTTP"
     ).toMatchObject({ cap: 100, remaining: 90, spent: 10 });
 
-    // Rejects oversized JSON responses.
     usage.add(
       budgetAccount({
         endpoint: {
@@ -412,7 +402,6 @@ describe("BudgetAccount primitive", () => {
       "rejects oversized response"
     ).rejects.toThrow("maximum allowed size");
 
-    // Independent caller timeouts: short first caller does not abort a longer second caller.
     const slowRead = budgetAccount({
       name: "independent-deadlines",
       read: async ({ signal }) => {
@@ -443,7 +432,6 @@ describe("BudgetAccount primitive", () => {
       "long caller completes despite short caller timeout"
     ).toMatchObject({ cap: 100, remaining: 75, spent: 25 });
 
-    // Aborting the sole waiter synchronously prevents the deferred reader from starting and clears inFlight.
     let readCount = 0;
     const restartable = budgetAccount({
       name: "sync-clear",
@@ -466,7 +454,6 @@ describe("BudgetAccount primitive", () => {
       1
     );
 
-    // Concurrent callers with different clocks evaluate period boundaries against their own clock.
     let clockReadCalls = 0;
     const sharedClockBudget = budgetAccount({
       name: "per-caller-clock",
@@ -485,7 +472,6 @@ describe("BudgetAccount primitive", () => {
     expect(beforeReset.limits.length, "active before reset").toBe(1);
     expect(afterReset.limits.length, "expired at reset").toBe(0);
 
-    // parseGatewayBudget never mixes cap and spend from different scopes, and unaliased keys never inherit team_id.
     expect(
       parseGatewayBudget({
         info: { max_budget: null, spend: 40, team_id: "platform" },

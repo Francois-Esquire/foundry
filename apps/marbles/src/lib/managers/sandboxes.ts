@@ -1,5 +1,7 @@
+import { tryAsync } from "@foundry/lib/errors";
 import type {
   Container,
+  ContainerMount,
   ContainerSpecInput,
   Containers,
   CopyOnWriteDiff,
@@ -21,6 +23,7 @@ import type {
 } from "~/lib/definitions/types";
 import { executionArgs } from "~/lib/durable/execution";
 import {
+  AUTH_LABEL,
   assertNotPersistentWorktreeMount,
   assertValidCowSpec,
   MOUNT_ACCESS_LABEL,
@@ -39,6 +42,7 @@ import {
   WORKSPACE_TARGET,
 } from "~/lib/managers/sandbox-policy";
 import { workingDirectory } from "~/lib/runs/scope";
+import { normalizePath } from "~/lib/shared/paths";
 
 const REUSABLE_ROW_STATUSES: ReadonlySet<string> = new Set([
   "running",
@@ -59,6 +63,7 @@ export type CopyOnWriteStager = (
 
 export interface SandboxesDeps {
   readonly containers: () => Promise<Containers>;
+  readonly extraMounts?: (spec: SandboxSpec) => readonly ContainerMount[];
   readonly root: string;
   readonly stageCopyOnWrite?: CopyOnWriteStager;
   readonly trustMount?: (sourcePath: string) => Promise<void>;
@@ -139,6 +144,7 @@ export function constraintsFor(
   options?: {
     readonly bindWorkspace?: boolean;
     readonly extraLabels?: Readonly<Record<string, string>>;
+    readonly extraMounts?: readonly ContainerMount[];
     readonly overrideMountSource?: string;
     readonly persistent?: boolean;
   }
@@ -169,20 +175,23 @@ export function constraintsFor(
     ...passed,
     ...(labels === undefined ? {} : { labels }),
     ...(lifetime === undefined ? {} : { lifetime }),
-    mounts: shouldBind
-      ? [
-          {
-            access: mountAccess,
-            executable: spec.executable ?? false,
-            id: "workspace",
-            source: {
-              kind: "host-directory" as const,
-              path: options?.overrideMountSource ?? mountSource(spec, dirs),
+    mounts: [
+      ...(shouldBind
+        ? [
+            {
+              access: mountAccess,
+              executable: spec.executable ?? false,
+              id: "workspace",
+              source: {
+                kind: "host-directory" as const,
+                path: options?.overrideMountSource ?? mountSource(spec, dirs),
+              },
+              target,
             },
-            target,
-          },
-        ]
-      : [],
+          ]
+        : []),
+      ...(options?.extraMounts ?? []),
+    ],
     workdir: spec.workdir ?? target,
   };
 }
@@ -436,9 +445,11 @@ export class SandboxesManager implements Sandboxes {
       if (!REUSABLE_ROW_STATUSES.has(row.status)) {
         continue;
       }
+      const parsed = parseRowSpec(row.spec);
       if (
+        this.#recordedAuthMatches(parsed, sandbox, containers) &&
         persistentRowMatchesSpec(
-          parseRowSpec(row.spec),
+          parsed,
           sandbox,
           key,
           mountTag,
@@ -474,12 +485,10 @@ export class SandboxesManager implements Sandboxes {
       options.specHash
     );
     if (existingId !== undefined) {
-      try {
-        const reopened = await containers.open(existingId);
+      const reopened = await tryAsync(() => containers.open(existingId));
+      if (reopened) {
         this.#started.add(reopened.id);
         return reopened;
-      } catch {
-        // Fall through and boot a fresh persistent container if reattach fails
       }
     }
     return await this.#bootFresh(sandbox, containers, dirs, {
@@ -685,6 +694,33 @@ export class SandboxesManager implements Sandboxes {
       );
   }
 
+  #resolveAuthMounts(
+    sandbox: SandboxDefinition | SandboxSpec,
+    explicitLocalBind: boolean
+  ): readonly ContainerMount[] {
+    if (sandbox.auth === undefined) {
+      return [];
+    }
+    if (!explicitLocalBind) {
+      throw new SandboxError(
+        "unsupported",
+        "sandbox auth requires a local host-directory bind mount"
+      );
+    }
+    if (sandbox.network === undefined || sandbox.network === "none") {
+      throw new Error(
+        'sandbox auth requires network access (for example network: "open")'
+      );
+    }
+    if (this.#deps.extraMounts === undefined) {
+      throw new SandboxError(
+        "unsupported",
+        "sandbox auth is not configured on this engine"
+      );
+    }
+    return this.#deps.extraMounts(sandbox);
+  }
+
   async #bootFresh(
     sandbox: SandboxDefinition | SandboxSpec,
     containers: Containers,
@@ -698,9 +734,10 @@ export class SandboxesManager implements Sandboxes {
     }
   ): Promise<Container> {
     const { workspaceMaterialization } = options;
+    const explicitLocalBind =
+      containers.capabilities.mounts?.includes("host-directory") === true;
     const driverSupportsBind =
-      containers.capabilities.mounts === undefined ||
-      containers.capabilities.mounts.includes("host-directory");
+      containers.capabilities.mounts === undefined || explicitLocalBind;
     const bindWorkspace =
       workspaceMaterialization === undefined
         ? driverSupportsBind
@@ -727,6 +764,7 @@ export class SandboxesManager implements Sandboxes {
         `sandbox access "${requestedAccess}" requires a host-directory bind mount`
       );
     }
+    const extraMounts = this.#resolveAuthMounts(sandbox, explicitLocalBind);
     const staged = await this.#stageCowMount(containers, sandbox, dirs, {
       bindWorkspace,
       ...(options.overrideMountSource === undefined
@@ -739,6 +777,7 @@ export class SandboxesManager implements Sandboxes {
     const mergedLabels: Record<string, string> = {
       ...options.extraLabels,
       [MOUNT_ACCESS_LABEL]: requestedAccess,
+      ...(sandbox.auth === undefined ? {} : { [AUTH_LABEL]: sandbox.auth }),
     };
     let container: Container;
     try {
@@ -746,6 +785,7 @@ export class SandboxesManager implements Sandboxes {
         constraintsFor(sandbox, dirs, {
           bindWorkspace,
           extraLabels: mergedLabels,
+          ...(extraMounts.length > 0 ? { extraMounts } : {}),
           ...(effectiveMountSource === undefined
             ? {}
             : { overrideMountSource: effectiveMountSource }),
@@ -778,17 +818,61 @@ export class SandboxesManager implements Sandboxes {
     return container;
   }
 
+  #recordedAuthMatches(
+    parsed: ReturnType<typeof parseRowSpec>,
+    sandbox: SandboxDefinition | SandboxSpec,
+    containers: Containers
+  ): boolean {
+    const recordedAuth = parsed.labels[AUTH_LABEL];
+    const recordedAuthMounts = parsed.mounts.filter(
+      (mount) => mount.id === "claude-auth"
+    );
+    if (sandbox.auth === undefined) {
+      return recordedAuth === undefined && recordedAuthMounts.length === 0;
+    }
+    if (recordedAuth !== sandbox.auth) {
+      return false;
+    }
+    const explicitLocalBind =
+      containers.capabilities.mounts?.includes("host-directory") === true;
+    let expectedMounts: readonly ContainerMount[];
+    try {
+      expectedMounts = this.#resolveAuthMounts(sandbox, explicitLocalBind);
+    } catch {
+      return false;
+    }
+    if (recordedAuthMounts.length !== expectedMounts.length) {
+      return false;
+    }
+    return expectedMounts.every((expected) =>
+      recordedAuthMounts.some(
+        (recorded) =>
+          recorded.id === expected.id &&
+          recorded.target === expected.target &&
+          expected.source.kind === "host-directory" &&
+          recorded.source?.kind === "host-directory" &&
+          typeof recorded.source.path === "string" &&
+          normalizePath(recorded.source.path) ===
+            normalizePath(expected.source.path)
+      )
+    );
+  }
+
   #recordedRowMatches(
+    containers: Containers,
     rowId: string,
     specJson: string,
     sandbox: SandboxDefinition | SandboxSpec,
     overrideMountSource?: string
   ): boolean {
+    const parsed = parseRowSpec(specJson);
+    if (!this.#recordedAuthMatches(parsed, sandbox, containers)) {
+      return false;
+    }
     const requestedAccess = resolvedAccessFor(sandbox);
     if (requestedAccess === "copy-on-write") {
       return this.#staged.has(rowId);
     }
-    const parsed = parseRowSpec(specJson);
     const { labels, mounts } = parsed;
     const logicalAccess =
       labels[MOUNT_ACCESS_LABEL] ?? labels[PERSISTENT_ACCESS_LABEL];
@@ -839,7 +923,13 @@ export class SandboxesManager implements Sandboxes {
     if (
       row === null ||
       !REUSABLE_ROW_STATUSES.has(row.status) ||
-      !this.#recordedRowMatches(row.id, row.spec, sandbox, overrideMountSource)
+      !this.#recordedRowMatches(
+        containers,
+        row.id,
+        row.spec,
+        sandbox,
+        overrideMountSource
+      )
     ) {
       return undefined;
     }

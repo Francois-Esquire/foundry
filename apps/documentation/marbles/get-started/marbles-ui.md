@@ -98,7 +98,7 @@ number key to approve or reject (with an optional note). The run resumes and
 continues automatically, even if you quit the dashboard or restarted the daemon
 in the meantime.
 
-## Track spend and route around limits
+## Track spend and balance across providers
 
 Press `Shift+U` to open Usage for spend, tokens, cost drivers, live
 subscription headroom, and model prices, or `u` for the per-run breakdown,

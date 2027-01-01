@@ -75,7 +75,6 @@ await new Promise<void>((done) => {
   process.stdin.once("end", done);
   process.stdin.once("close", done);
 });
-// Used after the wait, so the transaction is not collected, and rolled back, before.
 await held.rollback();
 opened.close();
 `,

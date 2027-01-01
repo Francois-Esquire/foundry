@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { trySync } from "@foundry/lib/errors";
 import {
   type InstallationId,
   PORTABLE_SCHEMA_DIALECT,
@@ -205,11 +206,7 @@ function record<Value>(
           scope: {
             area: scope.area,
             of(constraints: unknown) {
-              try {
-                return scope.of(policy.resolve(constraints).value);
-              } catch {
-                // Constraints this host refuses reach nothing.
-              }
+              return trySync(() => scope.of(policy.resolve(constraints).value));
             },
           },
         }

@@ -1,6 +1,10 @@
 import { Models } from "@foundry/models";
 import { loadSettings, settingsPath } from "~/cli/settings";
 import { providerStoreAt } from "~/database/open";
+import {
+  foundryRootFrom,
+  hasClaudeSandboxLogin,
+} from "~/host/claude-sandbox-auth";
 import { environmentSnapshot } from "~/host/environment";
 import { ProviderConfiguration, proposeProviders } from "~/lib/providers";
 import type {
@@ -80,6 +84,7 @@ export async function inspectProviderSetup(
   const kept = await providerStoreAt(options.rootDir).read();
   const loadedSettings = loadSettings(settingsPath(options.rootDir));
 
+  const foundryRoot = foundryRootFrom({ rootDir: options.rootDir });
   const machineEntries = kept.machine?.providers ?? [];
   const global: SetupProviderItem[] = machineEntries.map((entry) => ({
     ...(entry.default === undefined ? {} : { default: entry.default }),
@@ -87,6 +92,9 @@ export async function inspectProviderSetup(
     id: entry.id,
     label: labelFor(plugins, entry.plugin, entry.id),
     plugin: entry.plugin,
+    ...(entry.plugin === "claude-code"
+      ? { sandboxSignedIn: hasClaudeSandboxLogin(foundryRoot, entry.id) }
+      : {}),
     scope: "global",
   }));
 
@@ -100,6 +108,9 @@ export async function inspectProviderSetup(
     id: entry.id,
     label: labelFor(plugins, entry.plugin, entry.id),
     plugin: entry.plugin,
+    ...(entry.plugin === "claude-code"
+      ? { sandboxSignedIn: hasClaudeSandboxLogin(foundryRoot, entry.id) }
+      : {}),
     scope: "local",
     ...(options.workspace === undefined
       ? {}
@@ -114,6 +125,9 @@ export async function inspectProviderSetup(
       id: proposal.id,
       label: labelFor(plugins, proposal.plugin, proposal.plugin),
       plugin: proposal.plugin,
+      ...(proposal.plugin === "claude-code"
+        ? { sandboxSignedIn: hasClaudeSandboxLogin(foundryRoot, proposal.id) }
+        : {}),
       scope: proposal.scope === "workspace" ? "local" : "global",
       ...(proposal.settings === undefined
         ? {}
@@ -154,8 +168,17 @@ export async function inspectProviderSetup(
     (entry) => entry.taken === undefined && !dismissedOffers.includes(entry.id)
   );
 
+  const enabledClaude = [...local, ...global].filter(
+    (entry) => entry.enabled && entry.plugin === "claude-code"
+  );
+  const claudeSandboxSignedIn =
+    enabledClaude.length > 0
+      ? enabledClaude.every((entry) => entry.sandboxSignedIn === true)
+      : hasClaudeSandboxLogin(foundryRoot);
+
   return {
     activeScope,
+    claudeSandboxSignedIn,
     configured,
     detected,
     dismissedOffers,
@@ -344,7 +367,6 @@ export async function toggleSetupProvider(
       "Local provider scope requires a workspace."
     );
   }
-  // Scope configuration strictly to the requested scope so dual-scoped IDs edit the right entry.
   const configuration = createConfiguration({
     ...(options.env === undefined ? {} : { env: options.env }),
     ...(options.plugins === undefined ? {} : { plugins: options.plugins }),

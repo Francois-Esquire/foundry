@@ -116,10 +116,6 @@ function toPlainUint8Array(value: SqliteBytesDriverData): Uint8Array {
   return new Uint8Array(value);
 }
 
-/**
- * Web-standard SQLite BLOB column mapped to `Uint8Array` without touching Node
- * `Buffer` (safe in browsers, Cloudflare Workers/D1/DO, and Node/Bun).
- */
 export const sqliteBytes = customType<{
   data: Uint8Array;
   driverData: SqliteBytesDriverData;

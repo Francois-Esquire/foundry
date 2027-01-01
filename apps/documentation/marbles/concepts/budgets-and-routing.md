@@ -37,11 +37,14 @@ export const quickCheck = step("quick-check").do(async () => {
 Because `extend()` preserves the agent's ID, approved tool grants carry over
 between models.
 
-## Route around subscription limits automatically
+## Spill over between providers automatically
 
 If you pay for more than one coding CLI (for example Claude Code and Codex),
 use a deferred `agent(name, fn)` to read live headroom whenever a session
-opens:
+opens and fail over across vendors. Cross-provider routing is meant for
+switching between separate vendors you subscribe to — never rotate multiple
+subscription accounts of the same vendor to circumvent plan limits. You are
+responsible for following each provider's terms of service.
 
 ```ts
 import { agent, models, usage } from "@foundry.sh/marbles";

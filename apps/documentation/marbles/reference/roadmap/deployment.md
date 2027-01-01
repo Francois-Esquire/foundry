@@ -92,9 +92,11 @@ What blocks them:
   signal. In a container pids restart low, so a stale lock on a volume can
   look alive.
 - Credentials are host-login shaped. Codex reads `auth.json` under the
-  instance's `CODEX_HOME` (default `~/.codex`),
-  Claude reads the macOS keychain with `CLAUDE_CODE_OAUTH_TOKEN` as the one
-  environment route.
+  instance's `CODEX_HOME` (default `~/.codex`); Claude Code sandboxes never
+  read the host Claude login and instead mount a local persistent sandbox login
+  under `~/.foundry/auth/claude-code/`, or accept an API key or explicit
+  `claude setup-token` token. Plan logins must never be forwarded to hosted
+  third-party sandbox backends.
 - Sandboxes need a hypervisor. The microVM backend needs nested
   virtualization, which container hosts do not give, and the in-memory
   backend cannot run a real CLI, so agent steps that use a sandbox fail on
@@ -165,8 +167,9 @@ a hypervisor, a hosted sandbox (Vercel Sandbox) for container and
 serverless hosts, and a remote sandbox service of our own exposing the same
 facets over the same JSON-RPC. In the serverless profile the sandbox is
 also the long-running compute: an agent step hands off to it and later
-ticks poll it. Sandbox auth injects subscription tokens into the sandbox, so
-choosing a third-party backend decides where those tokens may go.
+ticks poll it. Sandbox auth injects the session's credentials (API keys,
+user-supplied Claude setup tokens, or Codex login tokens) into the sandbox, so
+choosing a third-party backend decides where those credentials may go.
 
 ### Two drivers over one lib
 

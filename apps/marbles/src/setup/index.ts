@@ -1,3 +1,4 @@
+import { trySync } from "@foundry/lib/errors";
 import { loadSettings, saveSettings, settingsPath } from "~/cli/settings";
 import { inspectMcpSetup, installMcpTarget } from "~/setup/mcp";
 import {
@@ -127,8 +128,6 @@ export async function runNonInteractiveSetup(
   const providerScope = options.scope ?? "global";
   const initial = await inspectSetup(options);
 
-  // Scaffold local workspace BEFORE persisting local providers/MCP/skills so custom --source
-  // directories establish their final canonical root & workspaceId first.
   const workspace: WorkspaceScaffoldResult = explicitGlobal
     ? {
         created: false,
@@ -159,11 +158,7 @@ export async function runNonInteractiveSetup(
   });
 
   if (providers.added.length === 0 && !postScaffold.providers.setupComplete) {
-    try {
-      recordProviderSetupDismissed(options.rootDir, []);
-    } catch {
-      // Non-fatal if settings file is unreadable; surfaced via snapshot.settingsProblem.
-    }
+    trySync(() => recordProviderSetupDismissed(options.rootDir, []));
   }
 
   const { mcp, mcpTargets } = installNonInteractiveMcp(

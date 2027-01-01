@@ -5,6 +5,7 @@ import type { ArtifactSubstrate } from "@foundry/artifacts";
 import type { Authorization } from "@foundry/authorization";
 import type { AuthorizationStore } from "@foundry/authorization/store";
 import { withAbort } from "@foundry/lib/abort";
+import { tryAsync } from "@foundry/lib/errors";
 import type { ProcessIdentity } from "@foundry/lib/process-identity";
 import type { Models } from "@foundry/models";
 import type { RecoverySummary } from "@foundry/queue";
@@ -72,6 +73,7 @@ import { engineRuns } from "~/lib/managers/runs";
 import { isStrictAncestorPath } from "~/lib/managers/sandbox-policy";
 import {
   type CopyOnWriteStager,
+  type SandboxesDeps,
   SandboxesManager,
   type WorkspaceMaterialization,
 } from "~/lib/managers/sandboxes";
@@ -178,6 +180,7 @@ export interface EngineOptions {
   readonly root: string;
   readonly runs?: RunStore;
   readonly runtimeModeCeiling?: RuntimeMode;
+  readonly sandboxAuthMounts?: SandboxesDeps["extraMounts"];
   readonly sandboxSetup?: SandboxSetup;
   readonly sessions: SessionStore;
   readonly skills?: (set?: SkillSet, workspace?: string) => Promise<Skill[]>;
@@ -190,6 +193,31 @@ export interface EngineOptions {
   readonly workspaceMaterialization?: WorkspaceMaterialization;
   readonly workspaces?: WorkspaceCatalogue;
   readonly worktrees?: string;
+}
+
+function createSandboxesManager(
+  options: EngineOptions,
+  containers: Containers | (() => Promise<Containers>),
+  root: string,
+  trustMount: (sourcePath: string) => Promise<void>
+): SandboxesManager {
+  return new SandboxesManager({
+    containers:
+      typeof containers === "function"
+        ? containers
+        : () => Promise.resolve(containers),
+    ...(options.sandboxAuthMounts === undefined
+      ? {}
+      : { extraMounts: options.sandboxAuthMounts }),
+    root,
+    ...(options.stageCopyOnWrite === undefined
+      ? {}
+      : { stageCopyOnWrite: options.stageCopyOnWrite }),
+    trustMount,
+    ...(options.workspaceMaterialization === undefined
+      ? {}
+      : { workspaceMaterialization: options.workspaceMaterialization }),
+  });
 }
 
 export class Engine {
@@ -464,21 +492,13 @@ export class Engine {
       this.#publisher,
       this.authorization
     );
-    const sandboxes = new SandboxesManager({
-      containers:
-        typeof containers === "function"
-          ? containers
-          : () => Promise.resolve(containers),
+    const sandboxes = createSandboxesManager(
+      options,
+      containers,
       root,
-      ...(options.stageCopyOnWrite === undefined
-        ? {}
-        : { stageCopyOnWrite: options.stageCopyOnWrite }),
-      trustMount: (sourcePath) =>
-        this.#trustWorktreeMount(sourcePath, options.onTrustWorktreeRoot),
-      ...(options.workspaceMaterialization === undefined
-        ? {}
-        : { workspaceMaterialization: options.workspaceMaterialization }),
-    });
+      (sourcePath) =>
+        this.#trustWorktreeMount(sourcePath, options.onTrustWorktreeRoot)
+    );
     this.sandboxes = sandboxes;
     this.agents = agentsOf(options, {
       activities: this.activities,
@@ -563,23 +583,17 @@ export class Engine {
     if (repoGit === undefined) {
       return;
     }
-    try {
+    await tryAsync(async () => {
       const opened = await repoGit.openWorktree(sourcePath, {
         sameRepository: true,
       });
       await this.#trustVerifiedWorktreeRoot(opened.root, onTrust);
-    } catch {
-      // Not a linked/primary worktree of this repository; leave mount trust unchanged.
-    }
+    });
   }
 
   async #emitWorktreeEvent(event: WorktreeEvent): Promise<void> {
     const key = sourceKey(WORKTREES) ?? "worktrees";
-    try {
-      await this.#records.record?.(key, [event]);
-    } catch {
-      // Best-effort delivery recording; never abort worktree lifecycle operations.
-    }
+    await tryAsync(async () => this.#records.record?.(key, [event]));
   }
 
   #removeRun(run: ExecutionRun): void {

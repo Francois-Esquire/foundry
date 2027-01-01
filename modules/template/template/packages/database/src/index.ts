@@ -7,8 +7,6 @@ import { migrate } from "drizzle-orm/bun-sqlite/migrator";
 
 import * as schema from "./schema";
 
-// The host mounts the Installation's files directory. Hosts older than that
-// directory handed over the database path itself.
 const filesPath = process.env.FOUNDRY_FILES_PATH;
 const configuredPath =
   filesPath === undefined
@@ -19,7 +17,6 @@ const path =
   fileURLToPath(new URL("../.data/data.sqlite", import.meta.url));
 mkdirSync(dirname(path), { recursive: true });
 
-// Copied beside the built Program; beside this source during development.
 const migrationsFolder = ["./drizzle", "../drizzle"]
   .map((candidate) => fileURLToPath(new URL(candidate, import.meta.url)))
   .find((candidate) => existsSync(candidate));
@@ -53,6 +50,4 @@ try {
 
 export const db = drizzle({ client, schema });
 
-// Importing this package migrates, so the Program never listens, and the host
-// never sees it ready, on a database older than its code.
 migrate(db, { migrationsFolder });

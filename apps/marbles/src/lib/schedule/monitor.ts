@@ -262,19 +262,6 @@ function pollSignal(options: DetectorOptions): AbortSignal | undefined {
   return options.signal ?? runSignal ?? undefined;
 }
 
-/**
- * Failure stage precedence and clearing rules:
- * - `"poll"`: recorded when polling fails, unless an unrecovered `"handler"`
- *   failure is already active (so transient poll errors or repeated non-strict
- *   bad statuses do not mask a failed handler). Cleared by any clean poll.
- * - `"handler"`: recorded when the handler exhausts retries or returns an
- *   unstorable launch. Cleared only when a later change's handler succeeds
- *   (clearing completely on a clean poll, or transitioning to `"poll"` on a
- *   non-strict bad-status poll).
- * - `"launch"`: recorded when starting a pending launch fails. Cleared when a
- *   launch succeeds (`clearMonitorFailure(key, "launch")`) or a later change
- *   completes cleanly.
- */
 function nextPollFailure(
   previous: MonitorFailure | undefined,
   error: unknown

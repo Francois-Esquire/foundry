@@ -695,7 +695,6 @@ describe("sandbox CLI preparation", () => {
             "mid-batch copyIn failure still invalidates cached executable generation"
           ).rejects.toThrow("does not match expected version 2.0.0");
 
-          // Concurrent upload overlapping prebaked validation must not leave stale cache populated
           sharedVersion = "2.0.0";
           const uploadEntered = Promise.withResolvers<void>();
           const releaseUpload = Promise.withResolvers<void>();
@@ -1083,7 +1082,7 @@ describe("sandbox authentication", () => {
     const authenticators = {
       "claude-code": vi.fn(async ({ oauthToken }: { oauthToken?: string }) => ({
         kind: "oauth" as const,
-        token: oauthToken ?? "keychain",
+        token: oauthToken ?? "supplied",
       })),
       codex: vi.fn(async () => ({ kind: "chatgpt" as const, tokens })),
       pi: vi.fn(async () => ({ apiKey: "pi-key", kind: "apiKey" as const })),
@@ -1100,7 +1099,7 @@ describe("sandbox authentication", () => {
     ).resolves.toEqual({ kind: "oauth", token: "explicit" });
     await expect(
       sandboxAuth("claude-code", {}, authenticators)
-    ).resolves.toEqual({ kind: "oauth", token: "keychain" });
+    ).resolves.toEqual({ kind: "oauth", token: "supplied" });
     await expect(
       sandboxAuth("codex", { apiKey: "key" }, authenticators)
     ).resolves.toEqual({ apiKey: "key", kind: "apiKey" });

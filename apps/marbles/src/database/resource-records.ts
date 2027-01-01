@@ -32,7 +32,6 @@ const recordTables = {
 type AttributedKind = keyof typeof recordTables;
 
 function visibleRows(kind: AttributedKind) {
-  // Container stores reserve U+001F scopes for their own identities.
   return kind === "sandbox"
     ? sql`instr(${sandboxContainers.scope}, char(31)) = 0`
     : undefined;

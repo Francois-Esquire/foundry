@@ -43,6 +43,13 @@ import type { WorkspaceStores } from "~/database/stores";
 import { assembleSqliteWorkspaceStores } from "~/database/stores";
 import { Engine as PublishedEngine } from "~/entries/engine";
 import { installNodeContextRuntime } from "~/host/async-context";
+import {
+  CLAUDE_SANDBOX_AUTH_MOUNT_ID,
+  claudeAuthRoot,
+  claudeSandboxAuthMounts,
+  foundryRootFrom,
+  resolveClaudeSandboxAuthDir,
+} from "~/host/claude-sandbox-auth";
 import { commandRunner } from "~/host/command";
 import {
   isCandidateOutsideRoots,
@@ -458,7 +465,8 @@ function containersFor(
   worktreeHome: string,
   provisionCowMountHome: () => string | undefined,
   trustedWorktreeRoots: () => readonly string[],
-  store: ContainerStore | undefined
+  store: ContainerStore | undefined,
+  foundryRoot: string
 ): () => Promise<Containers> {
   const resolveDriver = async (): Promise<Driver> => {
     if (sandboxDriver !== undefined) {
@@ -481,6 +489,10 @@ function containersFor(
           ...declared,
           ...trustedWorktreeRoots(),
         ]),
+      allowedMountRootsById: {
+        [CLAUDE_SANDBOX_AUTH_MOUNT_ID]: () =>
+          allowedMountRoots([claudeAuthRoot(foundryRoot)]),
+      },
     });
   };
   return async () =>
@@ -544,6 +556,25 @@ function hostRuntimeOptions(
   };
 }
 
+function resolveEngineRoots(
+  options: CreateEngineOptions,
+  dataDir: string | undefined
+): { readonly foundryRoot: string; readonly rootDir?: string } {
+  const rootDir =
+    options.rootDir ??
+    (dataDir === undefined
+      ? undefined
+      : resolveRootDir(dataDir, options.root, options.workspaceId));
+  const foundryRoot = foundryRootFrom({
+    ...(options.environment === undefined ? {} : { env: options.environment }),
+    ...(rootDir === undefined ? {} : { rootDir }),
+  });
+  return {
+    foundryRoot,
+    ...(rootDir === undefined ? {} : { rootDir }),
+  };
+}
+
 export function createEngine(options: CreateEngineOptions): Engine {
   const { catalog, print, root, workspaceId } = options;
   const home = options.home ?? homedir();
@@ -583,13 +614,10 @@ export function createEngine(options: CreateEngineOptions): Engine {
   const containerStore = injected?.containers ?? dbStores?.containers;
   const workspaceStore = injected?.workspaces ?? dbStores?.workspaces;
   const artifacts = artifactsFor(dbStores, injected?.artifacts, options);
+  const { foundryRoot, rootDir } = resolveEngineRoots(options, dataDir);
   const outputSink =
     options.outputSink ??
-    (dataDir === undefined
-      ? undefined
-      : new FileRunOutputSink(
-          options.rootDir ?? resolveRootDir(dataDir, root, workspaceId)
-        ));
+    (rootDir === undefined ? undefined : new FileRunOutputSink(rootDir));
   const parentScope = parentScopeFor(options, database);
   const engineOptions: EngineOptions = {
     pools: {
@@ -607,7 +635,8 @@ export function createEngine(options: CreateEngineOptions): Engine {
       worktrees,
       provisionCowMountHome,
       () => [...extraWorktreeRoots],
-      containerStore
+      containerStore,
+      foundryRoot
     ),
     createMcpClient: createNodeMcpClient,
     ensureWorktreeDir,
@@ -636,10 +665,14 @@ export function createEngine(options: CreateEngineOptions): Engine {
     },
     environment: options.environment ?? environmentSnapshot(),
     root,
+    sandboxAuthMounts: (spec) =>
+      claudeSandboxAuthMounts(foundryRoot, spec.auth),
     sandboxSetup: {
       descriptors: SANDBOX_HARNESSES,
       drivers: FIRST_PARTY_DRIVERS,
       prepareSandbox,
+      resolveSandboxAuthDir: (input) =>
+        resolveClaudeSandboxAuthDir({ ...input, foundryRoot }),
     },
     skills: skillResolver({ home, workspace: root }),
     ...(spawned === undefined ? {} : { spawned }),

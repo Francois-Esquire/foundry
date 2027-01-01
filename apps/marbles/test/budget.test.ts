@@ -241,7 +241,6 @@ describe("Marbles budget primitive and provider auto-binding", () => {
       spent: 125.5,
     });
 
-    // Disabling a bound provider removes it while keeping the dedicated budget account.
     await providers.disable("codex");
     expect(usage.has("codex"), "disabled provider removed").toBe(false);
     expect(usage.has("litellm"), "dedicated budget preserved").toBe(true);
@@ -257,7 +256,6 @@ describe("Marbles budget primitive and provider auto-binding", () => {
       })
     ).toThrow("environment variable name");
 
-    // Duplicate budget names in catalog.
     expect(() =>
       Catalog.collect({
         exports: {
@@ -268,7 +266,6 @@ describe("Marbles budget primitive and provider auto-binding", () => {
       })
     ).toThrow('budget "shared" already declared');
 
-    // Ambiguous tie between two budgets matching the same provider leaves store & models untouched.
     const tiedModels = new Models();
     const tiedStore = new MemoryProviderStore();
     const budgetA = budget("budget-a", {
@@ -304,7 +301,6 @@ describe("Marbles budget primitive and provider auto-binding", () => {
       "ambiguous tie does not mutate models"
     ).toEqual([]);
 
-    // Name collision between a budget and a provider leaves store & models untouched.
     const collidingModels = new Models();
     const collidingStore = new MemoryProviderStore();
     const collidingBudget = budget("codex", {
@@ -336,7 +332,6 @@ describe("Marbles budget primitive and provider auto-binding", () => {
       "name collision does not mutate models"
     ).toEqual([]);
 
-    // Standalone usage.add(budget(...)) with apiKey resolves from process.env cleanly.
     const envVar = "MARBLES_TEST_STANDALONE_BUDGET_KEY";
     const priorEnv = process.env[envVar];
     process.env[envVar] = "sk-standalone-live";

@@ -1,3 +1,4 @@
+import { trySync } from "@foundry/lib/errors";
 import {
   createContext,
   type PropsWithChildren,
@@ -35,11 +36,7 @@ function readStoredMode(): ThemeMode {
 }
 
 function storeMode(mode: ThemeMode): void {
-  try {
-    window.localStorage.setItem(THEME_MODE_STORAGE_KEY, mode);
-  } catch {
-    // No storage: the next launch paints from the desktop appearance.
-  }
+  trySync(() => window.localStorage.setItem(THEME_MODE_STORAGE_KEY, mode));
 }
 
 function systemTheme(): ResolvedTheme {

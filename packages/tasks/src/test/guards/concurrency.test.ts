@@ -137,7 +137,6 @@ describe.each(stores)(
         "create with dependsOn keeps target revision"
       ).toBe(b.revision);
 
-      // 2-node reciprocal addDependency race
       const racingDepsStore = withoutTransactions(backing, {
         beforeCommit: twoPartyBarrier(),
       });
@@ -162,8 +161,6 @@ describe.each(stores)(
         rejectedCycle?.status === "rejected" ? rejectedCycle.reason : undefined
       ).toBeInstanceOf(TaskRevisionConflictError);
 
-      // Mixed-snapshot interleaving: Writer B commits m2 -> m1 between Writer A's
-      // task read and dependency read on a non-transactional store
       const m1 = await writer.create({ title: "M1" });
       const m2 = await writer.create({ title: "M2" });
       let interleaved = false;
@@ -188,7 +185,6 @@ describe.each(stores)(
         "no cycle persisted after mixed-snapshot interleaving"
       ).toEqual([]);
 
-      // 3-node cycle race (existing e3 -> e1; racing e1 -> e2 vs e2 -> e3)
       const [e1, e2, e3] = await writer.create([
         { key: "e1", title: "E1" },
         { key: "e2", title: "E2" },
@@ -208,7 +204,6 @@ describe.each(stores)(
         "only one edge in 3-node cycle race commits"
       ).toEqual(["fulfilled", "rejected"]);
 
-      // start({ requireReady: true }) vs addDependency
       const d = await writer.create({ title: "D" });
       const racingStartStore = withoutTransactions(backing, {
         beforeCommit: twoPartyBarrier(),
@@ -234,7 +229,6 @@ describe.each(stores)(
         rejectedStart?.status === "rejected" ? rejectedStart.reason : undefined
       ).toBeInstanceOf(TaskRevisionConflictError);
 
-      // start({ requireReady: true }) vs reopen(blocker)
       const doneBlocker = await writer.create({
         status: "completed",
         title: "Done blocker",
@@ -263,7 +257,6 @@ describe.each(stores)(
         "start({ requireReady: true }) cannot commit alongside concurrent blocker reopen"
       ).toEqual(["fulfilled", "rejected"]);
 
-      // start({ requireReady: true }) vs reopen(parent) under parentGate: true
       const activeParent = await writer.create({
         status: "active",
         title: "Active parent",
@@ -301,7 +294,6 @@ describe.each(stores)(
       const parent = await writer.create({ title: "Parent" });
       const target = await writer.create({ title: "Target parent" });
 
-      // Concurrent move(parent, target) vs create({ parentId: parent.id })
       const raceStore = withoutTransactions(backing, {
         beforeCommit: twoPartyBarrier(),
       });
@@ -328,7 +320,6 @@ describe.each(stores)(
         ).toBe(true);
       }
 
-      // Parent revision bumps on create, reparent move (both old and new parent), and child delete
       const p1 = await writer.create({ title: "P1" });
       const p2 = await writer.create({ title: "P2" });
       const c = await writer.create({ parentId: p1.id, title: "Child" });
@@ -347,7 +338,6 @@ describe.each(stores)(
         p2.revision + 1
       );
 
-      // Dependent task revision bumps when a dependency target is deleted
       const dependent = await writer.create({
         dependsOn: [c.id],
         title: "Dependent",
@@ -362,7 +352,6 @@ describe.each(stores)(
         "delete target bumps dependent task revision"
       ).toBe(dependent.revision + 1);
 
-      // Concurrent delete(dep) vs update(dependent) conflicts via revision check
       const dep2 = await writer.create({ title: "Dep2" });
       const dependent2 = await writer.create({
         dependsOn: [dep2.id],
