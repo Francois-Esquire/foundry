@@ -82,15 +82,15 @@ export { SessionRouteError } from "~/lib/managers/agents";
 export type {
   CliHarness,
   CliHarnessDescriptor,
-  GuestArchitecture,
-  GuestArchive,
-  GuestArtifact,
-  GuestAuth,
-  GuestAuthOptions,
-  GuestDescriptor,
-  GuestFile,
-  GuestPrepareContext,
-  GuestProvisioningMode,
+  SandboxArchitecture,
+  SandboxArchive,
+  SandboxArtifact,
+  SandboxAuth,
+  SandboxAuthOptions,
+  SandboxDescriptor,
+  SandboxFile,
+  SandboxPrepareContext,
+  SandboxProvisioningMode,
   TurnExecutorRef,
 } from "~/lib/managers/cli-harnesses";
 export {
@@ -124,11 +124,11 @@ export type { RunRecord } from "~/lib/runs/records";
 export type { ReadonlyRunScopes, RunScope } from "~/lib/runs/scope";
 export { TERMINAL_RUN_STATUSES } from "~/lib/runs/store";
 export type {
-  GuestDriver,
-  GuestDriverInput,
-  PreparedGuest,
+  PreparedSandbox,
   SandboxAuthority,
-  SandboxGuestSetup,
+  SandboxDriver,
+  SandboxDriverInput,
+  SandboxSetup,
 } from "~/lib/sandbox";
 export type {
   Change,

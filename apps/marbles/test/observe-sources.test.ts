@@ -171,7 +171,7 @@ describe("an engine that does not record a source", () => {
       print: (line) => lines.push(line),
       providers: [],
       root: machine.root,
-      stateRoot: machine.root,
+      rootDir: machine.root,
       workspaceId: "dry",
     });
     await engine.dispose();

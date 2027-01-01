@@ -104,7 +104,7 @@ export function processLines(report: StatusReport): string[] {
 export function statusText(report: StatusReport, here?: string): string {
   const processText = processLines(report).join("\n");
   if (report.workspaces.length === 0) {
-    return `${processText}\nno workspaces under ${report.root}`;
+    return `${processText}\nno workspaces under ${report.rootDir}`;
   }
   const workspaces = report.workspaces.map((workspace) =>
     [

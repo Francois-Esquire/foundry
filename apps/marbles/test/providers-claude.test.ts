@@ -17,9 +17,9 @@ import { Catalog } from "~/authoring/catalog";
 import { defineConfig } from "~/authoring/config";
 import { initializeDatabase } from "~/database/open";
 import { DatabaseProviderStore } from "~/database/providers";
-import { GUEST_HARNESSES } from "~/host/guest/credentials";
-import { prepareGuest } from "~/host/guest/prepare";
-import { stateDatabase } from "~/layout";
+import { SANDBOX_HARNESSES } from "~/host/sandbox/credentials";
+import { prepareSandbox } from "~/host/sandbox/prepare";
+import { databasePath } from "~/layout";
 import { selectExecutor } from "~/lib/managers/executor";
 import { ProviderConfiguration } from "~/lib/providers";
 import { claudeCode as claudeCodePlugin } from "~/providers/claude-code";
@@ -30,7 +30,7 @@ import { pluginOf } from "./helpers/plugins";
 
 it("loads scoped Claude Code catalogs and uses the reported or configured default", async () => {
   const root = mkdtempSync(join(tmpdir(), "claude-list-"));
-  const database = await initializeDatabase(stateDatabase(root));
+  const database = await initializeDatabase(databasePath(root));
   const store = new DatabaseProviderStore({ database: database.database });
   const models = new Models();
   const machine = join(root, "machine");
@@ -269,15 +269,15 @@ it("opens sandbox sessions with the selected Claude account and keeps a resumed 
     models,
     providers: configuration,
     root,
-    sandboxGuest: {
-      guests: GUEST_HARNESSES,
-      prepareGuest: async (box, options) => {
-        const guest = await prepareGuest(box, {
+    sandboxSetup: {
+      descriptors: SANDBOX_HARNESSES,
+      prepareSandbox: async (box, options) => {
+        const prepared = await prepareSandbox(box, {
           ...options,
           preinstalledExecutable: "/opt/foundry/bin/claude",
         });
-        launches.push(guest.environment);
-        return guest;
+        launches.push(prepared.environment);
+        return prepared;
       },
     },
   });
@@ -411,7 +411,7 @@ it("opens sandbox sessions with the selected Claude account and keeps a resumed 
   }
 });
 
-it("forwards configured effort consistently to textGenerator, localDriver, and guest driver, omitting it when unset", async () => {
+it("forwards configured effort consistently to textGenerator, localDriver, and sandbox driver, omitting it when unset", async () => {
   const root = mkdtempSync(join(tmpdir(), "claude-effort-"));
   try {
     const argvFile = join(root, "local-argv.json");
@@ -513,7 +513,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       };
 
       const { execution } = instance;
-      if (!(execution?.localDriver && execution.driver)) {
+      if (!(execution?.localDriver && execution.sandboxDriver)) {
         throw new Error("expected Claude Code execution drivers");
       }
       const localDriver = await execution.localDriver({
@@ -529,17 +529,17 @@ for await (const line of createInterface({ input: process.stdin })) {
       await localDriver.close?.();
       const localArgs = JSON.parse(readFileSync(argvFile, "utf8")) as string[];
 
-      const guestSpawnedArgv: string[][] = [];
-      const guestDriver = await execution.driver({
+      const sandboxSpawnedArgv: string[][] = [];
+      const sandboxDriver = await execution.sandboxDriver({
         auth: { apiKey: "test", kind: "apiKey" },
-        guest: { environment: {}, executable: "/usr/local/bin/claude" },
+        sandbox: { environment: {}, executable: "/usr/local/bin/claude" },
         settings: {
           agentId: "agent-effort",
           container: {
             env: {},
             processes: {
               spawn: async (argv: readonly string[]) => {
-                guestSpawnedArgv.push([...argv]);
+                sandboxSpawnedArgv.push([...argv]);
                 const stdin = new PassThrough();
                 const stdout = new PassThrough();
                 const stderr = new PassThrough();
@@ -628,9 +628,9 @@ for await (const line of createInterface({ input: process.stdin })) {
           signal: controller.signal,
         } as never,
       });
-      await Array.fromAsync(await guestDriver.run(baseRun));
-      await guestDriver.close?.();
-      const guestArgs = guestSpawnedArgv[0]?.slice(1) ?? [];
+      await Array.fromAsync(await sandboxDriver.run(baseRun));
+      await sandboxDriver.close?.();
+      const sandboxArgs = sandboxSpawnedArgv[0]?.slice(1) ?? [];
       const effortFlag = (args: readonly string[]) => {
         const inline = args.find((arg) => arg.startsWith("--effort="));
         if (inline !== undefined) {
@@ -640,23 +640,23 @@ for await (const line of createInterface({ input: process.stdin })) {
         return idx >= 0 ? args[idx + 1] : undefined;
       };
       return {
-        guestEffort: effortFlag(guestArgs),
         localEffort: effortFlag(localArgs),
         objectPayload,
+        sandboxEffort: effortFlag(sandboxArgs),
         textPayload,
       };
     };
 
     expect(await runArgv("high"), "configured effort").toEqual({
-      guestEffort: "high",
       localEffort: "high",
       objectPayload: { effort: "high", hasEffortFlag: true },
+      sandboxEffort: "high",
       textPayload: { effort: "high", hasEffortFlag: true },
     });
     expect(await runArgv(), "unset effort").toEqual({
-      guestEffort: undefined,
       localEffort: undefined,
       objectPayload: { effort: null, hasEffortFlag: false },
+      sandboxEffort: undefined,
       textPayload: { effort: null, hasEffortFlag: false },
     });
   } finally {

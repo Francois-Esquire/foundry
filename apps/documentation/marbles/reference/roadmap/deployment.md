@@ -66,7 +66,7 @@ What already supports these targets:
 - The wire protocol is one step from JSON-RPC: id, method, params, result,
   error, and id-less notifications over a `Transport` interface. Methods
   are namespaced `workspace.*`.
-- Every location is parameterized through `layout()`, from one Foundry home
+- Every location is parameterized through `layout()`, from one base directory
   (`FOUNDRY_ROOT`).
 
 What blocks them:
@@ -163,13 +163,13 @@ a hypervisor, a hosted sandbox (Vercel Sandbox) for container and
 serverless hosts, and a remote sandbox service of our own exposing the same
 facets over the same JSON-RPC. In the serverless profile the sandbox is
 also the long-running compute: an agent step hands off to it and later
-ticks poll it. Guest auth injects subscription tokens into the guest, so
+ticks poll it. Sandbox auth injects subscription tokens into the sandbox, so
 choosing a third-party backend decides where those tokens may go.
 
 ### Two drivers over one lib
 
-- The VM driver is today's daemon and engine generations with the service surface
-  above, one replica per state root.
+- The container driver is today's daemon and engine generations with the service surface
+  above, one replica per root directory.
 - A serverless driver, Convex first, imports the lib and defines its steps
   statically, so the workspace bucket is not involved. A cron calls
   `tick()` per schedule; tables implement the state store and the run

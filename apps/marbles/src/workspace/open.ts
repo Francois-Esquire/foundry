@@ -18,18 +18,18 @@ import type { MarblesDatabase } from "~/database/open";
 import { readDatabase } from "~/database/open";
 import { WorkspaceRegistry } from "~/database/workspaces";
 import { environmentSnapshot } from "~/host/environment";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 import { isDefinition } from "~/lib/definitions";
 import type { Engine } from "~/lib/engine";
 import type { LogLevel, LogOrigin } from "~/lib/shared/log";
 import type { WorkspaceSourceKind } from "~/model/settings";
-import type { Workspace } from "~/state/workspace";
+import type { Workspace } from "~/storage/workspace";
 import {
-  insideState,
+  isInsideRootDir,
   realPathOf,
   workspaceAt,
-  workspaceState,
-} from "~/state/workspace";
+  workspaceStorage,
+} from "~/storage/workspace";
 import { openLoadSession } from "~/workspace/loader";
 import {
   DEFAULT_SOURCE,
@@ -46,8 +46,8 @@ export interface HostOptions {
   readonly artifacts: string;
   readonly config: string;
   readonly directory?: string;
+  readonly rootDir: string;
   readonly spawned?: string;
-  readonly state: string;
 }
 
 export interface OpenedWorkspace {
@@ -267,7 +267,7 @@ function opened(
     sourceKind?: WorkspaceSourceKind;
   } = {}
 ): OpenedWorkspace {
-  const workspace = workspaceState(resolve(args.state), root);
+  const workspace = workspaceStorage(resolve(args.rootDir), root);
   return {
     catalog,
     config: found ? configPath : null,
@@ -286,20 +286,20 @@ export function findWorkspace(args: HostOptions): OpenedWorkspace {
 }
 
 export async function recordedWorkspace(
-  args: Pick<HostOptions, "state">,
+  args: Pick<HostOptions, "rootDir">,
   id: string
 ): Promise<OpenedWorkspace | undefined> {
-  const state = resolve(args.state);
-  const record = await readDatabase(stateDatabase(state), (database) =>
+  const rootDir = resolve(args.rootDir);
+  const record = await readDatabase(databasePath(rootDir), (database) =>
     new WorkspaceRegistry({
-      acceptWorkspace: (workspaceId) => insideState(state, workspaceId),
+      acceptWorkspace: (workspaceId) => isInsideRootDir(rootDir, workspaceId),
       database,
     }).read(id)
   );
   if (record === undefined) {
     return;
   }
-  const workspace = workspaceAt(state, id, record.root);
+  const workspace = workspaceAt(rootDir, id, record.root);
   const configPath = record.config ?? resolve(workspace.root, DEFAULT_SOURCE);
   return {
     catalog: new Catalog(),
@@ -338,7 +338,7 @@ export async function openWorkspace(
       {
         catalog,
         ...(read === undefined ? {} : { read }),
-        workspaceId: workspaceState(resolve(args.state), at.root).id,
+        workspaceId: workspaceStorage(resolve(args.rootDir), at.root).id,
       },
       print
     );
@@ -394,6 +394,7 @@ function workspaceEngine(
     askable: options.askable,
     catalog,
     cwd,
+    dataDir: workspace.dir,
     environment,
     ...(options.log ? { log: options.log } : {}),
     print: options.print,
@@ -401,9 +402,8 @@ function workspaceEngine(
       ? {}
       : { database: database.database, databaseFile: database.file }),
     root: workspace.root,
+    rootDir: resolve(args.rootDir),
     ...(args.spawned === undefined ? {} : { spawned: args.spawned }),
-    stateDir: workspace.dir,
-    stateRoot: resolve(args.state),
     workspaceId: workspace.id,
   });
 }
@@ -413,20 +413,21 @@ export function hostTriggers(
   { catalog, workspace }: OpenedWorkspace
 ): Triggers {
   return readTriggers(catalog, {
-    stateRoot: resolve(args.state),
+    rootDir: resolve(args.rootDir),
     workspaceId: workspace.id,
   });
 }
 
 export async function touchWorkspace(
   database: MarblesDatabase | undefined,
-  args: Pick<HostOptions, "state">,
+  args: Pick<HostOptions, "rootDir">,
   { config, workspace }: OpenedWorkspace,
   registers: { readonly cwd?: string } = {}
 ): Promise<void> {
   if (database !== undefined) {
     await new WorkspaceRegistry({
-      acceptWorkspace: (workspaceId) => insideState(args.state, workspaceId),
+      acceptWorkspace: (workspaceId) =>
+        isInsideRootDir(args.rootDir, workspaceId),
       database: database.database,
     }).touch(workspace, config, registers);
   }
@@ -434,7 +435,7 @@ export async function touchWorkspace(
 
 export async function asRegistered(
   database: MarblesDatabase | undefined,
-  args: Pick<HostOptions, "state">,
+  args: Pick<HostOptions, "rootDir">,
   workspace: OpenedWorkspace,
   cwd: string | undefined
 ): Promise<OpenedWorkspace> {
@@ -442,7 +443,8 @@ export async function asRegistered(
     return workspace;
   }
   const record = await new WorkspaceRegistry({
-    acceptWorkspace: (workspaceId) => insideState(args.state, workspaceId),
+    acceptWorkspace: (workspaceId) =>
+      isInsideRootDir(args.rootDir, workspaceId),
     database: database.database,
   }).read(workspace.workspace.id);
   return record === undefined ? workspace : { ...workspace, cwd: record.cwd };

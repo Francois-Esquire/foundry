@@ -1,5 +1,5 @@
 import { Models } from "@foundry/models";
-import { providerStoreForState } from "~/database/open";
+import { providerStoreAt } from "~/database/open";
 import { environmentSnapshot } from "~/host/environment";
 import type { Proposal } from "~/lib/providers";
 import { ProviderConfiguration, proposeProviders } from "~/lib/providers";
@@ -58,7 +58,7 @@ export interface ProviderToggleResult {
 interface DiscoveryOptions {
   readonly plugins?: readonly ProviderPlugin[];
   readonly recheck?: boolean;
-  readonly state: string;
+  readonly rootDir: string;
   readonly workspace?: ProviderWorkspace;
 }
 
@@ -69,7 +69,7 @@ interface ProviderSetupOptions extends DiscoveryOptions {
 
 interface ProviderSettingsOptions {
   readonly plugins?: readonly ProviderPlugin[];
-  readonly state: string;
+  readonly rootDir: string;
 }
 
 function pluginLabel(
@@ -88,7 +88,7 @@ function configurationFor(options: DiscoveryOptions) {
     liveEnv: () => process.env,
     models: new Models(),
     plugins: options.plugins ?? DEFAULT_PROVIDERS,
-    store: providerStoreForState(options.state),
+    store: providerStoreAt(options.rootDir),
     ...(options.workspace ? { workspace: options.workspace } : {}),
   });
 }
@@ -114,7 +114,7 @@ export async function configureMachineProvider(
   if (builtin) {
     configuration = configurationFor({
       plugins: [builtin],
-      state: flags.state,
+      rootDir: flags.rootDir,
     });
   } else {
     const opened = await openWorkspace(flags, { print });
@@ -129,7 +129,7 @@ export async function configureMachineProvider(
       liveEnv: () => process.env,
       models: new Models(),
       plugins: [...opened.catalog.providers.values()],
-      store: providerStoreForState(flags.state),
+      store: providerStoreAt(flags.rootDir),
       workspace: opened.workspace,
     });
   }
@@ -142,11 +142,11 @@ export async function configureMachineProvider(
 
 export async function inspectProviders(options: {
   readonly plugins?: readonly ProviderPlugin[];
-  readonly state: string;
+  readonly rootDir: string;
 }): Promise<ProvidersReport> {
   const plugins = options.plugins ?? DEFAULT_PROVIDERS;
   const environment = environmentSnapshot();
-  const kept = await providerStoreForState(options.state).read();
+  const kept = await providerStoreAt(options.rootDir).read();
   const labelOf = (pluginId: string) =>
     plugins.find((candidate) => candidate.id === pluginId)?.label;
   const machineProviders = kept.machine?.providers ?? [];
@@ -203,10 +203,10 @@ export async function setProviderEnabled(options: {
   readonly enabled: boolean;
   readonly id: string;
   readonly plugins?: readonly ProviderPlugin[];
-  readonly state: string;
+  readonly rootDir: string;
 }): Promise<ProviderToggleResult> {
   const plugins = options.plugins ?? DEFAULT_PROVIDERS;
-  const store = providerStoreForState(options.state);
+  const store = providerStoreAt(options.rootDir);
   const configuration = new ProviderConfiguration({
     environment: environmentSnapshot(),
     liveEnv: () => process.env,
@@ -257,7 +257,7 @@ export async function loadProviderSettings(
   options: ProviderSettingsOptions
 ): Promise<readonly ProviderSettingSnapshot[]> {
   const plugins = options.plugins ?? DEFAULT_PROVIDERS;
-  const store = providerStoreForState(options.state);
+  const store = providerStoreAt(options.rootDir);
   const configuration = new ProviderConfiguration({
     environment: environmentSnapshot(),
     liveEnv: () => process.env,
@@ -302,13 +302,13 @@ export async function applyProviderSettingAction(
     readonly action: ProviderSettingAction;
   }
 ): Promise<string> {
-  const { action, state } = options;
+  const { action, rootDir } = options;
   const plugins = options.plugins ?? DEFAULT_PROVIDERS;
   if (action.kind === "setup-detected") {
     const setup = await discoverProviderSetup({
       plugins,
       recheck: true,
-      state,
+      rootDir,
     });
     if (setup.offered.length === 0) {
       return "no detected providers to add";
@@ -324,7 +324,7 @@ export async function applyProviderSettingAction(
     liveEnv: () => process.env,
     models: new Models(),
     plugins,
-    store: providerStoreForState(state),
+    store: providerStoreAt(rootDir),
   });
   try {
     await configuration.read();
@@ -341,7 +341,7 @@ export async function applyProviderSettingAction(
 
 export async function discoverProviderSetup(options: DiscoveryOptions) {
   const plugins = options.plugins ?? DEFAULT_PROVIDERS;
-  const store = providerStoreForState(options.state);
+  const store = providerStoreAt(options.rootDir);
   const discovery = configurationFor(options);
   try {
     await discovery.read();

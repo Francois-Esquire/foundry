@@ -17,13 +17,13 @@ import { createUsage } from "@foundry/usage";
 import { tool } from "ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { createLocalCursorDriver } from "~/host/local/cursor";
 import {
   CURSOR_PREBAKED_EXECUTABLE,
   CURSOR_RESERVED_ENVIRONMENT,
-  createCursorGuestDescriptor,
-  createCursorGuestDriver,
-} from "~/host/guest/cursor";
-import { createLocalCursorDriver } from "~/host/local/cursor";
+  createSandboxCursorDescriptor,
+  createSandboxCursorDriver,
+} from "~/host/sandbox/cursor";
 import type { SandboxHandle } from "~/lib/definitions/types";
 import { BUILTIN_PROVIDER_EXPORTS } from "~/lib/providers/builtins";
 import { createSandboxSession } from "~/lib/sandbox";
@@ -33,7 +33,7 @@ import { createProviderUsageCache } from "~/workspace/provider-usage";
 import {
   createTempDirs,
   fakePipedProcess,
-  makeGuestDriverSettings,
+  makeSandboxDriverSettings,
   runDriverTurn,
   withFakeContainer,
   writeExecutable,
@@ -214,8 +214,8 @@ describe("Marbles Grok Build (cursor) provider", () => {
     ]);
   });
 
-  it("isolates sandbox guest credentials, forces sandboxOptions.enabled: false, and fails closed on native tool policy restrictions", async () => {
-    const descriptor = createCursorGuestDescriptor();
+  it("isolates sandbox credentials, forces sandboxOptions.enabled: false, and fails closed on native tool policy restrictions", async () => {
+    const descriptor = createSandboxCursorDescriptor();
     expect(descriptor.provisioning).toBe("prebaked");
     expect(descriptor.prebakedExecutable).toBe(CURSOR_PREBAKED_EXECUTABLE);
     expect(descriptor.stateDir).toBe("cursor");
@@ -244,17 +244,17 @@ describe("Marbles Grok Build (cursor) provider", () => {
     });
     expect(auth).toEqual({ apiKey: "scoped-sandbox-key", kind: "apiKey" });
 
-    const guestEnv = descriptor.env(
+    const sandboxEnv = descriptor.env(
       "/var/lib/foundry/sessions/s1",
       auth as { apiKey: string; kind: "apiKey" }
     );
     expect(
-      guestEnv,
-      "guest env isolates SQLite state without leaking apiKey"
+      sandboxEnv,
+      "sandbox env isolates SQLite state without leaking apiKey"
     ).toEqual({ CURSOR_STATE_DIR: "/var/lib/foundry/sessions/s1/cursor" });
     expect(
-      Object.values(guestEnv).join(" "),
-      "apiKey absent from guest shell env"
+      Object.values(sandboxEnv).join(" "),
+      "apiKey absent from sandbox shell env"
     ).not.toContain("scoped-sandbox-key");
 
     const openRequests: Record<string, unknown>[] = [];
@@ -276,14 +276,14 @@ describe("Marbles Grok Build (cursor) provider", () => {
           send({
             id: msg.id,
             jsonrpc: "2.0",
-            result: { agentId: "guest-agent-1", sessionId: "gs-1" },
+            result: { agentId: "sandbox-agent-1", sessionId: "gs-1" },
           });
         } else if (msg.method === "send") {
           const sendId = String((msg.params as Record<string, unknown>).sendId);
           send({
             id: msg.id,
             jsonrpc: "2.0",
-            result: { agentId: "guest-agent-1", runId: "r1", sendId },
+            result: { agentId: "sandbox-agent-1", runId: "r1", sendId },
           });
           queueMicrotask(() =>
             send({
@@ -303,13 +303,13 @@ describe("Marbles Grok Build (cursor) provider", () => {
       }
     });
 
-    const guestDriver = await createCursorGuestDriver()({
+    const sandboxDriver = await createSandboxCursorDriver()({
       auth: { apiKey: "scoped-sandbox-key", kind: "apiKey" },
-      guest: {
-        environment: guestEnv,
+      sandbox: {
+        environment: sandboxEnv,
         executable: CURSOR_PREBAKED_EXECUTABLE,
       },
-      settings: makeGuestDriverSettings({
+      settings: makeSandboxDriverSettings({
         agentId: "agent-1",
         container: {
           env: {},
@@ -326,7 +326,7 @@ describe("Marbles Grok Build (cursor) provider", () => {
             },
           },
         } as never,
-        execution: { env: {}, guest: descriptor, harness: "cursor" },
+        execution: { env: {}, harness: "cursor", sandbox: descriptor },
         harness: "cursor",
         modelId: "composer-1",
         sessionId: "session-1",
@@ -341,7 +341,7 @@ describe("Marbles Grok Build (cursor) provider", () => {
       runtimeMode: "auto" as const,
       unresolved: "deny" as const,
     };
-    const { parts: seenParts } = await runDriverTurn(guestDriver, {
+    const { parts: seenParts } = await runDriverTurn(sandboxDriver, {
       input: "hello",
       permission: async () => ({ behavior: "allow" }),
       profile: autoProfile,
@@ -352,14 +352,14 @@ describe("Marbles Grok Build (cursor) provider", () => {
     );
     expect(
       openRequests[0],
-      "guest driver passes apiKey over RPC and forces sandboxEnabled: false"
+      "sandbox driver passes apiKey over RPC and forces sandboxEnabled: false"
     ).toMatchObject({
       apiKey: "scoped-sandbox-key",
       autoReview: true,
       sandboxOptions: { enabled: false },
       stateRoot: "/var/lib/foundry/sessions/s1/cursor",
     });
-    await guestDriver.close?.();
+    await sandboxDriver.close?.();
 
     const authorization = new Authorization({
       store: new MemoryAuthorizationStore(),
@@ -471,16 +471,16 @@ describe("Marbles Grok Build (cursor) provider", () => {
       { label: "cursor-host-tool-session" },
       async (sessionContainer) => {
         const openedSession = await createSandboxSession(
-          makeGuestDriverSettings({
+          makeSandboxDriverSettings({
             agentId: "agent-1",
             container: sessionContainer,
             drivers: { cursor: async () => stubDriver } as never,
             execution: {
               apiKey: "scoped-key",
-              driver: async () => stubDriver,
               env: {},
-              guest: descriptor,
               harness: "cursor",
+              sandbox: descriptor,
+              sandboxDriver: async () => stubDriver,
             },
             harness: "cursor",
             hostToolsForSession: () => ({
@@ -499,7 +499,7 @@ describe("Marbles Grok Build (cursor) provider", () => {
               },
               sandbox: {} as SandboxHandle,
             },
-            prepareGuest: async () => ({
+            prepareSandbox: async () => ({
               environment: {},
               executable: CURSOR_PREBAKED_EXECUTABLE,
             }),
@@ -528,13 +528,13 @@ describe("Marbles Grok Build (cursor) provider", () => {
       }),
       { mode: 0o600 }
     );
-    const boundDescriptor = createCursorGuestDescriptor({
+    const boundDescriptor = createSandboxCursorDescriptor({
       credentialsPath: credsPath,
     });
-    const storedGuestAuth = await boundDescriptor.authenticate?.({ env: {} });
+    const storedSandboxAuth = await boundDescriptor.authenticate?.({ env: {} });
     expect(
-      storedGuestAuth,
-      "guest authenticate preserves stored backendUrl"
+      storedSandboxAuth,
+      "sandbox authenticate preserves stored backendUrl"
     ).toEqual({
       apiKey: "stored-bound-key",
       backendUrl: "https://bound.cursor.example.com",
@@ -543,13 +543,13 @@ describe("Marbles Grok Build (cursor) provider", () => {
     expect(
       boundDescriptor.env(
         "/var/lib/foundry/sessions/s2",
-        storedGuestAuth as {
+        storedSandboxAuth as {
           apiKey: string;
           backendUrl?: string;
           kind: "apiKey";
         }
       ),
-      "guest env propagates stored CURSOR_BACKEND_URL without leaking apiKey"
+      "sandbox env propagates stored CURSOR_BACKEND_URL without leaking apiKey"
     ).toEqual({
       CURSOR_BACKEND_URL: "https://bound.cursor.example.com",
       CURSOR_STATE_DIR: "/var/lib/foundry/sessions/s2/cursor",
@@ -558,7 +558,7 @@ describe("Marbles Grok Build (cursor) provider", () => {
       boundDescriptor.authenticate?.({
         env: { CURSOR_BACKEND_URL: "https://wrong.example.com" },
       }),
-      "guest authenticate rejects mismatched CURSOR_BACKEND_URL"
+      "sandbox authenticate rejects mismatched CURSOR_BACKEND_URL"
     ).rejects.toThrow(BACKEND_MISMATCH_ERROR);
 
     const localDriverFactory = createLocalCursorDriver({

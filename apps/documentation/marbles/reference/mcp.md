@@ -76,7 +76,7 @@ source; an edit starts the next generation, which takes over once it has
 loaded. The workspace's schedules and monitors run in the current generation,
 never in the MCP server.
 
-The server keeps everything under the Foundry home `FOUNDRY_ROOT` names, as the
+The server keeps everything under the base directory `FOUNDRY_ROOT` names, as the
 [CLI](/marbles/reference/cli#flags) does. Diagnostics go to stderr; stdout
 carries MCP messages only. The server runs in a child process whose stdout is
 stderr, so whatever it and the processes it starts print to stdout goes to
@@ -103,7 +103,7 @@ selector as `id` (or resolves the active workspace when `id` is omitted). When
 MCP client roots, or the server's working directory (including subdirectories
 and git worktrees); ID-first `get` lookups for `task`, `run`, `session`,
 `artifact`, and `sandbox` resolve directly by ID when unambiguous. Durable
-reads reach any workspace recorded in the daemon's state root; live
+reads reach any workspace recorded in the daemon's root directory; live
 definitions, dispatch, cancellation, and task mutations require the workspace
 to be hosted and `ready` (`not_hosted` or `not_ready` otherwise).
 

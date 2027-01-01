@@ -9,7 +9,7 @@ import { agent, sandbox } from "~/authoring/resources";
 import { createEngine } from "~/create";
 import { DatabaseAutomationStore } from "~/database/automations";
 import { openDatabase } from "~/database/open";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 import { AutomationService } from "~/lib/automation";
 import { rollSchedule } from "~/lib/schedule";
 import { dashboardSnapshot } from "~/workspace/snapshot";
@@ -119,6 +119,7 @@ for (const harness of ["builtin", "claude-code", "codex"] as const) {
     const engine = createEngine({
       askable: true,
       catalog: collected,
+      dataDir: state,
       print: () => undefined,
       providers:
         harness === "builtin"
@@ -139,7 +140,6 @@ for (const harness of ["builtin", "claude-code", "codex"] as const) {
             ]
           : [],
       root,
-      stateDir: state,
       workspaceId: `activities-${harness}`,
     });
     await engine.start();
@@ -246,7 +246,7 @@ for (const harness of ["builtin", "claude-code", "codex"] as const) {
         snapshot.triggers.find((trigger) => trigger.id === automation?.id)
           ?.managed
       ).toBe(true);
-      const opened = await openDatabase(stateDatabase(state));
+      const opened = await openDatabase(databasePath(state));
       if (opened === undefined) {
         throw new Error("the engine made no Marbles database");
       }

@@ -1,4 +1,4 @@
-// biome-ignore lint/performance/noBarrelFile: Preserves the existing CLI settings import seam while moving persistence to src/state/settings.ts.
+// biome-ignore lint/performance/noBarrelFile: Preserves the existing CLI settings import seam while moving persistence to src/storage/settings.ts.
 export {
   DEFAULT_SETTINGS,
   isUsageAccessAllowed,
@@ -6,4 +6,4 @@ export {
   loadSettings,
   saveSettings,
   settingsPath,
-} from "~/state/settings";
+} from "~/storage/settings";

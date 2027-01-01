@@ -202,7 +202,7 @@ export class CommandRouter {
           database: all.database,
           hosted: this.#coordinator.summaries,
           registry: all.registry,
-          stateRoot: this.#coordinator.stateRoot,
+          rootDir: this.#coordinator.rootDir,
         }),
         ...workspaceLifecycleCommands({
           attach: this.#coordinator.attach,

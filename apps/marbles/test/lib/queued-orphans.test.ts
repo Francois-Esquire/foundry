@@ -27,9 +27,9 @@ async function engineHere(
   lines: string[] = []
 ): Promise<Engine> {
   const engine = testEngine({
+    dataDir: state,
     print: (line) => lines.push(line),
     root,
-    state,
   });
   engines.push(engine);
   engine.define(
@@ -83,11 +83,11 @@ it("leaves the runs of an owner that dies during a cleanup to the next one", asy
   const gone = new Set([first.pid]);
   const dying = new Set<number>();
   const engine = testEngine({
+    dataDir: state,
     liveness: { identity: thisProcess, isGone: ({ pid }) => gone.has(pid) },
     print: () => undefined,
     root,
     spawned: join(root, "spawned"),
-    state,
     stopOrphans: () => {
       for (const pid of dying) {
         gone.add(pid);

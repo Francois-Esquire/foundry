@@ -14,8 +14,8 @@ import { RunScope } from "~/lib/runs/scope";
 import { claudeCode } from "~/providers/claude-code";
 import { codex } from "~/providers/codex";
 import { vercel } from "~/providers/vercel";
-import { saveSettings, settingsPath } from "~/state/settings";
-import { workspaceState } from "~/state/workspace";
+import { saveSettings, settingsPath } from "~/storage/settings";
+import { workspaceStorage } from "~/storage/workspace";
 
 import { fakeCodex } from "./helpers/codex";
 import { testInstances } from "./helpers/engine";
@@ -128,20 +128,20 @@ it("runs deterministic steps without any provider", async () => {
 });
 
 it("keeps a persisting engine's worktrees under its state dir", async () => {
-  const stateDir = await mkdtemp(join(tmpdir(), "create-state-"));
+  const dataDir = await mkdtemp(join(tmpdir(), "create-state-"));
   const engine = createEngine({
     catalog: new Catalog(),
+    dataDir,
     print: () => undefined,
     root: process.cwd(),
-    stateDir,
     workspaceId: "ws",
   });
   try {
-    expect(engine.state).toBe(stateDir);
-    expect(engine.worktrees).toBe(join(stateDir, "worktrees"));
+    expect(engine.dataDir).toBe(dataDir);
+    expect(engine.worktrees).toBe(join(dataDir, "worktrees"));
   } finally {
     await engine.dispose();
-    await rm(stateDir, { force: true, recursive: true });
+    await rm(dataDir, { force: true, recursive: true });
   }
 });
 
@@ -205,7 +205,7 @@ it("runs model-free work without provider configuration, and refuses a session w
     catalog: Catalog.collect([reviewer, count, review]),
     print: () => undefined,
     root: process.cwd(),
-    stateRoot,
+    rootDir: stateRoot,
     workspaceId: "ws",
   });
   try {
@@ -239,7 +239,7 @@ it("fails closed on usageAccess across stateDir, database, and stores even when 
   saveSettings(settingsPath(machineState), { usageAccess: false });
   saveSettings(settingsPath(workspaceStateRoot), { theme: "light" });
 
-  const ws = workspaceState(workspaceStateRoot, repo);
+  const ws = workspaceStorage(workspaceStateRoot, repo);
   await mkdir(ws.dir, { recursive: true });
   const db = await openHostDatabase(base);
   const env = { FOUNDRY_ROOT: foundryHome };
@@ -254,11 +254,11 @@ it("fails closed on usageAccess across stateDir, database, and stores even when 
   const cases = [
     createEngine({
       catalog: new Catalog(),
+      dataDir: ws.dir,
       environment: env,
       plugins: [],
       print: () => undefined,
       root: repo,
-      stateDir: ws.dir,
       workspaceId: ws.id,
     }),
     createEngine({

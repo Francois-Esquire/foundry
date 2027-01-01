@@ -7,7 +7,7 @@ import { asc } from "drizzle-orm";
 import { afterEach, expect, it } from "vitest";
 import { readDatabase } from "~/database/open";
 import { marblesEvents, marblesObservers } from "~/database/tables";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 
 const SRC = resolve("src");
 const roots: string[] = [];
@@ -66,7 +66,7 @@ globalThis.observed = () => {
   observed += 1;
   if (observed === 3) observedAll();
 };
-const args = { artifacts: ${JSON.stringify(join(root, "artifacts"))}, config: ${JSON.stringify(source)}, state: ${JSON.stringify(state)} };
+const args = { artifacts: ${JSON.stringify(join(root, "artifacts"))}, config: ${JSON.stringify(source)}, rootDir: ${JSON.stringify(state)} };
 const opened = await openWorkspace(args, { print: () => undefined });
 const database = await openHostDatabase(${JSON.stringify(state)});
 const engine = await hostEngine(args, opened, { database, print: () => undefined });
@@ -90,7 +90,7 @@ process.exit(0);
     `runs run.completed write complete ${scope}`,
     `tasks tasks.changed ${scope}`,
   ]);
-  const stored = await readDatabase(stateDatabase(state), async (database) => ({
+  const stored = await readDatabase(databasePath(state), async (database) => ({
     deliveries: await database
       .select({ id: marblesEvents.id })
       .from(marblesEvents),

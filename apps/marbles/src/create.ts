@@ -37,7 +37,7 @@ import { artifactBlobs } from "~/database/local-artifacts";
 import type { WorkspaceDatabase } from "~/database/managed";
 import { defaultWorkspaceDatabase, localParentScope } from "~/database/managed";
 import type { StoreDatabase } from "~/database/open";
-import { providerStoreForState, readAutomations } from "~/database/open";
+import { providerStoreAt, readAutomations } from "~/database/open";
 import { DatabaseProviderStore } from "~/database/providers";
 import type { WorkspaceStores } from "~/database/stores";
 import { assembleSqliteWorkspaceStores } from "~/database/stores";
@@ -51,12 +51,12 @@ import {
 } from "~/host/cow-mounts";
 import { environmentSnapshot } from "~/host/environment";
 import { readFeedMedia, resolveFeedMedia } from "~/host/feed-media";
-import { GUEST_HARNESSES } from "~/host/guest/credentials";
-import { FIRST_PARTY_DRIVERS } from "~/host/guest/drivers";
-import { prepareGuest } from "~/host/guest/prepare";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { allowedMountRoots, isTrustedWorktreeMount } from "~/host/mounts";
 import { workspacePromptSources } from "~/host/prompt-sources";
+import { SANDBOX_HARNESSES } from "~/host/sandbox/credentials";
+import { FIRST_PARTY_DRIVERS } from "~/host/sandbox/drivers";
+import { prepareSandbox } from "~/host/sandbox/prepare";
 import { skillResolver } from "~/host/skills";
 import { createGatedUsage } from "~/host/usage-access";
 import {
@@ -91,8 +91,8 @@ import { inTurn } from "~/lib/shared/in-turn";
 import type { LogLevel, LogOrigin } from "~/lib/shared/log";
 import type { UsageStore } from "~/lib/usage/store";
 import { DEFAULT_PROVIDERS } from "~/providers/defaults";
-import { FileRunOutputSink } from "~/state/output";
-import { defaultStateRoot } from "~/state/workspace";
+import { FileRunOutputSink } from "~/storage/output";
+import { resolveRootDir } from "~/storage/workspace";
 
 installNodeContextRuntime();
 
@@ -121,6 +121,7 @@ export interface CreateEngineOptions {
   readonly cwd?: string;
   readonly database?: StoreDatabase;
   readonly databaseFile?: string;
+  readonly dataDir?: string;
   readonly defaults?: ExecutionDefaults;
   readonly environment?: Readonly<Record<string, string>>;
   readonly home?: string;
@@ -136,10 +137,9 @@ export interface CreateEngineOptions {
   readonly providers?: readonly Provider[];
   readonly recoveryIntervalMs?: number;
   readonly root: string;
+  readonly rootDir?: string;
   readonly sandboxDriver?: Driver | (() => Promise<Driver>);
   readonly spawned?: string;
-  readonly stateDir?: string;
-  readonly stateRoot?: string;
   readonly stores?: WorkspaceStoreBundle;
   readonly workspaceId: string;
   readonly workspaceMaterialization?: WorkspaceMaterialization;
@@ -206,17 +206,14 @@ export interface Triggers {
 
 export function readTriggers(
   catalog: Catalog,
-  {
-    stateRoot,
-    workspaceId,
-  }: Pick<CreateEngineOptions, "stateRoot" | "workspaceId">
+  { rootDir, workspaceId }: Pick<CreateEngineOptions, "rootDir" | "workspaceId">
 ): Triggers {
   const registry = new Registry();
   declareCatalog(registry, catalog);
   const automations = new AutomationService({
     allowHttp: configuredMonitorUrl(registry),
     registry,
-    store: readAutomations(stateRoot ?? layout().state, workspaceId),
+    store: readAutomations(rootDir ?? layout().rootDir, workspaceId),
   });
   return { automations, registry };
 }
@@ -281,13 +278,13 @@ function providerStoreFor(
   if (
     options.stores !== undefined &&
     options.database === undefined &&
-    options.stateRoot === undefined &&
-    options.stateDir === undefined
+    options.rootDir === undefined &&
+    options.dataDir === undefined
   ) {
     return new MemoryProviderStore();
   }
   if (options.database === undefined) {
-    return providerStoreForState(options.stateRoot ?? layout().state);
+    return providerStoreAt(options.rootDir ?? layout().rootDir);
   }
   return fallback ?? new DatabaseProviderStore({ database: options.database });
 }
@@ -314,13 +311,11 @@ function modelsFor(
     ...(options.databaseFile === undefined
       ? {}
       : { databaseFile: options.databaseFile }),
+    ...(options.dataDir === undefined ? {} : { dataDir: options.dataDir }),
     environment,
     ...(options.home === undefined ? {} : { home: options.home }),
     root: options.root,
-    ...(options.stateDir === undefined ? {} : { stateDir: options.stateDir }),
-    ...(options.stateRoot === undefined
-      ? {}
-      : { stateRoot: options.stateRoot }),
+    ...(options.rootDir === undefined ? {} : { rootDir: options.rootDir }),
     workspaceId: options.workspaceId,
   });
   const budgets = [...options.catalog.budgets.values()].map((item) => ({
@@ -337,10 +332,10 @@ function modelsFor(
     plugins: pluginsFor(options),
     store: providerStoreFor(options, fallback),
     usage,
-    ...(options.stateDir
+    ...(options.dataDir
       ? {
           workspace: {
-            dir: options.stateDir,
+            dir: options.dataDir,
             id: options.workspaceId,
             root: options.root,
           },
@@ -373,7 +368,7 @@ function injectedRecords(injected: WorkspaceStoreBundle) {
 }
 
 function recordsFor(
-  state: string | undefined,
+  dataDir: string | undefined,
   injected: WorkspaceStoreBundle | undefined,
   { root, workspaceId }: CreateEngineOptions,
   assembled: ReturnType<typeof assembleSqliteWorkspaceStores> | undefined
@@ -403,13 +398,13 @@ function recordsFor(
       ...overrides,
     };
   }
-  if (injected !== undefined && state === undefined) {
+  if (injected !== undefined && dataDir === undefined) {
     return { sessions: new MemorySessionStore(), ...overrides };
   }
-  if (state === undefined) {
+  if (dataDir === undefined) {
     return { sessions: new MemorySessionStore() };
   }
-  const own = defaultWorkspaceDatabase(state, root, workspaceId);
+  const own = defaultWorkspaceDatabase(dataDir, root, workspaceId);
   return {
     authorizationStore: own.authorizationStore,
     automationStore: own.automations,
@@ -552,11 +547,11 @@ function hostRuntimeOptions(
 export function createEngine(options: CreateEngineOptions): Engine {
   const { catalog, print, root, workspaceId } = options;
   const home = options.home ?? homedir();
-  const { spawned, state } = Engine.persistence({
+  const { dataDir, spawned } = Engine.persistence({
+    ...(options.dataDir === undefined ? {} : { dataDir: options.dataDir }),
     ...(options.spawned === undefined ? {} : { spawned: options.spawned }),
-    ...(options.stateDir === undefined ? {} : { state: options.stateDir }),
   });
-  const worktrees = PublishedEngine.worktreesFor(state);
+  const worktrees = PublishedEngine.worktreesFor(dataDir);
   const extraWorktreeRoots = new Set<string>();
   const declaredWorkspaces = [...catalog.workspaces].map((path) =>
     resolve(root, path)
@@ -568,7 +563,7 @@ export function createEngine(options: CreateEngineOptions): Engine {
     if (!cowMountProvisioned) {
       cowMountProvisioned = true;
       provisionedCowMountHome = tryPrepareCowMountRoot(
-        state,
+        dataDir,
         baseExcludedCowRoots
       );
     }
@@ -576,7 +571,7 @@ export function createEngine(options: CreateEngineOptions): Engine {
   };
   const { database, stores: injected } = options;
   const assembled = databaseStoresFor(options, database);
-  const { own, ...kept } = recordsFor(state, injected, options, assembled);
+  const { own, ...kept } = recordsFor(dataDir, injected, options, assembled);
   const dbStores =
     assembled === undefined
       ? undefined
@@ -590,10 +585,10 @@ export function createEngine(options: CreateEngineOptions): Engine {
   const artifacts = artifactsFor(dbStores, injected?.artifacts, options);
   const outputSink =
     options.outputSink ??
-    (state === undefined
+    (dataDir === undefined
       ? undefined
       : new FileRunOutputSink(
-          options.stateRoot ?? defaultStateRoot(state, root, workspaceId)
+          options.rootDir ?? resolveRootDir(dataDir, root, workspaceId)
         ));
   const parentScope = parentScopeFor(options, database);
   const engineOptions: EngineOptions = {
@@ -634,16 +629,17 @@ export function createEngine(options: CreateEngineOptions): Engine {
     resolveFeedMedia,
     ...kept,
     ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
+    ...(dataDir === undefined ? {} : { dataDir }),
     defaults: {
       ...catalog.executionDefaults(),
       ...options.defaults,
     },
     environment: options.environment ?? environmentSnapshot(),
     root,
-    sandboxGuest: {
+    sandboxSetup: {
+      descriptors: SANDBOX_HARNESSES,
       drivers: FIRST_PARTY_DRIVERS,
-      guests: GUEST_HARNESSES,
-      prepareGuest,
+      prepareSandbox,
     },
     skills: skillResolver({ home, workspace: root }),
     ...(spawned === undefined ? {} : { spawned }),
@@ -675,14 +671,13 @@ export function createEngine(options: CreateEngineOptions): Engine {
           "no writable copy-on-write staging root is registered with the sandbox driver"
         );
       } else {
-        stagingRoot = prepareCowMountRoot(state, [
+        stagingRoot = prepareCowMountRoot(dataDir, [
           ...baseExcludedCowRoots,
           source,
         ]);
       }
       return await stageCopyOnWrite(source, { ...stageOptions, stagingRoot });
     },
-    state,
     stopOrphans,
     workspaceId,
     ...(options.workspaceMaterialization === undefined
@@ -694,12 +689,12 @@ export function createEngine(options: CreateEngineOptions): Engine {
   const engine = engineOver(
     engineOptions,
     own,
-    injected !== undefined && database === undefined && state === undefined
+    injected !== undefined && database === undefined && dataDir === undefined
   );
   declareCatalog(engine, catalog);
   unrecordedObservers(
     catalog,
-    recordedSources(database, state, injected),
+    recordedSources(database, dataDir, injected),
     print
   );
   return engine;
@@ -707,14 +702,14 @@ export function createEngine(options: CreateEngineOptions): Engine {
 
 function recordedSources(
   database: StoreDatabase | undefined,
-  state: string | undefined,
+  dataDir: string | undefined,
   injected: WorkspaceStoreBundle | undefined
 ): ReadonlySet<string> | "all" {
   if (database !== undefined || injected !== undefined) {
     return "all";
   }
   return new Set(
-    state === undefined
+    dataDir === undefined
       ? ["tasks", "worktrees"]
       : ["runs", "sessions", "tasks", "worktrees"]
   );
@@ -749,7 +744,7 @@ function createDefaultEngine(): Engine {
       process.stderr.write(`${line}\n`);
     },
     root,
-    stateRoot: machine.state,
+    rootDir: machine.rootDir,
     workspaceId: id,
   });
 }
@@ -788,7 +783,7 @@ function parentScopeFor(
     database,
     options.root,
     options.workspaceId,
-    options.stateRoot
+    options.rootDir
   );
 }
 

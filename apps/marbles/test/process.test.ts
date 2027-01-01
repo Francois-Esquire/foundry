@@ -15,7 +15,7 @@ import {
   ProcessHeldError,
   readProcess,
 } from "~/process/instance";
-import { writeJson } from "~/state/json";
+import { writeJson } from "~/storage/json";
 import { temporaryDirectory } from "./helpers/temporary";
 
 function stateDir() {

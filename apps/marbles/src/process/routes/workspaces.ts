@@ -13,7 +13,7 @@ import {
   resolveWorkspace,
   type WorkspaceInventoryEntry,
 } from "~/process/resolve";
-import type { WorkspaceRecord } from "~/state/workspace";
+import type { WorkspaceRecord } from "~/storage/workspace";
 
 interface WorkspaceLifecycleCommandDeps {
   attach(
@@ -33,7 +33,7 @@ interface WorkspaceReadCommandDeps {
   readonly database: StoreDatabase;
   readonly hosted: ReadonlyMap<string, WorkspaceSummary>;
   readonly registry: Pick<WorkspaceRegistry, "list" | "read">;
-  readonly stateRoot: string;
+  readonly rootDir: string;
 }
 
 type WorkspaceLifecycleCommandHandlers = Pick<
@@ -231,10 +231,10 @@ export function workspaceReadCommands(
       }
       const resolved = resolveWorkspace([...entries.values()], {
         ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
+        rootDir: deps.rootDir,
         ...(input.roots === undefined ? {} : { roots: input.roots }),
         ...(input.selector === undefined ? {} : { selector: input.selector }),
         ...(input.source === undefined ? {} : { source: input.source }),
-        stateRoot: deps.stateRoot,
       });
       if (!resolved.ok) {
         throw new DaemonCommandError(

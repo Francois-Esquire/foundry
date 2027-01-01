@@ -127,7 +127,7 @@ it("nested questions recover in the parent run after a restart", async () => {
     const first = await startEngine({
       askable: true,
       collect: [child, parent],
-      state,
+      dataDir: state,
     });
     engines.push(first);
     const launched = await first.launch("recover-parent", {});
@@ -137,7 +137,7 @@ it("nested questions recover in the parent run after a restart", async () => {
     const second = await startEngine({
       askable: true,
       collect: [child, parent],
-      state,
+      dataDir: state,
     });
     engines.push(second);
     const restored = await question(second);

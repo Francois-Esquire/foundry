@@ -9,7 +9,7 @@ import { afterEach, expect, it } from "vitest";
 import { artifactBlobs } from "~/database/local-artifacts";
 import { initializeDatabase } from "~/database/open";
 import { workspaceStores } from "~/database/stores";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 
 const WRITERS = 2;
 const EACH = 10;
@@ -77,7 +77,7 @@ it("keeps every write of separate processes over one database file, and what the
   const shared = join(dir, "shared");
   mkdirSync(shared, { recursive: true });
   writeFileSync(join(shared, "shared.txt"), "shared");
-  (await initializeDatabase(stateDatabase(state))).close();
+  (await initializeDatabase(databasePath(state))).close();
 
   const exits = await write(
     (name) => [
@@ -95,7 +95,7 @@ it("keeps every write of separate processes over one database file, and what the
     expect(exit.code, exit.output).toBe(0);
   }
 
-  const opened = await initializeDatabase(stateDatabase(state));
+  const opened = await initializeDatabase(databasePath(state));
   try {
     const stores = workspaceStores(opened.database, SCOPE);
     const labels = Array.from({ length: WRITERS }, (_w, writer) =>

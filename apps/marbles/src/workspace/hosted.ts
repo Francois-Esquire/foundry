@@ -6,7 +6,7 @@ import { openHostDatabase } from "~/database/open";
 import { WorkspaceRegistry } from "~/database/workspaces";
 import type { Engine } from "~/lib/engine";
 import type { RollResult } from "~/model/connection";
-import { insideState } from "~/state/workspace";
+import { isInsideRootDir } from "~/storage/workspace";
 import type { GenerationHost, StagedWorkspace } from "~/workspace/host";
 import { stageWorkspace } from "~/workspace/host";
 import { findWorkspace } from "~/workspace/open";
@@ -62,8 +62,8 @@ export interface HostedWorkspacesOptions {
   readonly prepare?: (engine: Engine) => void;
   readonly print?: (root: string, line: string) => void;
   readonly read?: (root: string, file: string) => void;
+  readonly rootDir: string;
   readonly spawned?: string;
-  readonly state: string;
 }
 
 interface Found {
@@ -71,7 +71,7 @@ interface Found {
     readonly artifacts: string;
     readonly config: string;
     readonly directory: string;
-    readonly state: string;
+    readonly rootDir: string;
   };
   readonly found: ReturnType<typeof findWorkspace>;
   readonly root: string;
@@ -98,7 +98,8 @@ export class HostedWorkspaces {
     this.#options = options;
     this.#database = database;
     this.#registry = new WorkspaceRegistry({
-      acceptWorkspace: (workspaceId) => insideState(options.state, workspaceId),
+      acceptWorkspace: (workspaceId) =>
+        isInsideRootDir(options.rootDir, workspaceId),
       database: database.database,
     });
   }
@@ -107,7 +108,7 @@ export class HostedWorkspaces {
     options: HostedWorkspacesOptions
   ): Promise<HostedWorkspaces> {
     const database = await openHostDatabase(
-      options.state,
+      options.rootDir,
       options.daemonOwned === true ? { daemonOwned: true } : undefined
     );
     refuseUnnamedWork();
@@ -159,7 +160,7 @@ export class HostedWorkspaces {
       artifacts: this.#options.artifacts,
       config: source,
       directory: root,
-      state: this.#options.state,
+      rootDir: this.#options.rootDir,
     };
     try {
       if (this.#phase === "closed") {
@@ -209,11 +210,11 @@ export class HostedWorkspaces {
           : { prepare: this.#options.prepare }),
         print: (line) => this.#options.print?.(root, line),
         read: (file) => this.#options.read?.(root, file),
+        rootDir: args.rootDir,
         source: found.configPath,
         ...(this.#options.spawned === undefined
           ? {}
           : { spawned: this.#options.spawned }),
-        state: args.state,
       });
       return {
         ...staged,

@@ -16,7 +16,7 @@ import {
   resolvePackageRoot,
 } from "~/knowledge";
 import type { SkillInstallResult, SkillsSetupState } from "~/setup/types";
-import { isRecord } from "~/state/json";
+import { isRecord } from "~/storage/json";
 
 export type SkillTarget = "agents" | "claude";
 

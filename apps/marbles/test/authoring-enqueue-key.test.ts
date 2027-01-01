@@ -41,6 +41,7 @@ function host(state = machine.workspace(), collect?: CollectInput): Engine {
   const records = machine.records(state);
   const engine = testEngine({
     collect,
+    dataDir: state,
     pools: { default: 4 },
     print: () => undefined,
     records,
@@ -49,7 +50,6 @@ function host(state = machine.workspace(), collect?: CollectInput): Engine {
       database: machine.database.database,
       scope: basename(state),
     }),
-    state,
   });
   engines.push(engine);
   setHost(engine);
@@ -231,6 +231,7 @@ describe("run.enqueue(definition, input, { key })", () => {
       const records = machine.records(state);
       const engine = testEngine({
         collect,
+        dataDir: state,
         pools: { default: 4 },
         print: () => undefined,
         records,
@@ -239,7 +240,6 @@ describe("run.enqueue(definition, input, { key })", () => {
           database: machine.database.database,
           scope: basename(state),
         }),
-        state,
       });
       engines.push(engine);
       return engine;

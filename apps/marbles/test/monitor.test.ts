@@ -16,7 +16,7 @@ import { registration, rollSchedule } from "~/lib/schedule";
 import type { Fetch, MonitorSpec } from "~/lib/schedule/monitor";
 import { detector } from "~/lib/schedule/monitor";
 import type { TriggerStore } from "~/lib/schedule/store";
-import { isRecord } from "~/state/json";
+import { isRecord } from "~/storage/json";
 
 import { declared, startEngine } from "./helpers/engine";
 import { launch } from "./helpers/launch";

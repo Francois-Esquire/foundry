@@ -7,22 +7,22 @@ import type { StoreDatabase } from "~/database/open";
 import { WorkspaceRegistry } from "~/database/workspaces";
 import type { FeedEntrySnapshot, FeedReader } from "~/lib/feed/read";
 import { feedReader } from "~/lib/feed/read";
-import { insideState } from "~/state/workspace";
+import { isInsideRootDir } from "~/storage/workspace";
 
 export interface WorkspaceFeedOptions {
   readonly artifacts: string;
   readonly database: StoreDatabase;
   readonly own: FeedReader;
-  readonly state: string;
+  readonly rootDir: string;
   readonly workspace: string;
 }
 
 const ELSEWHERE_MS = 2000;
 
 export function workspaceFeed(options: WorkspaceFeedOptions): FeedReader {
-  const { artifacts, database, own, state, workspace } = options;
+  const { artifacts, database, own, rootDir, workspace } = options;
   const registry = new WorkspaceRegistry({
-    acceptWorkspace: (workspaceId) => insideState(state, workspaceId),
+    acceptWorkspace: (workspaceId) => isInsideRootDir(rootDir, workspaceId),
     database,
   });
   const readers = new Map<string, FeedReader>();

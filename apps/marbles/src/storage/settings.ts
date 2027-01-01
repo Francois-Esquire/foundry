@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isTheme, type ThemeName } from "~/model/settings";
-import { isRecord, writeJson } from "~/state/json";
+import { isRecord, writeJson } from "~/storage/json";
 
 export interface Settings {
   readonly dismissedProviderOffers?: readonly string[];
@@ -29,8 +29,8 @@ export function isUsageAccessAllowed(loaded: LoadedSettings): boolean {
   return !loaded.usageAccessBlocked && isUsageAccessEnabled(loaded.settings);
 }
 
-export function settingsPath(stateRoot: string): string {
-  return join(resolve(stateRoot), "settings.json");
+export function settingsPath(rootDir: string): string {
+  return join(resolve(rootDir), "settings.json");
 }
 
 type Parsed =
@@ -62,9 +62,9 @@ function parse(path: string): Parsed {
 }
 
 export function readUsageAccessSetting(
-  stateRoot: string
+  rootDir: string
 ): "allowed" | "blocked" | "unset" {
-  const parsed = parse(settingsPath(stateRoot));
+  const parsed = parse(settingsPath(rootDir));
   if (parsed.kind === "missing") {
     return "unset";
   }

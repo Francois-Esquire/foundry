@@ -60,7 +60,7 @@ Closing the MCP client leaves the daemon and any running jobs active. See the
 | | CLI | Embedded engine | MCP |
 | --- | --- | --- | --- |
 | Where the step runs | Marbles daemon | Your process | Marbles daemon |
-| Run history on disk | Yes, under `$FOUNDRY_ROOT` | Only if you pass `state` | Yes, under `$FOUNDRY_ROOT` |
+| Run history on disk | Yes, under `$FOUNDRY_ROOT` | Only if you pass `dataDir` | Yes, under `$FOUNDRY_ROOT` |
 | Schedules and monitors | Run in the daemon | Only if you drive them | Run in the daemon |
 | Who answers `run.ask` | Dashboard Feed | Your program (`askable: true`) | Dashboard Feed |
 | Waits for result | Yes (unless `--async`) | `run` waits; `launch` does not | No; poll `get` (`resource: "run"`) |

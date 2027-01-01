@@ -6,7 +6,7 @@ import type { RunId } from "@foundry/queue";
 import { makeSqliteQueueStore } from "@foundry/queue/store/sqlite";
 import { expect, it } from "vitest";
 import { writeDatabase } from "~/database/open";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 import { runStoreEffect } from "~/lib/runs/records";
 import { type SpawnRecord, startedAt } from "~/process/spawned";
 import { testEngine } from "./helpers/engine";
@@ -42,8 +42,8 @@ const engine = testEngine({
     // Dies right after this point of recovery, as a crash would.
     if (killOn && line.startsWith(killOn)) process.kill(process.pid, "SIGKILL");
   },
+  dataDir: ${JSON.stringify(state)},
   spawned: ${JSON.stringify(home.layout.spawned)},
-  state: ${JSON.stringify(state)},
 });
 await engine.start();
 const report = { pid: process.pid };
@@ -283,7 +283,7 @@ it(
     const home = testHome();
     const { command, runId } = await crashedHost(home);
     const state = join(home.path, "state");
-    await writeDatabase(stateDatabase(state), async (database) => {
+    await writeDatabase(databasePath(state), async (database) => {
       const store = makeSqliteQueueStore({ database, scope: "test" });
       const left = await runStoreEffect(store.getRun(runId as RunId));
       if (left?.state.kind !== "running") {
@@ -304,9 +304,9 @@ it(
     });
 
     const engine = testEngine({
+      dataDir: state,
       print: () => undefined,
       spawned: home.layout.spawned,
-      state,
     });
     await engine.start();
     try {

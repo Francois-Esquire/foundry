@@ -66,6 +66,7 @@ function host(
   const engine = testEngine({
     askable: options.askable ?? false,
     ...(options.collect === undefined ? {} : { collect: options.collect }),
+    dataDir: state,
     pools: { [DEFAULT_POOL]: { limit: 4 } },
     print: () => undefined,
     records,
@@ -74,7 +75,6 @@ function host(
       database: machine.database.database,
       scope: basename(state),
     }),
-    state,
   });
   engines.push(engine);
   setHost(engine);

@@ -33,7 +33,7 @@ import {
 } from "~/setup/providers";
 import { installMarblesSkill } from "~/setup/skills";
 import { scaffoldWorkspace } from "~/setup/workspace";
-import { workspaceAt } from "~/state/workspace";
+import { workspaceAt } from "~/storage/workspace";
 import { pluginOf } from "./helpers/plugins";
 
 const makePlugin = (id: string, found: boolean) =>
@@ -87,7 +87,7 @@ describe("shared setup engine", () => {
         env: { HOME: homeDir, PATH: "/usr/bin:/bin" },
         homeDir,
         plugins: PLUGINS,
-        state,
+        rootDir: state,
       });
 
     // 1. Fresh state: needs auto-setup
@@ -118,8 +118,8 @@ describe("shared setup engine", () => {
     const addedGlobal = await applyDetectedProviders({
       ids: ["claude-code"],
       plugins: PLUGINS,
+      rootDir: state,
       scope: "global",
-      state,
       workspace: ws,
     });
     expect(addedGlobal.added, "added global provider").toEqual(["claude-code"]);
@@ -138,8 +138,8 @@ describe("shared setup engine", () => {
       enabled: false,
       id: "claude-code",
       plugins: PLUGINS,
+      rootDir: state,
       scope: "global",
-      state,
       workspace: ws,
     });
     expect(toggledOff.enabled, "toggled off").toBe(false);
@@ -149,8 +149,8 @@ describe("shared setup engine", () => {
       enabled: true,
       id: "claude-code",
       plugins: PLUGINS,
+      rootDir: state,
       scope: "global",
-      state,
       workspace: ws,
     });
 
@@ -158,8 +158,8 @@ describe("shared setup engine", () => {
       enabled: true,
       id: "codex",
       plugins: PLUGINS,
+      rootDir: state,
       scope: "local",
-      state,
       workspace: ws,
     });
     expect(addedLocal.scope, "added local provider").toBe("local");
@@ -173,8 +173,8 @@ describe("shared setup engine", () => {
         plugin: "codex",
         settings: { apiKey: "OPENAI_API_KEY" },
       },
+      rootDir: state,
       scope: "local",
-      state,
       workspace: ws,
     });
     expect(configuredLocal.scope).toBe("local");
@@ -192,7 +192,7 @@ describe("shared setup engine", () => {
     await removeSetupProvider({
       id: "codex",
       plugins: PLUGINS,
-      state,
+      rootDir: state,
       workspace: ws,
     });
     expect(
@@ -374,7 +374,7 @@ describe("shared setup engine", () => {
       env: { HOME: homeDir, PATH: "/usr/bin:/bin" },
       homeDir,
       plugins: PLUGINS,
-      state,
+      rootDir: state,
     });
     expect(result.providers.added).toEqual(["claude-code", "codex"]);
     expect(result.workspace.created).toBe(true);
@@ -502,8 +502,8 @@ describe("shared setup engine", () => {
       env: { HOME: homeDir, PATH: "/usr/bin:/bin" },
       homeDir,
       plugins: PLUGINS,
+      rootDir: state,
       scope: "local",
-      state,
     });
     expect(customResult.workspace.created).toBe(true);
     expect(customResult.providers.added).toEqual(["claude-code", "codex"]);
@@ -522,16 +522,16 @@ describe("shared setup engine", () => {
       enabled: false,
       id: "codex",
       plugins: PLUGINS,
+      rootDir: state,
       scope: "local",
-      state,
       workspace: ws,
     });
     await toggleSetupProvider({
       enabled: true,
       id: "codex",
       plugins: PLUGINS,
+      rootDir: state,
       scope: "global",
-      state,
       workspace: ws,
     });
     // Now codex exists in both global (enabled) and local (disabled). Disabling global must only touch global.
@@ -539,8 +539,8 @@ describe("shared setup engine", () => {
       enabled: false,
       id: "codex",
       plugins: PLUGINS,
+      rootDir: state,
       scope: "global",
-      state,
       workspace: ws,
     });
     const afterDual = await inspectSetup({
@@ -549,7 +549,7 @@ describe("shared setup engine", () => {
       env: { HOME: homeDir, PATH: "/usr/bin:/bin" },
       homeDir,
       plugins: PLUGINS,
-      state,
+      rootDir: state,
     });
     expect(
       afterDual.providers.global.find((p) => p.id === "codex")?.enabled
@@ -567,8 +567,8 @@ describe("shared setup engine", () => {
       env: { HOME: homeDir, PATH: "/usr/bin:/bin" },
       homeDir,
       plugins: PLUGINS,
+      rootDir: state,
       scope: "global",
-      state,
     });
     expect(globalOnly.workspace.created).toBe(false);
     expect(globalOnly.mcp).toBeUndefined();
@@ -672,7 +672,7 @@ describe("shared setup engine", () => {
       directory: workspaceDir,
       homeDir,
       plugins: noPlugins,
-      state,
+      rootDir: state,
     });
     expect(needsAutoSetup(before), "first launch needs setup").toBe(true);
 
@@ -682,7 +682,7 @@ describe("shared setup engine", () => {
       directory: workspaceDir,
       homeDir,
       plugins: noPlugins,
-      state,
+      rootDir: state,
     });
     expect(needsAutoSetup(after), "after dismiss skips auto-setup").toBe(false);
   });

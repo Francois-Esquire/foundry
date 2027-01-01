@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { gc } from "bun";
 import { initializeDatabase } from "~/database/open";
 import { DatabaseProviderStore } from "~/database/providers";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 import { fakeAntigravity } from "./antigravity";
 import { fakeClaude } from "./claude";
 import { fakeCodex } from "./codex";
@@ -82,5 +82,5 @@ export function configureProviders(
     throw new Error("configureProviders runs inside the suite's setup only");
   }
   mkdirSync(state, { recursive: true });
-  copyFileSync(template, stateDatabase(state));
+  copyFileSync(template, databasePath(state));
 }

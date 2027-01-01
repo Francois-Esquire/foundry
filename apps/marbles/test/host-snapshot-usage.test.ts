@@ -35,8 +35,8 @@ const host = await hostWorkspace({
     engine.readUsage = () =>
       globalThis.usageDown ? Promise.reject(new Error("transcripts down")) : read();
   },
+  rootDir: state,
   source: ${JSON.stringify(join(root, "workspace", "marbles.ts"))},
-  state,
 });
 /** What a snapshot shows of runs, Logs, Feed and every usage total. */
 const shown = (snapshot) => {

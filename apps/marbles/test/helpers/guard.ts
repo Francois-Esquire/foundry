@@ -11,9 +11,9 @@ export function guardDeveloperHome(): void {
   const inRun = (path: string) =>
     canonicalRoot !== undefined &&
     canonical(path).startsWith(`${canonicalRoot}${sep}`);
-  if (!(root !== undefined && inRun(layout().home) && inRun(homedir()))) {
+  if (!(root !== undefined && inRun(layout().baseDir) && inRun(homedir()))) {
     throw new Error(
-      `marbles tests: this process would use the developer's home (Foundry home ${layout().home}, HOME ${homedir()}); run them through the suite's setup`
+      `marbles tests: this process would use the developer's home (base directory ${layout().baseDir}, HOME ${homedir()}); run them through the suite's setup`
     );
   }
 }

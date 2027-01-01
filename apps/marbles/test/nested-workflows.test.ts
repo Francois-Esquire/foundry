@@ -374,7 +374,7 @@ describe("a nested workflow's run", () => {
       artifacts: feedOne.artifacts,
       askable: true,
       collect: [first.release],
-      state,
+      dataDir: state,
     });
     const launched = await one.launch<string>("release", {});
     launched.result.catch(() => undefined);
@@ -394,8 +394,8 @@ describe("a nested workflow's run", () => {
       artifacts: feedTwo.artifacts,
       askable: true,
       collect: [first.release],
+      dataDir: state,
       print: (line) => lines.push(line),
-      state,
     });
     expect(
       (await two.runs()).find((entry) => entry.id === launched.id)?.status
@@ -442,7 +442,7 @@ describe("a nested workflow's run", () => {
       artifacts: feedOne.artifacts,
       askable: true,
       collect: [seqOne],
-      state,
+      dataDir: state,
     });
     const launched = await one.launch("sequential-output", {});
     launched.result.catch(() => undefined);
@@ -466,7 +466,7 @@ describe("a nested workflow's run", () => {
       artifacts: feedTwo.artifacts,
       askable: true,
       collect: [seqTwo],
-      state,
+      dataDir: state,
     });
     await two.answer(question.id, "approve");
     await vi.waitFor(async () => {
@@ -622,7 +622,7 @@ it("resumes an explicit suspension inside a nested workflow after restart", asyn
     return workflow("restart-outer").parallel({ value: inner }).next(output);
   };
   const firstDef = declare();
-  const first = await engineFor({ collect: [firstDef], state });
+  const first = await engineFor({ collect: [firstDef], dataDir: state });
   const launched = await first.launch("restart-outer", {});
   launched.result.catch(() => undefined);
   await started.promise;
@@ -635,7 +635,7 @@ it("resumes an explicit suspension inside a nested workflow after restart", asyn
   await first.dispose();
   started = Promise.withResolvers<void>();
   const secondDef = declare();
-  const second = await engineFor({ collect: [secondDef], state });
+  const second = await engineFor({ collect: [secondDef], dataDir: state });
   await second.resume(launched.id, "restart-outer.value");
   await vi.waitFor(async () => {
     expect(

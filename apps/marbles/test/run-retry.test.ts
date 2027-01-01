@@ -237,8 +237,8 @@ const engine = process.env.MARBLES_TEST_SDK ? (await embedded()).engine : await 
   catalog: Catalog.collect([release]),
   print: () => undefined,
   ...(process.env.MARBLES_TEST_SWEEP ? { recoveryIntervalMs: Number(process.env.MARBLES_TEST_SWEEP) } : {}),
+  dataDir: ${JSON.stringify(join(home.path, "state"))},
   spawned: ${JSON.stringify(home.layout.spawned)},
-  state: ${JSON.stringify(join(home.path, "state"))},
 }).start();
 const launched = await engine.launch("release", {}, { idempotencyKey: "release-1", retry: { maxAttempts: 3 } });
 launched.result.catch(() => undefined);

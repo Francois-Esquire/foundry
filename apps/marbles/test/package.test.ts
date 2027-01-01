@@ -32,7 +32,7 @@ import {
 import { expect, test } from "vitest";
 import { initializeDatabase } from "~/database/open";
 import { DatabaseProviderStore } from "~/database/providers";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 import { type TestHome, testHome } from "./helpers/home";
 import { rawMcpSession, strayLines } from "./helpers/mcp-stdio";
 import {
@@ -675,7 +675,7 @@ console.log(nested.text, "|", typeof PromptError === "function");
     expect(hostOut).toContain("host sessions 1 function");
     const cli = join(consumer, "node_modules/.bin/marbles");
     const home = testHome();
-    const { state } = home.layout;
+    const { rootDir: state } = home.layout;
     const marbles = (args: string[], env = home.env) =>
       run(cli, args, consumer, env);
     try {
@@ -746,7 +746,7 @@ console.log(nested.text, "|", typeof PromptError === "function");
     expect(marbles(["tasks", "create", "Packed"], tasksHome.env)).toContain(
       "Packed"
     );
-    expect(readdirSync(tasksHome.layout.state)).toContain("marbles.db");
+    expect(readdirSync(tasksHome.layout.rootDir)).toContain("marbles.db");
     expect(listedTasks(tasksHome.env)).toEqual(["Packed"]);
     const mcpHome = testHome();
     const session = await rawMcpSession(
@@ -797,7 +797,7 @@ export const inventory = step("inventory").do(async () => ({ paths: (await works
     }
     const providersHome = testHome();
     const machine = await initializeDatabase(
-      stateDatabase(providersHome.layout.state)
+      databasePath(providersHome.layout.rootDir)
     );
     try {
       await new DatabaseProviderStore({ database: machine.database }).update(
@@ -822,7 +822,7 @@ export const inventory = step("inventory").do(async () => ({ paths: (await works
     } finally {
       machine.close();
     }
-    const daemonLog = join(providersHome.layout.state, "daemon.log");
+    const daemonLog = join(providersHome.layout.rootDir, "daemon.log");
     let logOffset = 0;
     const rolled = () => {
       const result = spawnSync(cli, ["trigger", "inventory"], {

@@ -14,8 +14,8 @@ import { defaultWorkspaceTriggers } from "~/database/managed";
 import { runStoreEffect } from "~/lib/runs/records";
 import { rollSchedule } from "~/lib/schedule";
 import type { Schedule } from "~/lib/schedule/triggers";
-import { acquireLock } from "~/state/locks";
-import { workspaceState } from "~/state/workspace";
+import { acquireLock } from "~/storage/locks";
+import { workspaceStorage } from "~/storage/workspace";
 import { testEngine } from "./helpers/engine";
 import { occurrencesOf, startScheduler } from "./helpers/schedules";
 import { readStoredRuns } from "./helpers/stored-runs";
@@ -53,8 +53,8 @@ function collector() {
   return { lines, print: (line: string) => lines.push(line) };
 }
 
-function engineIn(state: string, print: (line: string) => void) {
-  const engine = testEngine({ print, state });
+function engineIn(dataDir: string, print: (line: string) => void) {
+  const engine = testEngine({ dataDir, print });
   engine.register("shout", new Shout().factory());
   engine.register("quiet", new Quiet().factory());
   engine.register("explode", new Explode().factory());
@@ -98,7 +98,7 @@ describe("stored runs", () => {
     expect(await readStoredRuns(state, "test")).toHaveLength(1);
   });
 
-  it("ignores run files an earlier Marbles left in the state dir", async () => {
+  it("ignores run files an earlier Marbles left in the data dir", async () => {
     const state = temporaryDirectory("marbles-state-");
     mkdirSync(join(state, "runs"));
     writeFileSync(join(state, "runs", "rn-bad.json"), "{ not json");
@@ -116,14 +116,14 @@ describe("stored runs", () => {
 });
 
 describe("workspace", () => {
-  it("derives one id per root, and its directory under the state root", () => {
+  it("derives one id per root, and its directory under the root directory", () => {
     const state = temporaryDirectory("marbles-state-");
     const a = temporaryDirectory("marbles-ws-a-");
     const b = temporaryDirectory("marbles-ws-b-");
 
-    const first = workspaceState(state, a);
-    expect(workspaceState(state, a).id).toBe(first.id);
-    expect(workspaceState(state, b).id).not.toBe(first.id);
+    const first = workspaceStorage(state, a);
+    expect(workspaceStorage(state, a).id).toBe(first.id);
+    expect(workspaceStorage(state, b).id).not.toBe(first.id);
     expect(first.id).toMatch(SHORT_HEX_ID_PATTERN);
     expect(first.dir).toBe(join(state, first.id));
   });

@@ -11,7 +11,7 @@ import { needsAutoSetup } from "~/setup/needs";
 import { applyDetectedProviders } from "~/setup/providers";
 import type { StarterKind } from "~/setup/starters";
 import { scaffoldWorkspace } from "~/setup/workspace";
-import { workspaceAt } from "~/state/workspace";
+import { workspaceAt } from "~/storage/workspace";
 import { connectionAssistant } from "~/wizard/assistant";
 import { bundledKnowledge } from "~/wizard/bundled-knowledge";
 import { runContext, type WizardContext } from "~/wizard/context";
@@ -62,7 +62,7 @@ function machine(found: boolean) {
       env: { HOME: homeDir, PATH: "/usr/bin:/bin" },
       homeDir,
       plugins: [plugin("claude-code", found), plugin("pi", false)],
-      state,
+      rootDir: state,
     });
   };
   return { inspect, root, state, workspace };
@@ -86,7 +86,7 @@ import { createEngine } from ${JSON.stringify(join(SOURCE, "create.ts"))};
 const state = ${JSON.stringify(root)};
 const root = ${JSON.stringify(dirname(dirname(config)))};
 try {
-  const opened = await openWorkspace({ artifacts: state + "/artifacts", config: ${JSON.stringify(config)}, state: state + "/state" }, { cwd: root, print: () => {} });
+  const opened = await openWorkspace({ artifacts: state + "/artifacts", config: ${JSON.stringify(config)}, rootDir: state + "/state" }, { cwd: root, print: () => {} });
   const engine = createEngine({ catalog: opened.catalog, root, workspaceId: "ws", print: () => {} });
   try {
     await engine.start();
@@ -242,8 +242,8 @@ describe("the Marbles Wizard", () => {
 
     await applyDetectedProviders({
       plugins: [plugin("claude-code", true)],
+      rootDir: state,
       scope: "global",
-      state,
       workspace: workspaceAt(
         state,
         found.workspace.workspaceId,

@@ -15,7 +15,7 @@ import {
   treeDigest,
   withRead,
 } from "~/process/fingerprint";
-import { jsonData } from "~/state/json";
+import { jsonData } from "~/storage/json";
 import { temporaryDirectory } from "./helpers/temporary";
 
 function build(): { readonly dist: string; readonly entry: string } {

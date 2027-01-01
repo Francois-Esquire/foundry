@@ -14,7 +14,7 @@ function report(orphaned = false): StatusReport {
   return {
     generations: [],
     process: null,
-    root: "/state",
+    rootDir: "/state",
     workspaces: [
       {
         alive: true,
@@ -138,7 +138,7 @@ describe("OpenTUI status", () => {
   test("renders an empty state at narrow terminal widths", async () => {
     expect(
       await frame(
-        { generations: [], process: null, root: "/nowhere", workspaces: [] },
+        { generations: [], process: null, rootDir: "/nowhere", workspaces: [] },
         undefined,
         40
       )

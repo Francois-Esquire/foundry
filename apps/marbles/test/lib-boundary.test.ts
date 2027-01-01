@@ -115,12 +115,12 @@ describe("src/lib runtime-agnostic boundary", () => {
 });
 
 describe("lower-layer CLI boundary", () => {
-  it("prevents workspace, host, state, entries, and create from importing src/cli", () => {
+  it("prevents workspace, host, storage, entries, and create from importing src/cli", () => {
     const srcRoot = resolve(import.meta.dirname, "../src");
     const files = [
       ...walkTsFiles(resolve(srcRoot, "workspace")),
       ...walkTsFiles(resolve(srcRoot, "host")),
-      ...walkTsFiles(resolve(srcRoot, "state")),
+      ...walkTsFiles(resolve(srcRoot, "storage")),
       ...walkTsFiles(resolve(srcRoot, "entries")),
       resolve(srcRoot, "create.ts"),
     ];

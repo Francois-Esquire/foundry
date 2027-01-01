@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { defineCommand } from "~/cli/command";
 import { UsageError } from "~/cli/errors";
 import { inspectProviderSetup } from "~/setup/providers";
-import { realPathOf, workspaceAt } from "~/state/workspace";
+import { realPathOf, workspaceAt } from "~/storage/workspace";
 import { DEFAULT_SOURCE } from "~/workspace/source";
 
 export const startCommand = defineCommand({
@@ -54,8 +54,8 @@ export const startCommand = defineCommand({
 
           try {
             const providers = await inspectProviderSetup({
-              state: ctx.flags.state,
-              workspace: workspaceAt(ctx.flags.state, result.id, result.root),
+              rootDir: ctx.flags.rootDir,
+              workspace: workspaceAt(ctx.flags.rootDir, result.id, result.root),
             });
             if (!providers.hasActiveProvider) {
               const detected = providers.detected

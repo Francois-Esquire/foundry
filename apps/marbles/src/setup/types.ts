@@ -90,10 +90,10 @@ export interface SkillsSetupState {
 export interface SetupSnapshot {
   readonly mcp: McpSetupState;
   readonly providers: ProvidersSetupState;
+  readonly rootDir: string;
   readonly settingsPath: string;
   readonly settingsProblem?: string;
   readonly skills: SkillsSetupState;
-  readonly state: string;
   readonly workspace: WorkspaceSetupState;
 }
 
@@ -103,7 +103,7 @@ export interface InspectSetupOptions {
   readonly env?: Readonly<Record<string, string>>;
   readonly homeDir?: string;
   readonly plugins?: readonly ProviderPlugin[];
-  readonly state: string;
+  readonly rootDir: string;
 }
 
 export interface WorkspaceScaffoldResult {

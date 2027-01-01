@@ -8,43 +8,39 @@ import {
   loadSettings,
   readUsageAccessSetting,
   settingsPath,
-} from "~/state/settings";
-import { defaultStateRoot } from "~/state/workspace";
+} from "~/storage/settings";
+import { resolveRootDir } from "~/storage/workspace";
 
 export interface UsageAccessOptions {
   readonly databaseFile?: string;
+  readonly dataDir?: string;
   readonly environment?: Readonly<Record<string, string | undefined>>;
   readonly home?: string;
   readonly root: string;
-  readonly stateDir?: string;
-  readonly stateRoot?: string;
+  readonly rootDir?: string;
   readonly workspaceId: string;
 }
 
-function machineUsageStateRoot(
+function machineUsageRootDir(
   options: Pick<UsageAccessOptions, "environment" | "home">
 ): string {
-  const foundryHome =
+  const baseDir =
     options.environment?.[FOUNDRY_ROOT_ENV] ||
     process.env[FOUNDRY_ROOT_ENV] ||
     (options.home === undefined
       ? undefined
       : join(options.home, FOUNDRY_ROOT_DIR));
-  return layout(foundryHome === undefined ? {} : { home: foundryHome }).state;
+  return layout(baseDir === undefined ? {} : { baseDir }).rootDir;
 }
 
-function derivedUsageStateRoot(
+function derivedUsageRootDir(
   options: Pick<
     UsageAccessOptions,
-    "databaseFile" | "root" | "stateDir" | "workspaceId"
+    "databaseFile" | "dataDir" | "root" | "workspaceId"
   >
 ): string | undefined {
-  if (options.stateDir !== undefined) {
-    return defaultStateRoot(
-      options.stateDir,
-      options.root,
-      options.workspaceId
-    );
+  if (options.dataDir !== undefined) {
+    return resolveRootDir(options.dataDir, options.root, options.workspaceId);
   }
   if (
     options.databaseFile !== undefined &&
@@ -56,24 +52,24 @@ function derivedUsageStateRoot(
 }
 
 function isUsageAccessAllowedForOptions(options: UsageAccessOptions): boolean {
-  if (options.stateRoot !== undefined) {
+  if (options.rootDir !== undefined) {
     return isUsageAccessAllowed(
-      loadSettings(settingsPath(resolve(options.stateRoot)))
+      loadSettings(settingsPath(resolve(options.rootDir)))
     );
   }
-  const derived = derivedUsageStateRoot(options);
+  const derived = derivedUsageRootDir(options);
   if (derived !== undefined) {
     const decision = readUsageAccessSetting(derived);
     if (decision !== "unset") {
       return decision === "allowed";
     }
   }
-  const engineMachineRoot = machineUsageStateRoot(options);
+  const engineMachineRoot = machineUsageRootDir(options);
   const engineDecision = readUsageAccessSetting(engineMachineRoot);
   if (engineDecision !== "unset") {
     return engineDecision === "allowed";
   }
-  const defaultMachineRoot = layout().state;
+  const defaultMachineRoot = layout().rootDir;
   if (resolve(engineMachineRoot) !== resolve(defaultMachineRoot)) {
     return isUsageAccessAllowed(loadSettings(settingsPath(defaultMachineRoot)));
   }

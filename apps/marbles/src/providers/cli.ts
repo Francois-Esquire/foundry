@@ -1,7 +1,7 @@
 import type { ProviderModelDefinition, TextGenerator } from "@foundry/models";
 import { z } from "zod";
-import { GUEST_HARNESSES } from "~/host/guest/credentials";
-import { FIRST_PARTY_DRIVERS } from "~/host/guest/drivers";
+import { SANDBOX_HARNESSES } from "~/host/sandbox/credentials";
+import { FIRST_PARTY_DRIVERS } from "~/host/sandbox/drivers";
 import { which } from "~/host/which";
 import type { CliHarness } from "~/lib/managers/cli-harnesses";
 import type { Execution, LocalDriver } from "~/lib/providers/plugins";
@@ -34,7 +34,7 @@ export function cli(
   return settings.binPath || which(name, env.PATH || "");
 }
 
-export function guestOf(
+export function sandboxOf(
   harness: CliHarness,
   env: Readonly<Record<string, string>>,
   bin: string | null,
@@ -42,11 +42,11 @@ export function guestOf(
 ): Execution {
   return {
     ...(bin === null ? {} : { bin }),
-    driver: FIRST_PARTY_DRIVERS[harness],
     env,
-    guest: GUEST_HARNESSES[harness],
     harness,
     ...(localDriver === undefined ? {} : { localDriver }),
+    sandbox: SANDBOX_HARNESSES[harness],
+    sandboxDriver: FIRST_PARTY_DRIVERS[harness],
   };
 }
 

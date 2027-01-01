@@ -10,7 +10,7 @@ import { DatabaseSessionStore } from "~/database/sessions";
 import { readToolOutputs } from "~/database/tool-outputs";
 import { mediaTarget, readImage } from "~/host/media";
 import { threadBlocks, threadLine, threadPart } from "~/lib/runs/thread";
-import { RunOutput, runOutputStream } from "~/state/output";
+import { RunOutput, runOutputStream } from "~/storage/output";
 import { useThreadContent } from "~/tui/hooks/use-thread-content";
 import type { RunActions } from "~/tui/state/run-actions";
 import {

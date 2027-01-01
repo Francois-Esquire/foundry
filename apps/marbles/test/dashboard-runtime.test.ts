@@ -23,13 +23,13 @@ const textFields = [
   { label: "Text", name: "text", required: true, type: "text" },
 ];
 
-function engineIn(root: string, catalog: Catalog, stateDir?: string) {
+function engineIn(root: string, catalog: Catalog, dataDir?: string) {
   return createEngine({
     catalog,
+    ...(dataDir === undefined ? {} : { dataDir }),
     pools: { default: 1 },
     print,
     root,
-    stateDir,
     workspaceId: "ws",
   }).start();
 }

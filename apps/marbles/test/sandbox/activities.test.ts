@@ -22,7 +22,7 @@ import { createClaudeCodeDriver } from "@foundry/models/providers/claude-code";
 import { makeSqliteQueueStore } from "@foundry/queue/store/sqlite";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { initializeDatabase } from "~/database/open";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 import { readRun } from "~/lib/runs/records";
 import type { ActivityRecord, ActivityStore } from "~/lib/sandbox/activities";
 import { HarnessActivities } from "~/lib/sandbox/activities";
@@ -850,12 +850,12 @@ export const plain = step("plain").do(() => 1);
 
   const host = await hostWorkspace({
     artifacts: join(root, "artifacts"),
+    rootDir: state,
     source: sourceFile,
-    state,
   });
   onTestFinished(() => host.close());
 
-  const opened = await initializeDatabase(stateDatabase(state));
+  const opened = await initializeDatabase(databasePath(state));
   onTestFinished(() => opened.close());
   const queueStore = makeSqliteQueueStore({
     database: opened.database,
@@ -894,8 +894,8 @@ export const plain = step("plain").do(() => 1);
   const nextHost = await (
     await stageWorkspace({
       artifacts: join(root, "artifacts"),
+      rootDir: state,
       source: sourceFile,
-      state,
     })
   ).start();
   onTestFinished(() => nextHost.close());

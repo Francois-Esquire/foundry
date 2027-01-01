@@ -153,11 +153,11 @@ export class CrashRecovery {
     const containers = await this.#options.containers();
     const recovered = await containers.recover(isLeftBehind);
     const { conflicts, passedOver, removed, swept } = recovered;
-    const did = `${String(removed.length)} container(s) removed, ${String(swept.length)} VM(s) swept`;
+    const did = `${String(removed.length)} container(s) removed, ${String(swept.length)} sandbox instance(s) swept`;
     const passed =
       passedOver.length === 0
         ? ""
-        : `; ${String(passedOver.length)} VM(s) passed over, not provably this engine's: ${passedOver.join(", ")} (one no engine owns: ${defaultRemovalHint("<name>")})`;
+        : `; ${String(passedOver.length)} sandbox instance(s) passed over, not provably this engine's: ${passedOver.join(", ")} (one no engine owns: ${defaultRemovalHint("<name>")})`;
     if (recovered.kept.length === 0) {
       return {
         acted:
@@ -169,10 +169,10 @@ export class CrashRecovery {
     const conflicting =
       conflicts.length === 0
         ? ""
-        : `; the VM(s) ${conflicts.join(", ")} bear the id or name of one but are not provably its (another container records them, they carry no label of this store, or their name and label disagree), so they were left alone; one no engine owns: ${defaultRemovalHint("<name>")}`;
+        : `; the sandbox instance(s) ${conflicts.join(", ")} bear the id or name of one but are not provably its (another container records them, they carry no label of this store, or their name and label disagree), so they were left alone; one no engine owns: ${defaultRemovalHint("<name>")}`;
     return {
       acted: true,
-      detail: `${did}; ${String(recovered.kept.length)} container(s) whose VM would not go kept, removing, for the next start to retry${conflicting}${kept}${passed}`,
+      detail: `${did}; ${String(recovered.kept.length)} container(s) whose sandbox instance would not go kept, removing, for the next start to retry${conflicting}${kept}${passed}`,
       outcome: "failed",
     };
   }

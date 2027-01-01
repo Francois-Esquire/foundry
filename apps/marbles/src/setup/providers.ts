@@ -1,6 +1,6 @@
 import { Models } from "@foundry/models";
 import { loadSettings, settingsPath } from "~/cli/settings";
-import { providerStoreForState } from "~/database/open";
+import { providerStoreAt } from "~/database/open";
 import { environmentSnapshot } from "~/host/environment";
 import { ProviderConfiguration, proposeProviders } from "~/lib/providers";
 import type {
@@ -24,7 +24,7 @@ import {
 export interface ProviderInspectOptions {
   readonly env?: Readonly<Record<string, string>>;
   readonly plugins?: readonly ProviderPlugin[];
-  readonly state: string;
+  readonly rootDir: string;
   readonly workspace?: ProviderWorkspace;
 }
 
@@ -58,7 +58,7 @@ async function resolveBuiltinPlugin(
 function createConfiguration(options: {
   readonly env?: Readonly<Record<string, string>>;
   readonly plugins?: readonly ProviderPlugin[];
-  readonly state: string;
+  readonly rootDir: string;
   readonly workspace?: ProviderWorkspace;
 }): ProviderConfiguration {
   const environment = options.env ?? environmentSnapshot();
@@ -67,7 +67,7 @@ function createConfiguration(options: {
     liveEnv: () => options.env ?? process.env,
     models: new Models(),
     plugins: options.plugins ?? DEFAULT_PROVIDERS,
-    store: providerStoreForState(options.state),
+    store: providerStoreAt(options.rootDir),
     ...(options.workspace ? { workspace: options.workspace } : {}),
   });
 }
@@ -77,8 +77,8 @@ export async function inspectProviderSetup(
 ): Promise<ProvidersSetupState> {
   const plugins = options.plugins ?? DEFAULT_PROVIDERS;
   const environment = options.env ?? environmentSnapshot();
-  const kept = await providerStoreForState(options.state).read();
-  const loadedSettings = loadSettings(settingsPath(options.state));
+  const kept = await providerStoreAt(options.rootDir).read();
+  const loadedSettings = loadSettings(settingsPath(options.rootDir));
 
   const machineEntries = kept.machine?.providers ?? [];
   const global: SetupProviderItem[] = machineEntries.map((entry) => ({
@@ -219,7 +219,7 @@ export async function applyDetectedProviders(
   const configuration = createConfiguration(options);
   try {
     await configuration.read();
-    const kept = await providerStoreForState(options.state).read();
+    const kept = await providerStoreAt(options.rootDir).read();
     const existingLocalIds = new Set(
       options.workspace === undefined
         ? []
@@ -318,7 +318,7 @@ export interface ToggleSetupProviderResult {
 }
 
 function hasProviderInScope(
-  kept: Awaited<ReturnType<ReturnType<typeof providerStoreForState>["read"]>>,
+  kept: Awaited<ReturnType<ReturnType<typeof providerStoreAt>["read"]>>,
   options: ToggleSetupProviderOptions
 ): boolean {
   if (options.scope === "global") {
@@ -348,14 +348,14 @@ export async function toggleSetupProvider(
   const configuration = createConfiguration({
     ...(options.env === undefined ? {} : { env: options.env }),
     ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
-    state: options.state,
+    rootDir: options.rootDir,
     ...(options.scope === "local" && options.workspace !== undefined
       ? { workspace: options.workspace }
       : {}),
   });
   try {
     await configuration.read();
-    const kept = await providerStoreForState(options.state).read();
+    const kept = await providerStoreAt(options.rootDir).read();
     if (hasProviderInScope(kept, options)) {
       if (options.enabled) {
         await configuration.enable(options.id);
@@ -489,7 +489,7 @@ export async function configureSetupProvider(
         "Local provider scope requires a workspace."
       );
     }
-    const kept = await providerStoreForState(options.state).read();
+    const kept = await providerStoreAt(options.rootDir).read();
     const existing = kept
       .workspace(options.workspace.id)
       ?.providers.find((entry) => entry.id === options.record.id);

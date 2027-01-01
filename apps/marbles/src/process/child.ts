@@ -129,8 +129,8 @@ function signalProven(
 }
 
 export function spawnGenerationProcess(options: {
+  readonly baseDir: string;
   readonly cwd: string;
-  readonly home: string;
   readonly id: string;
   readonly onExit: (
     gen: GenerationProcess,
@@ -147,7 +147,7 @@ export function spawnGenerationProcess(options: {
     {
       cwd: options.cwd,
       detached: true,
-      env: { ...process.env, FOUNDRY_ROOT: options.home },
+      env: { ...process.env, FOUNDRY_ROOT: options.baseDir },
       stdio: ["pipe", "pipe", "pipe"],
     }
   );

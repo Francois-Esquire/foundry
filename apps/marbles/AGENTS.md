@@ -86,11 +86,11 @@ Source responsibilities and dependency boundaries:
   module global holds either. The workspace's tasks reach it through
   `records` (`lib/events/records.ts`): the host hands in the database's
   (`database/tasks.ts`), and without one the `lib/` class keeps them in
-  memory, whatever `state` is. The internal Node engine wrapper is
+  memory, whatever `dataDir` is. The internal Node engine wrapper is
   `entries/engine.ts`, a tier above `lib/`,
-  `host/`, `state/`, and `database/`: it wires Node defaults (filesystem
+  `host/`, `storage/`, and `database/`: it wires Node defaults (filesystem
   workspaces, command runner, skills loader, `FileRunOutputSink`,
-  `NODE_OWNER_LIVENESS`) and, given `state`
+  `NODE_OWNER_LIVENESS`) and, given `dataDir`
   (`Engine.persistence`, the one rule for where any engine persists), keeps every store it is
   not handed in the database, over one handle
   (`withWorkspaceDatabase` in `database/managed.ts`). Public Node hosts consume
@@ -211,7 +211,7 @@ Source responsibilities and dependency boundaries:
   (`lib/managers/workspaces.ts`); whatever that code starts inherits it. Nothing in `lib/` reads
   `process.cwd()` or `process.env` for it.
   `lib/managers/cli-harnesses.ts` describes each CLI harness once (ids in
-  preference order, executor, guest artifact and environment). Provider
+  preference order, executor, sandbox artifact and environment). Provider
   plugins (the `ProviderPlugin` shape in `lib/providers/plugins.ts`) build instances
   from configuration (`lib/providers/index.ts`), and the sandbox
   reads their execution facets.
@@ -225,8 +225,8 @@ Source responsibilities and dependency boundaries:
   (`NODE_OWNER_LIVENESS`), `media.ts`, `mounts.ts`, `prompt-sources.ts`,
   `skills.ts`, `usage-access.ts`, `which.ts`, `workspaces.ts`,
   `local/{antigravity,cursor,cursor-worker,drivers,hermes,opencode}.ts`, and
-  `guest/{antigravity,credentials,cursor,drivers,hermes,opencode,prepare}.ts`.
-- `src/state/` holds file-backed state helpers: `json.ts`, `locks.ts`,
+  `sandbox/{antigravity,credentials,cursor,drivers,hermes,opencode,prepare}.ts`.
+- `src/storage/` holds file-backed storage helpers: `json.ts`, `locks.ts`,
   `output.ts` (`FileRunOutputSink`), `settings.ts`, and `workspace.ts`.
 - `src/providers/` holds the built-in provider plugins (`antigravity.ts`,
   `claude-code.ts`, `codex.ts`, `cursor.ts`, `gateway.ts`, `hermes.ts`,
@@ -236,8 +236,8 @@ Source responsibilities and dependency boundaries:
   `claudeCode`, `codex`, `pi`, `antigravity`, `hermes`, `cursor`, `opencode`).
   A workspace's plugins are the defaults and what its source passes to
   `defineProvider`, collected in its catalog; `createEngine` merges them.
-- `src/database/` is the Marbles database: one SQLite file at the state
-  root, `<state>/marbles.db`, that every process on the machine opens at
+- `src/database/` is the Marbles database: one SQLite file at the root
+  directory, `<rootDir>/marbles.db`, that every process on the machine opens at
   once. `open.ts` has one way in per role: `initializeDatabase`, serialized
   across processes under `locks/db-init` through `openHostDatabase` and
   `writeAsHost` in `open.ts` (while non-daemon callers refuse to migrate when
@@ -283,9 +283,9 @@ Source responsibilities and dependency boundaries:
   stores sit beside the tables. `stores.ts` provides portable
   `assembleSqliteWorkspaceStores`; `local-artifacts.ts` provides
   `artifactBlobs`. `WorkspaceRegistry` in `workspaces.ts` accepts an optional
-  `acceptWorkspace` predicate; local hosts pass `insideState` to exclude linked
+  `acceptWorkspace` predicate; local hosts pass `isInsideRootDir` to exclude linked
   workspace directories (and operational callers such as `status` and
-  `resolveWorkspaceTarget` apply `insideState` directly).
+  `resolveWorkspaceTarget` apply `isInsideRootDir` directly).
   Other stores include `changes.ts`, a workspace's normalized delivery store
   (`DatabaseDeliveryStore`): persisted observers (`marbles_observers`), synced
   scopes (`marbles_observer_scopes`), expiring scope delivery leases
@@ -319,7 +319,7 @@ Source responsibilities and dependency boundaries:
   scope recorded (ledger, literals, and session id) under the `marbles` key
   of each run's `checkpoint`, so a later
   attempt in another process opens its scope from it. Each run's output stays
-  a log file on disk, `<state>/output/<run>.jsonl`. `triggers.ts`
+  a log file on disk, `<rootDir>/output/<run>.jsonl`. `triggers.ts`
   is a workspace's trigger state: each monitor's state by the trigger's
   key (`marbles_monitor_states`), and `@foundry/scheduling`'s
   `SqliteScheduleStore` scoped by the workspace id, whose occurrence
@@ -344,7 +344,7 @@ Source responsibilities and dependency boundaries:
   workspace's changes in `marbles_delivery_leases` as an expiring lease.
   `providers.ts` is the machine's provider configuration, a row
   per scope with a revision the configuration's watcher polls, and the
-  identity key; `DatabaseProviderStore.forState` is the same for a
+  identity key; `providerStoreAt` is the same for a
   process that keeps no handle open. Its settings may hold secrets: `initializeDatabase` keeps
   the database file and its side files mode 0600, and nothing the provider
   store throws quotes a setting.
@@ -355,7 +355,7 @@ Source responsibilities and dependency boundaries:
   (which reads package tables for cross-scope attribution, workspace discovery,
   and counts) and loading records through each owner's package store;
   operational callers such as `status` and `resolveWorkspaceTarget` apply
-  `insideState` to exclude linked workspace directories. `status`, the
+  `isInsideRootDir` to exclude linked workspace directories. `status`, the
   resource listings and the dashboard's Feed read through it, and the
   dashboard's lists of other workspaces' runs and triggers
   (`workspace/others.ts`, with `storedSchedules` in `triggers.ts`). Every writer handle goes through `guard.ts`, which
@@ -392,11 +392,11 @@ Source responsibilities and dependency boundaries:
   runs, trigger state, automations, usage, authorization
   state, provider configuration, artifacts,
   sandbox containers and workspace catalogue there;
-  given only a state dir, the engine opens one handle of its own for its
+  given only a `dataDir`, the engine opens one handle of its own for its
   tasks, sessions, runs, trigger state, automations,
   usage and authorization state
   (`openWorkspaceDatabase` in `database/managed.ts`), reads and writes its
-  provider configuration per call (`DatabaseProviderStore.forState`),
+  provider configuration per call (`providerStoreAt`),
   keeps its artifacts, containers and catalogue in memory, and closes the handle after
   everything else it holds, since its agents may write a session after its
   records close.
@@ -461,7 +461,7 @@ Source responsibilities and dependency boundaries:
   `authoring/`, `database/`, `layout.ts` and `model/`; never `cli/` or
   `process/`.
 - `src/process/` is the Marbles process: one stateless steward daemon per
-  machine (`daemon.ts`) that claims `locks/process` at the state root, listens
+  machine (`daemon.ts`) that claims `locks/process` at the root directory, listens
   on the layout's Unix socket, and supervises one current engine subprocess at a
   time plus any retiring generations (`generation.ts`, which opens SQLite and
   loads workspace engines). The steward imports zero SQLite, Drizzle, domain
@@ -531,7 +531,7 @@ Source responsibilities and dependency boundaries:
   (`workspaces`, `tasks`, `runs`, `sessions`, `artifacts`, `sandboxes`) provide
   uniform `list`/`get` with `--workspace <id|dir>` / `--all` scoping (plus
   `tasks create`/`update`); `src/cli/settings.ts` re-exports the settings
-  persistence helpers from `src/state/settings.ts`; `watch.ts`, `marbles watch`,
+  persistence helpers from `src/storage/settings.ts`; `watch.ts`, `marbles watch`,
   which waits out a run still in its queue before it follows the run's output;
   `format/{status,tasks,resources}.ts` for formatting; and `resource-runner.ts`,
   the workspace-scoped resource listing and get helpers), `src/tui/` (the OpenTUI dashboard and
@@ -574,11 +574,11 @@ Source responsibilities and dependency boundaries:
   `src/mcp/resource-specs.ts` remain browser-portable with zero `node:*`
   imports.
 
-`src/layout.ts` decides where things live, all of it under the Foundry
-home (`$FOUNDRY_ROOT`, else `~/.foundry`): the Marbles state root, the
+`src/layout.ts` decides where things live, all of it under the base
+directory (`$FOUNDRY_ROOT`, else `~/.foundry`): the Marbles root directory, the
 Marbles database and the process socket in that root, the shared
 artifact store, and the process recovery records. Nothing moves on its own; the daemon hands its generations the
-home in `FOUNDRY_ROOT`. The README lists the final layout on disk. `src/model/` holds the plain data
+base directory in `FOUNDRY_ROOT`. The README lists the final layout on disk. `src/model/` holds the plain data
 types the tiers share (snapshots, the `WorkspaceConnection`, run status,
 task commands). `model/errors.ts` defines `RunNotFoundError` (former
 `NotHostedError`, `NotReadyError`, and `RecordsHeldError` were replaced by

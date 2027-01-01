@@ -54,7 +54,7 @@ describe("the interactive status view", () => {
     if (parsed.command !== "workspaces") {
       throw new Error("expected the workspaces command");
     }
-    const args = { ...parsed, state };
+    const args = { ...parsed, rootDir: state };
     const handler = COMMANDS.workspaces;
     asTerminal();
     const ctx = createCliContext({ argv: ["workspaces"], flags: args });

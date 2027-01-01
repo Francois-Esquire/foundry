@@ -15,8 +15,8 @@ import {
 import { isReadOnlySql } from "~/database/read-only-sql";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
 import { WorkspaceRegistry } from "~/database/workspaces";
-import { stateDatabase } from "~/layout";
-import { insideState, workspaceState } from "~/state/workspace";
+import { databasePath } from "~/layout";
+import { isInsideRootDir, workspaceStorage } from "~/storage/workspace";
 import { withProbeMigrationFolder } from "./helpers/migrations";
 
 const roots: string[] = [];
@@ -47,7 +47,7 @@ describe("a writer's handle kept open while a newer Marbles migrates", () => {
     const root = mkdtempSync(join(tmpdir(), "marbles-guard-"));
     roots.push(root);
     const state = join(root, "state");
-    const workspace = workspaceState(state, root);
+    const workspace = workspaceStorage(state, root);
     const host = await openHostDatabase(state);
     try {
       const records = new DatabaseWorkspaceRecords({
@@ -64,7 +64,7 @@ describe("a writer's handle kept open while a newer Marbles migrates", () => {
 
       const newer = newerMigrations(root);
       (
-        await initializeDatabase(stateDatabase(state), { migrations: newer })
+        await initializeDatabase(databasePath(state), { migrations: newer })
       ).close();
 
       for (const attempt of [
@@ -78,7 +78,8 @@ describe("a writer's handle kept open while a newer Marbles migrates", () => {
           ),
         () =>
           new WorkspaceRegistry({
-            acceptWorkspace: (workspaceId) => insideState(state, workspaceId),
+            acceptWorkspace: (workspaceId) =>
+              isInsideRootDir(state, workspaceId),
             database: host.database,
           }).touch(workspace, null),
       ]) {
@@ -86,7 +87,7 @@ describe("a writer's handle kept open while a newer Marbles migrates", () => {
       }
 
       const stored = await readDatabase(
-        stateDatabase(state),
+        databasePath(state),
         (database) => database.select({ title: taskRows.title }).from(taskRows),
         { migrations: newer }
       );

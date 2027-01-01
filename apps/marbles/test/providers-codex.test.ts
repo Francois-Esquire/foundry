@@ -12,8 +12,8 @@ import { Models } from "@foundry/models";
 import { expect, it, vi } from "vitest";
 import { initializeDatabase } from "~/database/open";
 import { DatabaseProviderStore } from "~/database/providers";
-import { guestAuth } from "~/host/guest/credentials";
-import { stateDatabase } from "~/layout";
+import { sandboxAuth } from "~/host/sandbox/credentials";
+import { databasePath } from "~/layout";
 import { selectExecutor } from "~/lib/managers/executor";
 import { ProviderConfiguration } from "~/lib/providers";
 import { codex as codexPlugin } from "~/providers/codex";
@@ -24,7 +24,7 @@ import { pluginOf } from "./helpers/plugins";
 
 it("loads the configured Codex accounts independently and honors model defaults", async () => {
   const root = mkdtempSync(join(tmpdir(), "codex-list-"));
-  const db = await initializeDatabase(stateDatabase(root));
+  const db = await initializeDatabase(databasePath(root));
   const store = new DatabaseProviderStore({ database: db.database });
   const binPath = fakeCodex(root);
   const machineHome = join(root, "machine");
@@ -91,13 +91,13 @@ it("loads the configured Codex accounts independently and honors model defaults"
     expect(models.available("codex/sol")).toBe(true);
     const autoEnv = config.executionOf("codex")?.env;
     const namedEnv = config.executionOf("work")?.env;
-    await expect(guestAuth("codex", { env: autoEnv })).rejects.toThrow(
+    await expect(sandboxAuth("codex", { env: autoEnv })).rejects.toThrow(
       "custom endpoint"
     );
     await expect(
-      guestAuth("codex", { apiKey: "override", env: autoEnv })
+      sandboxAuth("codex", { apiKey: "override", env: autoEnv })
     ).rejects.toThrow("custom endpoint");
-    expect(await guestAuth("codex", { env: namedEnv })).toEqual({
+    expect(await sandboxAuth("codex", { env: namedEnv })).toEqual({
       apiKey: "team-key",
       kind: "apiKey",
     });
@@ -157,7 +157,7 @@ it("loads the configured Codex accounts independently and honors model defaults"
       settings: subscriptionSettings,
     });
     expect(
-      await guestAuth("codex", { env: subscription.execution?.env })
+      await sandboxAuth("codex", { env: subscription.execution?.env })
     ).toMatchObject({
       kind: "chatgpt",
       tokens: { accessToken: "subscription-b", chatgptAccountId: "b" },

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { openDatabase, readDatabase } from "~/database/open";
 import { marblesUsageFacts } from "~/database/tables";
 import { DatabaseUsageStore } from "~/database/usage";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 import type { RecordedUsageFact, UsageRecords } from "~/lib/usage";
 import { UsageLedger } from "~/lib/usage";
 import type { UsageStore } from "~/lib/usage/store";
@@ -185,7 +185,7 @@ export async function storedUsage(
   state: string,
   scope = "test"
 ): Promise<UsageRecords | undefined> {
-  return await readDatabase(stateDatabase(state), (database) =>
+  return await readDatabase(databasePath(state), (database) =>
     new UsageLedger(new DatabaseUsageStore({ database, scope })).read()
   );
 }
@@ -199,7 +199,7 @@ export async function putStoredFact(
   },
   scope = "test"
 ): Promise<void> {
-  const opened = await openDatabase(stateDatabase(state));
+  const opened = await openDatabase(databasePath(state));
   if (opened === undefined) {
     throw new Error(`no Marbles database at ${state}`);
   }

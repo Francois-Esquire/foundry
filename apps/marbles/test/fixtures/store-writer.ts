@@ -9,14 +9,14 @@ import { artifactBlobs } from "~/database/local-artifacts";
 import { openDatabase } from "~/database/open";
 import { workspaceStores } from "~/database/stores";
 import { localWorkspaces } from "~/host/workspaces";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 
 const SCOPE = "ws";
 
-const [state, artifacts, name, count, roots, shared, go] =
+const [rootDir, artifacts, name, count, roots, shared, go] =
   process.argv.slice(2);
 if (
-  state === undefined ||
+  rootDir === undefined ||
   artifacts === undefined ||
   name === undefined ||
   count === undefined ||
@@ -25,14 +25,14 @@ if (
   go === undefined
 ) {
   throw new Error(
-    "usage: bun store-writer.ts <state> <artifacts> <name> <count> <roots> <shared> <go>"
+    "usage: bun store-writer.ts <rootDir> <artifacts> <name> <count> <roots> <shared> <go>"
   );
 }
-const opened = await openDatabase(stateDatabase(state), {
+const opened = await openDatabase(databasePath(rootDir), {
   busyTimeout: 30_000,
 });
 if (opened === undefined) {
-  throw new Error(`no Marbles database under ${state}`);
+  throw new Error(`no Marbles database under ${rootDir}`);
 }
 const stores = workspaceStores(opened.database, SCOPE);
 const manager = new Artifacts({

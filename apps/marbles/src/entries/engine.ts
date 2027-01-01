@@ -11,12 +11,12 @@ import { commandRunner } from "~/host/command";
 import { prepareCowMountRoot, selectCowMountRoot } from "~/host/cow-mounts";
 import { environmentSnapshot } from "~/host/environment";
 import { readFeedMedia, resolveFeedMedia } from "~/host/feed-media";
-import { GUEST_HARNESSES } from "~/host/guest/credentials";
-import { FIRST_PARTY_DRIVERS } from "~/host/guest/drivers";
-import { prepareGuest } from "~/host/guest/prepare";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import { allowedMountRoots, isTrustedWorktreeMount } from "~/host/mounts";
 import { workspacePromptSources } from "~/host/prompt-sources";
+import { SANDBOX_HARNESSES } from "~/host/sandbox/credentials";
+import { FIRST_PARTY_DRIVERS } from "~/host/sandbox/drivers";
+import { prepareSandbox } from "~/host/sandbox/prepare";
 import { skillResolver } from "~/host/skills";
 import { createGatedUsage } from "~/host/usage-access";
 import {
@@ -27,14 +27,14 @@ import {
 import type { CatalogIdentity, EngineOptions } from "~/lib/engine";
 import { Engine as LibEngine } from "~/lib/engine";
 import { inTurn } from "~/lib/shared/in-turn";
-import { FileRunOutputSink } from "~/state/output";
-import { defaultStateRoot } from "~/state/workspace";
+import { FileRunOutputSink } from "~/storage/output";
+import { resolveRootDir } from "~/storage/workspace";
 
 installNodeContextRuntime();
 
 function withNodeDefaults(
   options: EngineOptions,
-  state: string | undefined,
+  dataDir: string | undefined,
   catalogRef: { current: CatalogIdentity | undefined }
 ): EngineOptions {
   const home = options.home ?? homedir();
@@ -44,12 +44,12 @@ function withNodeDefaults(
     : undefined;
   const outputSink =
     options.outputSink ??
-    (state === undefined
+    (dataDir === undefined
       ? undefined
       : new FileRunOutputSink(
-          defaultStateRoot(state, options.root, options.workspaceId)
+          resolveRootDir(dataDir, options.root, options.workspaceId)
         ));
-  const worktrees = options.worktrees ?? Engine.worktreesFor(state);
+  const worktrees = options.worktrees ?? Engine.worktreesFor(dataDir);
   const extraWorktreeRoots = new Set<string>();
   const priceFeed =
     options.priceFeed ??
@@ -61,10 +61,10 @@ function withNodeDefaults(
     (options.providers === undefined
       ? createGatedUsage({
           catalog: priceFeed.current,
+          ...(dataDir === undefined ? {} : { dataDir }),
           environment,
           home,
           root: options.root,
-          ...(state === undefined ? {} : { stateDir: state }),
           workspaceId: options.workspaceId,
         })
       : undefined);
@@ -78,10 +78,10 @@ function withNodeDefaults(
     promptSources: workspacePromptSources({ home }),
     readFeedMedia,
     resolveFeedMedia,
-    sandboxGuest: {
+    sandboxSetup: {
+      descriptors: SANDBOX_HARNESSES,
       drivers: FIRST_PARTY_DRIVERS,
-      guests: GUEST_HARNESSES,
-      prepareGuest,
+      prepareSandbox,
     },
     skills: skillResolver({ home, workspace: options.root }),
     stageCopyOnWrite: async (source, stageOptions) => {
@@ -105,7 +105,7 @@ function withNodeDefaults(
         ],
         trustedRoots
       );
-      const stagingRoot = prepareCowMountRoot(state, [options.root, source]);
+      const stagingRoot = prepareCowMountRoot(dataDir, [options.root, source]);
       return await stageCopyOnWrite(source, { ...stageOptions, stagingRoot });
     },
     stopOrphans,
@@ -130,26 +130,26 @@ export class Engine extends LibEngine {
   #disposing: Promise<void> | undefined;
 
   static cowMountsFor(
-    state: string | undefined,
+    dataDir: string | undefined,
     excludedRoots: readonly string[] = []
   ): string {
-    return selectCowMountRoot(state, excludedRoots);
+    return selectCowMountRoot(dataDir, excludedRoots);
   }
 
-  static override worktreesFor(state: string | undefined): string {
-    return join(state ?? join(tmpdir(), "marbles"), "worktrees");
+  static override worktreesFor(dataDir: string | undefined): string {
+    return join(dataDir ?? join(tmpdir(), "marbles"), "worktrees");
   }
 
   constructor(options: EngineOptions) {
-    const { state } = LibEngine.persistence(options);
+    const { dataDir } = LibEngine.persistence(options);
     const catalogRef: { current: CatalogIdentity | undefined } = {
       current: options.catalog,
     };
-    const withHostDefaults = withNodeDefaults(options, state, catalogRef);
+    const withHostDefaults = withNodeDefaults(options, dataDir, catalogRef);
     const kept =
-      state === undefined
+      dataDir === undefined
         ? undefined
-        : withWorkspaceDatabase({ ...withHostDefaults, state });
+        : withWorkspaceDatabase({ ...withHostDefaults, dataDir });
     super(kept?.options ?? withHostDefaults);
     this.#catalogRef = catalogRef;
     this.#release = kept?.release ?? (() => Promise.resolve());

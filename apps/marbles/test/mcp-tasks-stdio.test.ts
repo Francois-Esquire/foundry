@@ -11,7 +11,7 @@ import { expect, it, vi } from "vitest";
 import { z } from "zod";
 import { readDatabase } from "~/database/open";
 import { marblesEvents, marblesObservers } from "~/database/tables";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 import { daemonAlive } from "~/process/client";
 import { cliArgs } from "./helpers/cli";
 import { type TestHome, testHome } from "./helpers/home";
@@ -48,7 +48,7 @@ async function stored(state: string): Promise<{
     readonly title: string;
   }[];
 }> {
-  const read = await readDatabase(stateDatabase(state), async (database) => {
+  const read = await readDatabase(databasePath(state), async (database) => {
     const deliveries = await database
       .select({ failedAt: marblesEvents.failedAt, id: marblesEvents.id })
       .from(marblesEvents)
@@ -66,7 +66,7 @@ async function stored(state: string): Promise<{
 }
 
 async function observers(state: string) {
-  const read = await readDatabase(stateDatabase(state), (database) =>
+  const read = await readDatabase(databasePath(state), (database) =>
     database
       .select({
         name: marblesObservers.name,
@@ -89,7 +89,7 @@ function text(value: unknown): string {
 it("serves the workspace's tasks: historical CLI task before observer cutoff, tags, MCP/CLI visibility, and restart persistence", async () => {
   const root = await mkdtemp(join(tmpdir(), "mt-"));
   const home = testHome({ providers: false });
-  const { state } = home.layout;
+  const { rootDir: state } = home.layout;
   const source = join(root, "marbles.ts");
   const seen = join(root, "seen.jsonl");
   // Seed a historical task before installing the observers

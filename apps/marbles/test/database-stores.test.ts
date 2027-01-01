@@ -46,7 +46,7 @@ async function arranged() {
       print: () => undefined,
       providers: [],
       root,
-      stateRoot: machine.root,
+      rootDir: machine.root,
       workspaceId,
     });
     engines.push(built);
@@ -64,7 +64,7 @@ describe("an engine with no database handle", () => {
       print: () => undefined,
       providers: [],
       root,
-      stateRoot: machine.root,
+      rootDir: machine.root,
       workspaceId: "ws",
     });
     engines.push(built);

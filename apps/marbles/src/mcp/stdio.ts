@@ -1,12 +1,12 @@
 import { join, resolve } from "node:path";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import type { GlobalFlags } from "~/cli/context";
-import { type Layout, layout, stateDatabase } from "~/layout";
+import { databasePath, type Layout, layout } from "~/layout";
 import { onRelayGone, protocolOutput, SHUTDOWN_GRACE_MS } from "~/mcp/relay";
 import { createRootsTracker } from "~/mcp/roots";
 import { createMcpServer } from "~/mcp/server";
 import { connect } from "~/process/client";
-import { workspaceState } from "~/state/workspace";
+import { workspaceStorage } from "~/storage/workspace";
 
 const print = (line: string): void => {
   process.stderr.write(`${line}\n`);
@@ -14,18 +14,18 @@ const print = (line: string): void => {
 
 function layoutFor(flags: GlobalFlags): Layout {
   const base = layout();
-  const state = resolve(flags.state);
+  const rootDir = resolve(flags.rootDir);
   const artifacts = resolve(flags.artifacts);
-  if (state === base.state && artifacts === base.artifacts) {
+  if (rootDir === base.rootDir && artifacts === base.artifacts) {
     return base;
   }
   return {
     ...base,
     artifacts,
-    database: stateDatabase(state),
-    socket: join(state, "marbles.sock"),
-    state,
-    workspace: (root) => workspaceState(state, root),
+    database: databasePath(rootDir),
+    rootDir,
+    socket: join(rootDir, "marbles.sock"),
+    workspace: (root) => workspaceStorage(rootDir, root),
   };
 }
 

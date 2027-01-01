@@ -80,6 +80,7 @@ function makeSnapshot(overrides?: Partial<SetupSnapshot>): SetupSnapshot {
         },
       ],
     },
+    rootDir: "/home/user/.foundry/marbles",
     settingsPath: "/home/user/.foundry/marbles/settings.json",
     skills: {
       command: [
@@ -94,7 +95,6 @@ function makeSnapshot(overrides?: Partial<SetupSnapshot>): SetupSnapshot {
       installed: false,
       local: { installed: false, paths: [], scope: "local" },
     },
-    state: "/home/user/.foundry/marbles",
     workspace: {
       configPath: "/repo/.foundry/marbles",
       files: [],

@@ -1,10 +1,10 @@
 import { DEFAULT_SANDBOX_WORKING_DIRECTORY } from "@foundry/sandbox";
-import { guestSpawn } from "~/host/guest/drivers";
+import { sandboxSpawn } from "~/host/sandbox/drivers";
 import {
-  GUEST_SECURITY_ENVIRONMENT,
-  type GuestDescriptor,
+  SANDBOX_SECURITY_ENVIRONMENT,
+  type SandboxDescriptor,
 } from "~/lib/managers/cli-harnesses";
-import type { GuestDriver } from "~/lib/sandbox";
+import type { SandboxDriver } from "~/lib/sandbox";
 
 export const CURSOR_PREBAKED_EXECUTABLE =
   "/opt/foundry/bin/foundry-cursor-worker";
@@ -23,24 +23,24 @@ export const CURSOR_RESERVED_ENVIRONMENT = [
   "CURSOR_TREE_SITTER_VENDOR_DIR",
   "CURSOR_WEBSITE_URL",
   "GROK_BUILD_API_KEY",
-  ...GUEST_SECURITY_ENVIRONMENT,
+  ...SANDBOX_SECURITY_ENVIRONMENT,
 ] as const;
 
-export interface CursorGuestAuth {
+export interface CursorSandboxAuth {
   readonly apiKey: string;
   readonly backendUrl?: string;
   readonly kind: "apiKey";
 }
 
-export interface CursorGuestDescriptorOptions {
+export interface CursorSandboxDescriptorOptions {
   readonly apiKey?: string;
   readonly credentialsPath?: string;
   readonly prebakedExecutable?: string;
 }
 
-export function createCursorGuestDescriptor(
-  options: CursorGuestDescriptorOptions = {}
-): GuestDescriptor<CursorGuestAuth> {
+export function createSandboxCursorDescriptor(
+  options: CursorSandboxDescriptorOptions = {}
+): SandboxDescriptor<CursorSandboxAuth> {
   return {
     async authenticate(authOptions) {
       if (authOptions.oauthToken !== undefined) {
@@ -90,8 +90,8 @@ export function createCursorGuestDescriptor(
   };
 }
 
-export function createCursorGuestDriver(): GuestDriver<CursorGuestAuth> {
-  return async ({ auth, guest, settings }) => {
+export function createSandboxCursorDriver(): SandboxDriver<CursorSandboxAuth> {
+  return async ({ auth, sandbox, settings }) => {
     const { createCursorDriver } = await import(
       "@foundry/models/drivers/cursor"
     );
@@ -99,15 +99,15 @@ export function createCursorGuestDriver(): GuestDriver<CursorGuestAuth> {
       agentId: settings.agentId,
       apiKey: auth.apiKey,
       cwd: DEFAULT_SANDBOX_WORKING_DIRECTORY,
-      env: guest.environment,
-      executable: guest.executable,
+      env: sandbox.environment,
+      executable: sandbox.executable,
       inMicrosandbox: true,
       instructions: settings.instructions,
       modelId: settings.modelId,
-      spawn: guestSpawn(settings, guest.environment),
-      ...(guest.environment.CURSOR_STATE_DIR === undefined
+      spawn: sandboxSpawn(settings, sandbox.environment),
+      ...(sandbox.environment.CURSOR_STATE_DIR === undefined
         ? {}
-        : { stateRoot: guest.environment.CURSOR_STATE_DIR }),
+        : { stateRoot: sandbox.environment.CURSOR_STATE_DIR }),
     });
   };
 }

@@ -41,11 +41,11 @@ export const bunVersion = step("sandbox-version").do(async () => {
   and also supports `"read-only"` and `"copy-on-write"`). `mount: myWorkspace`
   mounts a declared `workspace(...)`. Untrusted host paths are rejected.
 - `access: "copy-on-write"` stages a host-side shallow copy for one container
-  lifetime so the guest can edit freely without touching the host workspace.
+  lifetime so the sandbox can edit freely without touching the host workspace.
   Call `await box.diff(opts?)` before the container closes to inspect
   `added`, `modified`, and `deleted` paths and `extract()` changed files back
   out.
-- Host authentication and state directories are never mounted automatically.
+- Host authentication and data directories are never mounted automatically.
 
 ## Lifetime, sharing, and persistent sandboxes
 

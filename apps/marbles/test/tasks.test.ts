@@ -59,9 +59,9 @@ function host(state: string, askable = false, collect?: CollectInput): Engine {
   const engine = testEngine({
     askable,
     collect,
+    dataDir: state,
     print: () => undefined,
     records: machine.records(state),
-    state,
     workspaceId: basename(state),
   });
   engines.push(engine);
@@ -279,8 +279,8 @@ describe("tasks", () => {
     let inner: Engine | undefined;
     const builder = step("engine-builder").do(async () => {
       inner = testEngine({
+        dataDir: temporaryDirectory("marbles-inner-"),
         print: () => undefined,
-        state: temporaryDirectory("marbles-inner-"),
       });
       engines.push(inner);
       inner.observe(

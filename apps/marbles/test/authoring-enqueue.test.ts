@@ -77,6 +77,7 @@ function host(
   const engine = testEngine({
     askable: opts.askable ?? false,
     ...(opts.collect === undefined ? {} : { collect: opts.collect }),
+    dataDir: state,
     print: () => undefined,
     records,
     runs: new DatabaseRunStore({
@@ -84,7 +85,6 @@ function host(
       database: machine.database.database,
       scope: basename(state),
     }),
-    state,
   });
   engines.push(engine);
   setHost(engine);
@@ -662,9 +662,9 @@ describe("an unnamed .enqueue() on replay", () => {
         artifacts: feedOne.artifacts,
         askable: true,
         collect: firstDeclared,
+        dataDir: state,
         print: () => undefined,
         root,
-        state,
       });
       engines.push(one);
       const launched = await one.launch("restart-launch", {});
@@ -697,9 +697,9 @@ describe("an unnamed .enqueue() on replay", () => {
         artifacts: feedTwo.artifacts,
         askable: true,
         collect: secondDeclared,
+        dataDir: state,
         print: () => undefined,
         root,
-        state,
       });
       engines.push(two);
       await two.answer(question?.id ?? "", "approve");

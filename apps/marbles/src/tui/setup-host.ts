@@ -10,7 +10,7 @@ import { applyDetectedProviders, toggleSetupProvider } from "~/setup/providers";
 import { installMarblesSkill } from "~/setup/skills";
 import type { SetupSection, SetupSnapshot } from "~/setup/types";
 import { scaffoldWorkspace } from "~/setup/workspace";
-import { workspaceAt } from "~/state/workspace";
+import { workspaceAt } from "~/storage/workspace";
 import { openDashboard } from "~/tui/app";
 import { applyTheme } from "~/tui/theme";
 import type { SetupHubActions } from "~/tui/views/setup";
@@ -37,7 +37,7 @@ function setupHubActionsFor(
     return {
       configPath: found.configPath,
       providerWorkspace: workspaceAt(
-        args.state,
+        args.rootDir,
         found.workspace.id,
         found.workspace.root
       ),
@@ -49,8 +49,8 @@ function setupHubActionsFor(
       const { providerWorkspace } = currentWorkspace();
       const result = await applyDetectedProviders({
         ...(ids === undefined ? {} : { ids }),
+        rootDir: args.rootDir,
         scope,
-        state: args.state,
         workspace: providerWorkspace,
       });
       if (result.conflict) {
@@ -78,7 +78,7 @@ function setupHubActionsFor(
       return inspectSetup({
         config: args.config,
         directory: args.directory,
-        state: args.state,
+        rootDir: args.rootDir,
       });
     },
     removeMcp(targetId) {
@@ -99,8 +99,8 @@ function setupHubActionsFor(
       const result = await toggleSetupProvider({
         enabled,
         id,
+        rootDir: args.rootDir,
         scope,
-        state: args.state,
         workspace: providerWorkspace,
       });
       return result.message;
@@ -133,12 +133,12 @@ export async function runAutoSetup(
   const after = await inspectSetup({
     config: args.config,
     directory: args.directory,
-    state: args.state,
+    rootDir: args.rootDir,
   });
   if (!(after.providers.hasActiveProvider || after.providers.configured)) {
     try {
       recordProviderSetupDismissed(
-        args.state,
+        args.rootDir,
         initialSetup.providers.detected
           .filter((entry) => entry.taken === undefined)
           .map((entry) => entry.id)
@@ -214,12 +214,12 @@ export function wizardAccess(
 
 export async function runSetupHub(args: GlobalFlags): Promise<void> {
   const controller = new AbortController();
-  const loaded = loadSettings(settingsPath(args.state));
+  const loaded = loadSettings(settingsPath(args.rootDir));
   applyTheme(loaded.settings.theme);
   const snapshot = await inspectSetup({
     config: args.config,
     directory: args.directory,
-    state: args.state,
+    rootDir: args.rootDir,
   });
   const terminal = await openDashboard(
     basename(snapshot.workspace.root),

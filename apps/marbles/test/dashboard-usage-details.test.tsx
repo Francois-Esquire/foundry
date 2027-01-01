@@ -51,9 +51,9 @@ async function damagedSnapshot(): Promise<DashboardSnapshot> {
   const dir = state;
   const durable = () => ({
     collect: [reviewer, priced],
+    dataDir: dir,
     print: () => undefined,
     sessions: durableSessions(dir),
-    state: dir,
   });
   const first = await startEngine(durable());
   const launched = await first.launch("priced", {});
@@ -138,9 +138,9 @@ test("a workflow with no valid facts shows unowned unreadable usage in its Catal
   const healthy = step("healthy").do(() => "no agents here");
   const durable = () => ({
     collect: [healthy],
+    dataDir: dir,
     print: () => undefined,
     sessions: durableSessions(dir),
-    state: dir,
   });
   const first = await startEngine(durable());
   const launched = await first.launch("healthy", {});
@@ -208,9 +208,9 @@ test("a known workflow whose running run the reader cannot load shows an unattri
     });
   const durable = () => ({
     collect: [helper, consumer()],
+    dataDir: dir,
     print: () => undefined,
     sessions: durableSessions(dir),
-    state: dir,
   });
   const host = await startEngine(durable());
   const direct = await host.agents.session(helper);

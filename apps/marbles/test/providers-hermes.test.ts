@@ -20,14 +20,14 @@ import type { Container, SandboxPipedProcess } from "@foundry/sandbox";
 import { tool } from "ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { localHermesEnvironment } from "~/host/local/hermes";
 import {
-  createHermesGuestDescriptor,
-  createHermesGuestDriver,
+  createSandboxHermesDescriptor,
+  createSandboxHermesDriver,
   HERMES_PREBAKED_EXECUTABLE,
   HERMES_RESERVED_ENVIRONMENT,
-} from "~/host/guest/hermes";
-import { prepareGuest } from "~/host/guest/prepare";
-import { localHermesEnvironment } from "~/host/local/hermes";
+} from "~/host/sandbox/hermes";
+import { prepareSandbox } from "~/host/sandbox/prepare";
 import { TRANSPORT_TRUST_ENVIRONMENT } from "~/lib/managers/cli-harnesses";
 import { createSandboxSession } from "~/lib/sandbox";
 import { DEFAULT_PROVIDERS } from "~/providers/defaults";
@@ -36,12 +36,12 @@ import {
   createTempDirs,
   DEFAULT_ATTENDED_PROFILE,
   fakePipedProcess,
-  makeGuestDriverSettings,
+  makeSandboxDriverSettings,
   runDriverTurn,
   writeExecutable,
 } from "./helpers/provider-fixtures";
 
-const GUEST_HERMES_HOME_PATTERN =
+const SANDBOX_HERMES_HOME_PATTERN =
   /^\/var\/lib\/foundry\/sessions\/[0-9a-f]{64}\/hermes$/;
 
 const temps = createTempDirs();
@@ -146,12 +146,12 @@ function fakeSandboxContainer(options: {
           ) => options.onSpawn?.(argv, spawnOptions?.environment ?? {}),
         }
       : undefined,
-    row: { id: "ctr-hermes-1", nativeId: "vm-hermes-1" },
+    row: { id: "ctr-hermes-1", nativeId: "box-hermes-1" },
   } as unknown as Container;
   return { container, copiedFiles, execCalls };
 }
 
-function fakeGuestAcpProcess(): SandboxPipedProcess {
+function fakeSandboxAcpProcess(): SandboxPipedProcess {
   const { proc } = fakePipedProcess();
   let buffer = "";
   const send = (msg: unknown) => proc.stdout.write(`${JSON.stringify(msg)}\n`);
@@ -182,7 +182,7 @@ function fakeGuestAcpProcess(): SandboxPipedProcess {
         send({
           id: req.id,
           jsonrpc: "2.0",
-          result: { sessionId: "hermes-guest-1" },
+          result: { sessionId: "hermes-sandbox-1" },
         });
       } else if (req.method === "session/prompt") {
         send({
@@ -191,7 +191,7 @@ function fakeGuestAcpProcess(): SandboxPipedProcess {
           params: {
             sessionId: req.params?.sessionId,
             update: {
-              content: { text: "hermes-guest-ok", type: "text" },
+              content: { text: "hermes-sandbox-ok", type: "text" },
               sessionUpdate: "agent_message_chunk",
             },
           },
@@ -620,7 +620,7 @@ process.exit(0);`
     }
   });
 
-  it("enforces Hermes native-tool policy guard, fail-closed prebaked guest preparation with .env neutralization, and sandbox mcpTransport acp", async () => {
+  it("enforces Hermes native-tool policy guard, fail-closed prebaked sandbox preparation with .env neutralization, and sandbox mcpTransport acp", async () => {
     expect(
       HERMES_CAPABILITIES.enforcesApprovalHook,
       "Hermes declares enforcesApprovalHook: false for canonical policy preflight"
@@ -652,11 +652,11 @@ process.exit(0);`
       "Hermes driver fails closed on caller approvalHook"
     ).rejects.toThrow("cannot enforce a caller approvalHook");
 
-    const guest = createHermesGuestDescriptor();
-    expect(guest.provisioning).toBe("prebaked");
-    expect(guest.prebakedExecutable).toBe("/opt/foundry/bin/hermes-acp");
-    expect(guest.stateDir).toBe("hermes");
-    expect(guest.reservedEnvironment).toEqual(HERMES_RESERVED_ENVIRONMENT);
+    const descriptor = createSandboxHermesDescriptor();
+    expect(descriptor.provisioning).toBe("prebaked");
+    expect(descriptor.prebakedExecutable).toBe("/opt/foundry/bin/hermes-acp");
+    expect(descriptor.stateDir).toBe("hermes");
+    expect(descriptor.reservedEnvironment).toEqual(HERMES_RESERVED_ENVIRONMENT);
     for (const key of [
       "HERMES_HOME",
       "HERMES_ACCEPT_HOOKS",
@@ -675,10 +675,10 @@ process.exit(0);`
       "REQUESTS_CA_BUNDLE",
       ...TRANSPORT_TRUST_ENVIRONMENT,
     ]) {
-      expect(guest.reservedEnvironment).toContain(key);
+      expect(descriptor.reservedEnvironment).toContain(key);
     }
 
-    const hostHome = temps.tempDir("marbles-hermes-guest-host-");
+    const hostHome = temps.tempDir("marbles-hermes-sandbox-host-");
     mkdirSync(join(hostHome, ".hermes"), { recursive: true });
     writeFileSync(
       join(hostHome, ".hermes", ".env"),
@@ -686,27 +686,27 @@ process.exit(0);`
     );
 
     await expect(
-      guest.authenticate?.({
+      descriptor.authenticate?.({
         env: { HERMES_HOME: join(hostHome, ".hermes"), HOME: hostHome },
       }),
       "refuses host ~/.hermes/.env when no explicit API key is supplied"
     ).rejects.toThrow("require an explicit API key");
     await expect(
-      guest.authenticate?.({ apiKey: "   ", env: {} }),
+      descriptor.authenticate?.({ apiKey: "   ", env: {} }),
       "refuses blank API key"
     ).rejects.toThrow("require an explicit API key");
     await expect(
-      guest.authenticate?.({ oauthToken: "oauth-tok" }),
+      descriptor.authenticate?.({ oauthToken: "oauth-tok" }),
       "refuses oauthToken"
     ).rejects.toThrow("do not support oauthToken");
     await expect(
-      createHermesGuestDescriptor({ refuseAmbientEnv: true }).authenticate?.({
+      createSandboxHermesDescriptor({ refuseAmbientEnv: true }).authenticate?.({
         env: { OPENROUTER_API_KEY: "ambient-key" },
       }),
       "hermesHome configuration refuses ambient key in sandbox without per-session apiKey"
     ).rejects.toThrow("require an explicit API key");
 
-    const openrouterAuth = await guest.authenticate?.({
+    const openrouterAuth = await descriptor.authenticate?.({
       env: { OPENROUTER_API_KEY: "or-sandbox-key" },
     });
     expect(openrouterAuth).toEqual({
@@ -715,17 +715,17 @@ process.exit(0);`
       kind: "apiKey",
     });
 
-    const anthropicGuest = createHermesGuestDescriptor({
+    const anthropicDescriptor = createSandboxHermesDescriptor({
       upstreamProvider: "anthropic",
     });
     await expect(
-      anthropicGuest.authenticate?.({
+      anthropicDescriptor.authenticate?.({
         env: { OPENROUTER_API_KEY: "wrong-provider-key" },
       }),
       "configured upstreamProvider refuses unrelated provider key"
     ).rejects.toThrow("require an explicit API key");
     expect(
-      await anthropicGuest.authenticate?.({
+      await anthropicDescriptor.authenticate?.({
         env: { ANTHROPIC_API_KEY: "ant-sandbox-key" },
       })
     ).toEqual({
@@ -736,56 +736,58 @@ process.exit(0);`
 
     const missingBinary = fakeSandboxContainer({ executablePresent: false });
     await expect(
-      prepareGuest(missingBinary.container, {
+      prepareSandbox(missingBinary.container, {
         auth: openrouterAuth,
-        guest,
+        descriptor,
         harness: "hermes",
         sessionId: "sess-missing-bin",
         signal: new AbortController().signal,
       }),
       "fails closed when prebaked /opt/foundry/bin/hermes-acp is missing"
     ).rejects.toThrow(
-      'Pre-baked guest CLI for "hermes" is missing or not executable'
+      'Pre-baked sandbox CLI for "hermes" is missing or not executable'
     );
 
-    const spawnedGuests: {
+    const spawnedSandboxes: {
       argv: readonly string[];
       env: Readonly<Record<string, string>>;
     }[] = [];
     const presentBinary = fakeSandboxContainer({
       executablePresent: true,
       onSpawn: (argv, env) => {
-        spawnedGuests.push({ argv, env });
-        return fakeGuestAcpProcess();
+        spawnedSandboxes.push({ argv, env });
+        return fakeSandboxAcpProcess();
       },
     });
-    const prepared = await prepareGuest(presentBinary.container, {
+    const prepared = await prepareSandbox(presentBinary.container, {
       auth: openrouterAuth,
-      guest,
+      descriptor,
       harness: "hermes",
       sessionId: "sess-present-bin",
       signal: new AbortController().signal,
     });
     expect(prepared.executable).toBe("/opt/foundry/bin/hermes-acp");
-    expect(prepared.environment.HERMES_HOME).toMatch(GUEST_HERMES_HOME_PATTERN);
+    expect(prepared.environment.HERMES_HOME).toMatch(
+      SANDBOX_HERMES_HOME_PATTERN
+    );
     expect(prepared.environment.HERMES_ACCEPT_HOOKS).toBe("0");
     expect(prepared.environment.OPENROUTER_API_KEY).toBe("or-sandbox-key");
 
-    const guestDotenvPath = `${prepared.environment.HERMES_HOME}/.env`;
-    const guestDotenvBytes = presentBinary.copiedFiles[guestDotenvPath];
+    const sandboxDotenvPath = `${prepared.environment.HERMES_HOME}/.env`;
+    const sandboxDotenvBytes = presentBinary.copiedFiles[sandboxDotenvPath];
     expect(
-      guestDotenvBytes,
-      "guest prepare writes neutralization .env into guest hermes home"
+      sandboxDotenvBytes,
+      "sandbox prepare writes neutralization .env into sandbox hermes home"
     ).toBeDefined();
-    const guestDotenv = new TextDecoder().decode(guestDotenvBytes);
-    expect(guestDotenv).toContain("HERMES_YOLO_MODE=\n");
-    expect(guestDotenv).toContain("GOOGLE_API_KEY=\n");
-    expect(guestDotenv).not.toContain("OPENROUTER_API_KEY=");
-    expect(guestDotenv).not.toContain("or-sandbox-key");
+    const sandboxDotenv = new TextDecoder().decode(sandboxDotenvBytes);
+    expect(sandboxDotenv).toContain("HERMES_YOLO_MODE=\n");
+    expect(sandboxDotenv).toContain("GOOGLE_API_KEY=\n");
+    expect(sandboxDotenv).not.toContain("OPENROUTER_API_KEY=");
+    expect(sandboxDotenv).not.toContain("or-sandbox-key");
     expect(presentBinary.execCalls).toContainEqual([
       "chmod",
       "600",
-      guestDotenvPath,
+      sandboxDotenvPath,
     ]);
 
     const poisonedContainer = fakeSandboxContainer({
@@ -794,14 +796,14 @@ process.exit(0);`
     });
     await expect(
       createSandboxSession(
-        makeGuestDriverSettings({
+        makeSandboxDriverSettings({
           agentId: "coder",
           container: poisonedContainer.container,
           execution: {
-            driver: createHermesGuestDriver(),
             env: { OPENROUTER_API_KEY: "or-sandbox-key" },
-            guest,
             harness: "hermes",
+            sandbox: descriptor,
+            sandboxDriver: createSandboxHermesDriver(),
           },
           harness: "hermes",
           hostCwd: hostHome,
@@ -811,7 +813,7 @@ process.exit(0);`
             authority: { authorization },
             sandbox: { image: "hermes-prebaked" } as never,
           },
-          prepareGuest,
+          prepareSandbox,
           sessionId: "sess-poisoned",
           store: new MemorySessionStore(),
         })
@@ -819,13 +821,13 @@ process.exit(0);`
       "rejects container defining reserved HERMES_YOLO_MODE"
     ).rejects.toThrow("reserved variable(s): HERMES_YOLO_MODE");
 
-    const guestDriver = await createHermesGuestDriver()({
+    const sandboxDriver = await createSandboxHermesDriver()({
       auth: openrouterAuth as never,
-      guest: prepared,
-      settings: makeGuestDriverSettings({
+      sandbox: prepared,
+      settings: makeSandboxDriverSettings({
         agentId: "coder",
         container: presentBinary.container,
-        execution: { env: {}, guest, harness: "hermes" },
+        execution: { env: {}, harness: "hermes", sandbox: descriptor },
         harness: "hermes",
         hostCwd: hostHome,
         instructions: "Work.",
@@ -840,7 +842,7 @@ process.exit(0);`
     });
 
     await expect(
-      runDriverTurn(guestDriver, {
+      runDriverTurn(sandboxDriver, {
         input: "Use host tool",
         permission: async () => ({ behavior: "allow" }),
         sessionId: "sess-present-bin",
@@ -851,20 +853,20 @@ process.exit(0);`
           }),
         },
       }),
-      "sandbox guest driver fails closed when host tools are attached without mcpCapabilities.acp"
+      "sandbox driver fails closed when host tools are attached without mcpCapabilities.acp"
     ).rejects.toThrow('mcpTransport "acp"');
 
-    const { parts: guestParts } = await runDriverTurn(guestDriver, {
+    const { parts: sandboxParts } = await runDriverTurn(sandboxDriver, {
       input: "No host tools",
       permission: async () => ({ behavior: "allow" }),
       sessionId: "sess-present-bin",
     });
-    expect(guestParts).toContainEqual(
-      expect.objectContaining({ text: "hermes-guest-ok", type: "text-delta" })
+    expect(sandboxParts).toContainEqual(
+      expect.objectContaining({ text: "hermes-sandbox-ok", type: "text-delta" })
     );
-    expect(spawnedGuests[0]?.argv).toEqual(["/opt/foundry/bin/hermes-acp"]);
-    expect(spawnedGuests[0]?.env.HERMES_ACCEPT_HOOKS).toBe("0");
-    expect(spawnedGuests[0]?.env.OPENROUTER_API_KEY).toBe("or-sandbox-key");
-    await guestDriver.close?.();
+    expect(spawnedSandboxes[0]?.argv).toEqual(["/opt/foundry/bin/hermes-acp"]);
+    expect(spawnedSandboxes[0]?.env.HERMES_ACCEPT_HOOKS).toBe("0");
+    expect(spawnedSandboxes[0]?.env.OPENROUTER_API_KEY).toBe("or-sandbox-key");
+    await sandboxDriver.close?.();
   });
 });

@@ -159,7 +159,7 @@ it("retains values across history pruning, database reopen, and overlapping engi
     })
   );
   const open = async () => {
-    const engine = testEngine({ state });
+    const engine = testEngine({ dataDir: state });
     engines.push(engine);
     engine.define(read);
     await engine.start();

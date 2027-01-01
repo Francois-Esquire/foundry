@@ -10,13 +10,13 @@ import { initializeDatabase } from "~/database/open";
 import { DatabaseSessionStore } from "~/database/sessions";
 import { marblesMonitorStates } from "~/database/tables";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
-import { SOCKET_FILE, stateDatabase } from "~/layout";
+import { databasePath, SOCKET_FILE } from "~/layout";
 import { Channel, socketTransport } from "~/process/channel";
 import { claimProcess } from "~/process/instance";
 import { DAEMON_METHODS } from "~/process/protocol";
 import { startedAt } from "~/process/spawned";
 import { readStatus } from "~/process/status";
-import { writeJson } from "~/state/json";
+import { writeJson } from "~/storage/json";
 import { seedWorkspace } from "./helpers/registry";
 import { seedRuns, seedSchedules } from "./helpers/stored-runs";
 import { temporaryDirectory } from "./helpers/temporary";
@@ -32,7 +32,7 @@ async function layout() {
     lastSeen: "2026-09-10T01:00:00.000Z",
     root: "/repo/one",
   });
-  const database = await initializeDatabase(stateDatabase(state));
+  const database = await initializeDatabase(databasePath(state));
   try {
     const sessions = new Sessions({
       store: new DatabaseSessionStore({
@@ -63,7 +63,7 @@ describe("readStatus", () => {
     expect(await readStatus(join(state, "nope"))).toEqual({
       generations: [],
       process: null,
-      root: join(state, "nope"),
+      rootDir: join(state, "nope"),
       workspaces: [],
     });
     expect((await readStatus(state)).workspaces).toEqual([]);
@@ -118,7 +118,7 @@ describe("readStatus", () => {
 
   it("reads persisted observers, pending counts, and permanently failed deliveries", async () => {
     const { state } = await layout();
-    const database = await initializeDatabase(stateDatabase(state));
+    const database = await initializeDatabase(databasePath(state));
     const failedAt = Date.parse("2026-09-10T02:00:00.000Z");
     try {
       const records = new DatabaseWorkspaceRecords({
@@ -388,7 +388,7 @@ describe("readStatus", () => {
   it("reports a stored monitor as a monitor, as the dashboard does, history or not", async () => {
     const { state } = await layout();
     await seedSchedules(state, "ws1", [{ key: "first", kind: "monitor" }]);
-    const database = await initializeDatabase(stateDatabase(state));
+    const database = await initializeDatabase(databasePath(state));
     try {
       for (const key of ["first", "guides"]) {
         await database.database.insert(marblesMonitorStates).values({
@@ -468,7 +468,7 @@ describe("readStatus", () => {
         owner: null,
       },
     ]);
-    const database = await initializeDatabase(stateDatabase(state));
+    const database = await initializeDatabase(databasePath(state));
     try {
       await database.database.insert(marblesMonitorStates).values({
         failure,

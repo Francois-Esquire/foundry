@@ -13,7 +13,7 @@ import {
   settingsPath,
 } from "~/cli/settings";
 import { theme } from "~/components/ui/theme";
-import { providerStoreForState } from "~/database/open";
+import { providerStoreAt } from "~/database/open";
 import { THEME_NAMES } from "~/model/settings";
 import { applyTheme, settingsView, terminalTheme } from "~/tui/theme";
 import { fakeClaude } from "./helpers/claude";
@@ -49,7 +49,7 @@ function withFoundryRoot(value: string | undefined, body: () => void): void {
 
 it("lives at the state root: ~/.foundry/marbles by default", () => {
   withFoundryRoot(undefined, () => {
-    expect(settingsPath(parseArgs([]).state)).toBe(
+    expect(settingsPath(parseArgs([]).rootDir)).toBe(
       join(homedir(), ".foundry", "marbles", "settings.json")
     );
   });
@@ -58,7 +58,7 @@ it("lives at the state root: ~/.foundry/marbles by default", () => {
 it("follows FOUNDRY_ROOT", () => {
   const home = join(state, "home");
   withFoundryRoot(home, () => {
-    expect(settingsPath(parseArgs([]).state)).toBe(
+    expect(settingsPath(parseArgs([]).rootDir)).toBe(
       join(home, "marbles", "settings.json")
     );
   });
@@ -161,8 +161,7 @@ it("saves machine settings by variable name and switches the default independent
   expect(configure("codex", "engineering", "--no-default").exitCode).toBe(0);
   expect(configure("claude-code", "work", "{}").exitCode).toBe(0);
   expect(configure("typo", "unknown").exitCode).toBe(1);
-  const saved = (await providerStoreForState(join(state, "marbles")).read())
-    .machine;
+  const saved = (await providerStoreAt(join(state, "marbles")).read()).machine;
   expect(saved?.providers).toEqual([
     {
       enabled: true,

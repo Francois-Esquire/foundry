@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { withBunEvaluatingLoad } from "~/authoring/runtime";
 import { distUrl, isInDistSubdir } from "~/dist-layout";
 import { BUILTIN_PROVIDER_EXPORTS } from "~/lib/providers/builtins";
-import { realPathOf } from "~/state/workspace";
+import { realPathOf } from "~/storage/workspace";
 import { stripJsComments } from "~/workspace/strip-comments";
 
 const MARBLES_ROOT = realpathSync(

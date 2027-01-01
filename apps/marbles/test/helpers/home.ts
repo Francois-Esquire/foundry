@@ -36,7 +36,7 @@ export function testHome(options: TestHomeOptions = {}): TestHome {
       FOUNDRY_ROOT: path,
       [SPAWN_RECORD_ENV]: records,
     },
-    layout: layout({ home: path }),
+    layout: layout({ baseDir: path }),
     path,
     track(pid, group) {
       if (pid !== undefined) {
@@ -45,7 +45,7 @@ export function testHome(options: TestHomeOptions = {}): TestHome {
     },
   };
   if (options.providers !== false) {
-    configureProviders(home.layout.state);
+    configureProviders(home.layout.rootDir);
   }
   onTestFinished(() => tearDown(home, root, records), TEARDOWN_MS);
   return home;

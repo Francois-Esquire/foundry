@@ -85,7 +85,7 @@ async function call(
 }
 
 describe("sandbox coding tools", () => {
-  it("reads, writes, edits, globs, and searches through the guest facets", async () => {
+  it("reads, writes, edits, globs, and searches through the sandbox facets", async () => {
     const { tools, container, contents } = fixture();
     expect(Object.keys(tools).sort()).toEqual([
       "bash",
@@ -196,7 +196,7 @@ describe("sandbox coding tools", () => {
     expect(container.files.writeFile).not.toHaveBeenCalled();
   });
 
-  it("runs shell commands in the VM workspace and forwards turn cancellation", async () => {
+  it("runs shell commands in the sandbox workspace and forwards turn cancellation", async () => {
     const { tools, container } = fixture();
     const { signal } = new AbortController();
     expect(await call(tools, "bash", { command: "bun test" }, signal)).toBe(

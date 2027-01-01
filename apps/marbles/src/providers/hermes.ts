@@ -15,13 +15,13 @@ import { hermes as hermesDialect } from "@foundry/prompts/providers/hermes";
 import { meteredAccount } from "@foundry/usage";
 import { z } from "zod";
 import {
-  createHermesGuestDescriptor,
-  createHermesGuestDriver,
-} from "~/host/guest/hermes";
-import {
   createLocalHermesDriver,
   localHermesEnvironment,
 } from "~/host/local/hermes";
+import {
+  createSandboxHermesDescriptor,
+  createSandboxHermesDriver,
+} from "~/host/sandbox/hermes";
 import { DEFAULT_PROVIDER } from "~/lib/definitions/handles";
 import { configurableProvider } from "~/lib/providers/plugins";
 import {
@@ -240,23 +240,7 @@ export const hermes = configurableProvider<HermesSettings>(
         execution: {
           ...(account.apiKey === undefined ? {} : { apiKey: account.apiKey }),
           ...(path === null ? {} : { bin: path }),
-          driver: createHermesGuestDriver({
-            ...(account.upstreamProvider === undefined
-              ? {}
-              : { upstreamProvider: account.upstreamProvider }),
-          }),
           env: account.env,
-          guest: createHermesGuestDescriptor({
-            ...(account.apiKeyEnvVar === undefined
-              ? {}
-              : { envKey: account.apiKeyEnvVar }),
-            ...(settings.hermesHome === undefined
-              ? {}
-              : { refuseAmbientEnv: true }),
-            ...(account.upstreamProvider === undefined
-              ? {}
-              : { upstreamProvider: account.upstreamProvider }),
-          }),
           harness: "hermes",
           localDriver: createLocalHermesDriver({
             ...(account.apiKey === undefined ? {} : { apiKey: account.apiKey }),
@@ -270,6 +254,22 @@ export const hermes = configurableProvider<HermesSettings>(
             ...(settings.mcpTransport === undefined
               ? {}
               : { mcpTransport: settings.mcpTransport }),
+            ...(account.upstreamProvider === undefined
+              ? {}
+              : { upstreamProvider: account.upstreamProvider }),
+          }),
+          sandbox: createSandboxHermesDescriptor({
+            ...(account.apiKeyEnvVar === undefined
+              ? {}
+              : { envKey: account.apiKeyEnvVar }),
+            ...(settings.hermesHome === undefined
+              ? {}
+              : { refuseAmbientEnv: true }),
+            ...(account.upstreamProvider === undefined
+              ? {}
+              : { upstreamProvider: account.upstreamProvider }),
+          }),
+          sandboxDriver: createSandboxHermesDriver({
             ...(account.upstreamProvider === undefined
               ? {}
               : { upstreamProvider: account.upstreamProvider }),

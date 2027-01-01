@@ -4,27 +4,27 @@ import type { Container } from "@foundry/sandbox";
 export const CLI_HARNESS_IDS = ["claude-code", "codex", "pi"] as const;
 export type CliHarness = (typeof CLI_HARNESS_IDS)[number];
 
-export type GuestArchitecture = "aarch64" | "x86_64";
+export type SandboxArchitecture = "aarch64" | "x86_64";
 
-const NPM_ARCHITECTURE: Record<GuestArchitecture, "arm64" | "x64"> = {
+const NPM_ARCHITECTURE: Record<SandboxArchitecture, "arm64" | "x64"> = {
   aarch64: "arm64",
   x86_64: "x64",
 };
 
-export interface GuestFile {
+export interface SandboxFile {
   readonly executable: boolean;
   readonly member: string;
   readonly path: string;
 }
 
-export type GuestArchive =
+export type SandboxArchive =
   | { readonly sha256: string; readonly url: string }
   | { readonly sha512: string; readonly url: string };
 
-export interface GuestArtifact {
-  readonly archive?: GuestArchive;
+export interface SandboxArtifact {
+  readonly archive?: SandboxArchive;
   readonly executable: string;
-  readonly files: readonly GuestFile[];
+  readonly files: readonly SandboxFile[];
   readonly packageName: string;
   readonly version: string;
 }
@@ -47,7 +47,7 @@ interface ChatgptAuth {
   };
 }
 
-interface GuestAuthentication {
+interface SandboxAuthentication {
   readonly "claude-code":
     | (ApiKeyAuth & { readonly baseURL?: string })
     | ClaudeOauthAuth;
@@ -55,10 +55,10 @@ interface GuestAuthentication {
   readonly pi: ApiKeyAuth;
 }
 
-export type GuestAuth<H extends CliHarness = CliHarness> =
-  GuestAuthentication[H];
+export type SandboxAuth<H extends CliHarness = CliHarness> =
+  SandboxAuthentication[H];
 
-export interface GuestAuthOptions {
+export interface SandboxAuthOptions {
   readonly apiKey?: string;
   readonly bin?: string;
   readonly env?: Readonly<Record<string, string>>;
@@ -66,13 +66,13 @@ export interface GuestAuthOptions {
   readonly oauthToken?: string;
 }
 
-export type GuestAuthenticator<H extends CliHarness = CliHarness> = (
-  options: GuestAuthOptions
-) => Promise<GuestAuth<H>>;
+export type SandboxAuthenticator<H extends CliHarness = CliHarness> = (
+  options: SandboxAuthOptions
+) => Promise<SandboxAuth<H>>;
 
-export type GuestProvisioningMode = "auto" | "prebaked" | "upload";
+export type SandboxProvisioningMode = "auto" | "prebaked" | "upload";
 
-export interface GuestPrepareContext<Auth = unknown> {
+export interface SandboxPrepareContext<Auth = unknown> {
   readonly auth: Auth;
   readonly container: Container;
   readonly executable: string;
@@ -81,21 +81,21 @@ export interface GuestPrepareContext<Auth = unknown> {
   readonly state: string;
 }
 
-interface GuestDescriptorBase<Auth = unknown> {
-  authenticate?(options: GuestAuthOptions): Promise<Auth>;
+interface SandboxDescriptorBase<Auth = unknown> {
+  authenticate?(options: SandboxAuthOptions): Promise<Auth>;
   env(state: string, auth: Auth): Readonly<Record<string, string>>;
   readonly ignoresOauthToken?: true;
   readonly pathEntries?: readonly string[];
-  prepare?(context: GuestPrepareContext<Auth>): Promise<void>;
+  prepare?(context: SandboxPrepareContext<Auth>): Promise<void>;
   readonly releaseBaseURL?: string;
   readonly reservedEnvironment: readonly string[];
   readonly stateDir: string;
   readonly usesHostCodingTools?: true;
 }
 
-interface ArtifactGuestDescriptor<Auth = unknown>
-  extends GuestDescriptorBase<Auth> {
-  artifact(architecture: GuestArchitecture): GuestArtifact;
+interface ArtifactSandboxDescriptor<Auth = unknown>
+  extends SandboxDescriptorBase<Auth> {
+  artifact(architecture: SandboxArchitecture): SandboxArtifact;
   readonly executable?: string;
   readonly expectedVersion: string;
   readonly prebakedExecutable?: string;
@@ -104,33 +104,33 @@ interface ArtifactGuestDescriptor<Auth = unknown>
 
 type PrebakedExecutableSource =
   | {
-      artifact?(architecture: GuestArchitecture): GuestArtifact;
+      artifact?(architecture: SandboxArchitecture): SandboxArtifact;
       readonly executable?: string;
       readonly prebakedExecutable: string;
     }
   | {
-      artifact?(architecture: GuestArchitecture): GuestArtifact;
+      artifact?(architecture: SandboxArchitecture): SandboxArtifact;
       readonly executable: string;
       readonly prebakedExecutable?: string;
     }
   | {
-      artifact(architecture: GuestArchitecture): GuestArtifact;
+      artifact(architecture: SandboxArchitecture): SandboxArtifact;
       readonly executable?: string;
       readonly prebakedExecutable?: string;
     };
 
-type PrebakedGuestDescriptor<Auth = unknown> = GuestDescriptorBase<Auth> &
+type PrebakedSandboxDescriptor<Auth = unknown> = SandboxDescriptorBase<Auth> &
   PrebakedExecutableSource & {
     readonly expectedVersion?: string;
     readonly provisioning: "prebaked";
   };
 
-export type GuestDescriptor<Auth = unknown> =
-  | ArtifactGuestDescriptor<Auth>
-  | PrebakedGuestDescriptor<Auth>;
+export type SandboxDescriptor<Auth = unknown> =
+  | ArtifactSandboxDescriptor<Auth>
+  | PrebakedSandboxDescriptor<Auth>;
 
 export interface CliHarnessDescriptor<H extends CliHarness>
-  extends ArtifactGuestDescriptor<GuestAuth<H>> {
+  extends ArtifactSandboxDescriptor<SandboxAuth<H>> {
   readonly executor: TurnExecutorRef & { readonly harness: H };
 }
 
@@ -139,7 +139,7 @@ const CLAUDE_CLI_VERSION = "2.1.330";
 const CODEX_VERSION = "0.166.0";
 const PI_VERSION = "1.3.0";
 const PI_RELEASE = `https://github.com/earendil-works/pi/releases/download/v${PI_VERSION}/`;
-const PI_CHECKSUMS: Record<GuestArchitecture, string> = {
+const PI_CHECKSUMS: Record<SandboxArchitecture, string> = {
   aarch64: "7fd2ea14fca390ebf9f47438baaef07c4b3d13db7cc8e459831118391b7ea65b",
   x86_64: "24f5be328b66d4da36876296989501974f43ab8434fbb57c35c523a3ea505ded",
 };
@@ -200,7 +200,7 @@ export const PROCESS_INJECTION_ENVIRONMENT = [
   "JDK_JAVA_OPTIONS",
 ] as const;
 
-export const GUEST_SECURITY_ENVIRONMENT = [
+export const SANDBOX_SECURITY_ENVIRONMENT = [
   ...TRANSPORT_TRUST_ENVIRONMENT,
   ...PROCESS_INJECTION_ENVIRONMENT,
 ] as const;
@@ -248,7 +248,7 @@ export const CLI_HARNESSES: {
       "CLAUDE_CODE_USE_BEDROCK",
       "CLAUDE_CODE_USE_VERTEX",
       "CLAUDE_CODE_USE_FOUNDRY",
-      ...GUEST_SECURITY_ENVIRONMENT,
+      ...SANDBOX_SECURITY_ENVIRONMENT,
     ],
     stateDir: CLAUDE_STATE_DIR,
   },
@@ -277,7 +277,7 @@ export const CLI_HARNESSES: {
       "OPENAI_BASE_URL",
       "AZURE_OPENAI_ENDPOINT",
       "AZURE_OPENAI_API_KEY",
-      ...GUEST_SECURITY_ENVIRONMENT,
+      ...SANDBOX_SECURITY_ENVIRONMENT,
     ],
     stateDir: CODEX_STATE_DIR,
   },
@@ -329,7 +329,7 @@ export const CLI_HARNESSES: {
       "AZURE_OPENAI_API_KEY",
       "GOOGLE_GEMINI_BASE_URL",
       "FOUNDRY_PI_API_KEY",
-      ...GUEST_SECURITY_ENVIRONMENT,
+      ...SANDBOX_SECURITY_ENVIRONMENT,
     ],
     stateDir: "pi",
     usesHostCodingTools: true,
@@ -358,37 +358,42 @@ export function harnessOf(
   return execution?.harness ?? DIRECT_HARNESS;
 }
 
-export function isGuestArchitecture(name: string): name is GuestArchitecture {
+export function isSandboxArchitecture(
+  name: string
+): name is SandboxArchitecture {
   return Object.hasOwn(NPM_ARCHITECTURE, name);
 }
 
 export function reservedEnvironmentFor(
   harness: string,
-  guest?: Pick<GuestDescriptor<unknown>, "reservedEnvironment">
+  descriptor?: Pick<SandboxDescriptor<unknown>, "reservedEnvironment">
 ): readonly string[] {
   const builtin = isCliHarness(harness)
     ? CLI_HARNESSES[harness].reservedEnvironment
     : undefined;
   if (builtin === undefined) {
-    if (guest === undefined) {
-      return harness === DIRECT_HARNESS ? [] : GUEST_SECURITY_ENVIRONMENT;
+    if (descriptor === undefined) {
+      return harness === DIRECT_HARNESS ? [] : SANDBOX_SECURITY_ENVIRONMENT;
     }
     return [
-      ...new Set([...GUEST_SECURITY_ENVIRONMENT, ...guest.reservedEnvironment]),
+      ...new Set([
+        ...SANDBOX_SECURITY_ENVIRONMENT,
+        ...descriptor.reservedEnvironment,
+      ]),
     ];
   }
-  if (guest === undefined) {
+  if (descriptor === undefined) {
     return builtin;
   }
-  return [...new Set([...builtin, ...guest.reservedEnvironment])];
+  return [...new Set([...builtin, ...descriptor.reservedEnvironment])];
 }
 
 export function assertSafeContainerEnvironment(
   harness: string,
   containerEnv: Readonly<Record<string, string>>,
-  guest?: Pick<GuestDescriptor<unknown>, "reservedEnvironment">
+  descriptor?: Pick<SandboxDescriptor<unknown>, "reservedEnvironment">
 ): void {
-  const reservedEnvironment = reservedEnvironmentFor(harness, guest);
+  const reservedEnvironment = reservedEnvironmentFor(harness, descriptor);
   if (reservedEnvironment.length === 0) {
     return;
   }

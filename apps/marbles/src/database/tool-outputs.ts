@@ -2,7 +2,7 @@ import { asBusy } from "~/database/busy";
 import { readDatabase } from "~/database/open";
 import { DatabaseSessionStore } from "~/database/sessions";
 import type { StoreDatabase } from "~/database/types";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 
 export type ToolOutputs = Readonly<Record<string, unknown>>;
 
@@ -30,13 +30,13 @@ export async function readToolOutputsFromDatabase(
 }
 
 export async function readToolOutputs(
-  state: string,
+  rootDir: string,
   workspace: string,
   sessionId: string,
   toolCallIds: readonly string[]
 ): Promise<ToolOutputs> {
   const found = await asBusy(() =>
-    readDatabase(stateDatabase(state), (database) =>
+    readDatabase(databasePath(rootDir), (database) =>
       readToolOutputsFromDatabase(database, workspace, sessionId, toolCallIds)
     )
   );

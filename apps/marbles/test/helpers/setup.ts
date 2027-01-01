@@ -34,6 +34,7 @@ export function freshSetup(): SetupSnapshot {
       setupComplete: false,
       unavailable: [],
     },
+    rootDir: "/state",
     settingsPath: "/state/settings.json",
     skills: {
       command: [],
@@ -41,7 +42,6 @@ export function freshSetup(): SetupSnapshot {
       installed: true,
       local: { installed: false, paths: [], scope: "local" },
     },
-    state: "/state",
     workspace: {
       configPath: "/repo/.foundry/marbles",
       files: [],

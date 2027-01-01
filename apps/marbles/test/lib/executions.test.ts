@@ -67,7 +67,7 @@ it.each(["unregistered", "registered"] as const)(
         return input.n;
       });
     const state = join(fixture.root, "state");
-    const engine = engineWith({ state });
+    const engine = engineWith({ dataDir: state });
     if (kind === "registered") {
       engine.define(definition);
     }
@@ -403,8 +403,8 @@ it("aborts exec through a lent container when its task is cancelled", async () =
 it("keeps a long-lived run in an unbounded queue running beside bounded work, until it is cancelled", async () => {
   const state = join(fixture.root, "state");
   const engine = engineWith({
+    dataDir: state,
     pools: { programs: { limit: Number.POSITIVE_INFINITY } },
-    state,
   });
   let stopped = 0;
   engine.task({

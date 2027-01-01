@@ -30,7 +30,7 @@ function worker(engine: Engine, label: string, ran: string[]) {
 it("hands its queued runs to the next engine, which runs them, while its running run finishes untouched", async () => {
   const state = join(fixture.root, "state");
   const ran: string[] = [];
-  const old = fixture.engine({ state });
+  const old = fixture.engine({ dataDir: state });
   const finish = worker(old, "old", ran);
   await old.start();
   const running = await old.launch<string>("work", { n: 1 });
@@ -38,7 +38,7 @@ it("hands its queued runs to the next engine, which runs them, while its running
   const queued = await Promise.all(
     [2, 3].map((n) => old.launch<string>("work", { n }))
   );
-  const next = fixture.engine({ state });
+  const next = fixture.engine({ dataDir: state });
   worker(next, "next", ran);
   await next.start();
 
@@ -84,7 +84,7 @@ it("refuses a top-level launch once it has begun to retire, as moving to the nex
 
 it("settles its callers' results when another engine cancels their runs, running or queued", async () => {
   const state = join(fixture.root, "state");
-  const owner = fixture.engine({ state });
+  const owner = fixture.engine({ dataDir: state });
   owner.task({
     name: "hold",
     run: async (_input, { signal }) => {
@@ -94,7 +94,7 @@ it("settles its callers' results when another engine cancels their runs, running
     },
   });
   await owner.start();
-  const other = fixture.engine({ state });
+  const other = fixture.engine({ dataDir: state });
   other.task({ name: "hold", run: () => undefined });
   await other.start();
   const running = await owner.launch("hold", {});
@@ -144,7 +144,7 @@ it("follows a keyed run another engine launched to its end when launched again w
   const state = join(fixture.root, "state");
   const finish = gate();
   const ran: string[] = [];
-  const owner = fixture.engine({ state });
+  const owner = fixture.engine({ dataDir: state });
   owner.task({
     name: "keyed",
     run: async () => {
@@ -153,7 +153,7 @@ it("follows a keyed run another engine launched to its end when launched again w
     },
   });
   await owner.start();
-  const other = fixture.engine({ state });
+  const other = fixture.engine({ dataDir: state });
   other.task({ name: "keyed", run: () => ran.push("other") });
   await other.start();
   const first = await owner.launch("keyed", {}, { idempotencyKey: "keyed" });

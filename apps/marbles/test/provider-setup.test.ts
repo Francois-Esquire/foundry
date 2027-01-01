@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { Provider } from "@foundry/models";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { providerStoreForState } from "~/database/open";
+import { providerStoreAt } from "~/database/open";
 import {
   discoverProviderSetup,
   setupProviders,
@@ -47,7 +47,7 @@ afterEach(() => {
 });
 
 async function machineIds(): Promise<string[] | undefined> {
-  return (await providerStoreForState(state).read()).machine?.providers.map(
+  return (await providerStoreAt(state).read()).machine?.providers.map(
     (entry) => entry.id
   );
 }
@@ -60,7 +60,7 @@ async function configure(
     providers: ids.map((id) => ({ enabled: true, id, plugin: id })),
     version: 1 as const,
   };
-  await providerStoreForState(state).update(scope, () =>
+  await providerStoreAt(state).update(scope, () =>
     scope === undefined
       ? { machine: configuration }
       : { workspace: configuration }
@@ -73,7 +73,7 @@ it("writes what was detected, in order, only once confirmed", async () => {
     confirm: () => Promise.resolve(true),
     plugins: PLUGINS,
     print: (line) => lines.push(line),
-    state,
+    rootDir: state,
   });
   expect(await machineIds()).toEqual(["codex", "claude-code"]);
   expect(lines).toContain("  1. codex (CODEX)");
@@ -85,7 +85,7 @@ it("writes nothing when declined, and asks nothing once configured", async () =>
     confirm,
     plugins: PLUGINS,
     print: () => undefined,
-    state,
+    rootDir: state,
   });
   expect(await machineIds()).toBeUndefined();
 
@@ -93,14 +93,14 @@ it("writes nothing when declined, and asks nothing once configured", async () =>
     confirm: () => Promise.resolve(true),
     plugins: PLUGINS,
     print: () => undefined,
-    state,
+    rootDir: state,
   });
   confirm.mockClear();
   await setupProviders({
     confirm,
     plugins: PLUGINS,
     print: () => undefined,
-    state,
+    rootDir: state,
   });
   expect(confirm).not.toHaveBeenCalled();
 });
@@ -112,7 +112,7 @@ it("adds newly detected adapters without replacing the providers already configu
     confirm,
     plugins: PLUGINS,
     print: () => undefined,
-    state,
+    rootDir: state,
   });
   expect(confirm).toHaveBeenCalledOnce();
   expect(await machineIds()).toEqual(["codex", "claude-code"]);
@@ -121,7 +121,7 @@ it("adds newly detected adapters without replacing the providers already configu
     confirm,
     plugins: PLUGINS,
     print: () => undefined,
-    state,
+    rootDir: state,
   });
   expect(confirm).not.toHaveBeenCalled();
 });
@@ -134,7 +134,7 @@ it("leaves out an id a workspace already uses, and never fails on it", async () 
       confirm: () => Promise.resolve(false),
       plugins: [detected("claude-code", true)],
       print: (line) => lines.push(line),
-      state,
+      rootDir: state,
     });
   }
   expect(await machineIds()).toBeUndefined();
@@ -146,7 +146,7 @@ it("leaves out an id a workspace already uses, and never fails on it", async () 
     confirm: () => Promise.resolve(true),
     plugins: PLUGINS,
     print: () => undefined,
-    state,
+    rootDir: state,
   });
   expect(await machineIds()).toEqual(["codex"]);
 });
@@ -161,7 +161,7 @@ it("reports providers saved before a later id is reserved during confirmation", 
     },
     plugins: [detected("claude-code", true), detected("pi", true)],
     print: (line) => lines.push(line),
-    state,
+    rootDir: state,
   });
   expect(await machineIds()).toEqual(["codex", "claude-code"]);
   expect(lines.at(-1)).toContain("Saved claude-code");
@@ -178,7 +178,7 @@ it("keeps a configuration another process wrote while the question was open", as
     },
     plugins: PLUGINS,
     print: (line) => lines.push(line),
-    state,
+    rootDir: state,
   });
   expect(await machineIds()).toEqual(["pi"]);
   expect(lines.at(-1)).toContain("were configured meanwhile");
@@ -192,7 +192,7 @@ it("asks nothing when the workspace being run has its own providers", async () =
     confirm,
     plugins: PLUGINS,
     print: () => undefined,
-    state,
+    rootDir: state,
     workspace: { dir, id: "ws1", root: "/repo" },
   });
   expect(confirm).not.toHaveBeenCalled();
@@ -208,7 +208,7 @@ it("saves nothing when a workspace takes an offered id while the question is ope
     },
     plugins: PLUGINS,
     print: (line) => lines.push(line),
-    state,
+    rootDir: state,
   });
   expect(await machineIds()).toBeUndefined();
   expect(lines.at(-1)).toContain("Nothing saved");
@@ -224,7 +224,7 @@ it("offers installed Claude Code, Codex and Pi adapters with their CLIs on PATH"
     writeFileSync(pi, "#!/bin/sh\n");
     chmodSync(pi, 0o755);
     vi.stubEnv("PATH", bin);
-    const setup = await discoverProviderSetup({ state });
+    const setup = await discoverProviderSetup({ rootDir: state });
     expect(setup.offered.map((entry) => entry.id).sort()).toEqual([
       "claude-code",
       "codex",

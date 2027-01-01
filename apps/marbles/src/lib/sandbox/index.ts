@@ -22,9 +22,9 @@ import type { RecordObservation } from "~/lib/executions/observations";
 import {
   assertSafeContainerEnvironment,
   CLI_HARNESSES,
-  type GuestDescriptor,
-  type GuestProvisioningMode,
   isCliHarness,
+  type SandboxDescriptor,
+  type SandboxProvisioningMode,
 } from "~/lib/managers/cli-harnesses";
 import {
   requestedRuntimeModeOf,
@@ -40,41 +40,43 @@ import { resolveCompaction } from "~/lib/managers/session-options";
 import type { Execution } from "~/lib/providers/plugins";
 import { createCodingTools } from "~/lib/sandbox/coding-tools";
 import { type DelegationScope, delegationTool } from "~/lib/sandbox/delegate";
-import { assertGuestSessionState } from "~/lib/sandbox/session-state";
+import { assertSandboxSessionState } from "~/lib/sandbox/session-state";
 
-export interface PreparedGuest {
+export interface PreparedSandbox {
   readonly environment: Readonly<Record<string, string>>;
   readonly executable: string;
 }
 
-export interface GuestDriverInput<Auth = unknown> {
+export interface SandboxDriverInput<Auth = unknown> {
   readonly auth: Auth;
-  readonly guest: PreparedGuest;
+  readonly sandbox: PreparedSandbox;
   readonly settings: SandboxSessionSettings;
 }
 
-export type GuestDriver<Auth = unknown> = {
+export type SandboxDriver<Auth = unknown> = {
   handle(
-    input: GuestDriverInput<Auth>
+    input: SandboxDriverInput<Auth>
   ): HarnessTurnDriver | Promise<HarnessTurnDriver>;
 }["handle"];
 
-type SandboxPrepareGuest = (
+type SandboxPrepare = (
   container: Container,
   options: {
     readonly auth: unknown;
-    readonly guest?: GuestDescriptor<unknown>;
+    readonly descriptor?: SandboxDescriptor<unknown>;
     readonly harness: string;
-    readonly provisioning?: GuestProvisioningMode;
+    readonly provisioning?: SandboxProvisioningMode;
     readonly sessionId: string;
     readonly signal: AbortSignal;
   }
-) => Promise<PreparedGuest>;
+) => Promise<PreparedSandbox>;
 
-export interface SandboxGuestSetup {
-  readonly drivers?: Partial<Readonly<Record<string, GuestDriver>>>;
-  readonly guests?: Partial<Readonly<Record<string, GuestDescriptor<unknown>>>>;
-  readonly prepareGuest?: SandboxPrepareGuest;
+export interface SandboxSetup {
+  readonly descriptors?: Partial<
+    Readonly<Record<string, SandboxDescriptor<unknown>>>
+  >;
+  readonly drivers?: Partial<Readonly<Record<string, SandboxDriver>>>;
+  readonly prepareSandbox?: SandboxPrepare;
 }
 
 const SCHEDULED_PROFILE: HarnessPermissionProfile = {
@@ -113,11 +115,11 @@ export interface SandboxSessionSettings {
   autoApprovalHook?: ApprovalHook;
   container: Container;
   delegation?: DelegationScope;
-  drivers?: Partial<Readonly<Record<string, GuestDriver>>>;
+  descriptors?: Partial<Readonly<Record<string, SandboxDescriptor<unknown>>>>;
+  drivers?: Partial<Readonly<Record<string, SandboxDriver>>>;
   ensureSession?: () => Promise<void>;
   execution?: Execution;
   explicitSkills?: boolean;
-  guests?: Partial<Readonly<Record<string, GuestDescriptor<unknown>>>>;
   harness: string;
   hostCwd: string;
   hostToolsForSession?: (sessionId: string) => ToolSet;
@@ -133,7 +135,7 @@ export interface SandboxSessionSettings {
   ) => HarnessSession;
   options: SandboxSessionOptions;
   parentActivityId?: string;
-  prepareGuest?: SandboxPrepareGuest;
+  prepareSandbox?: SandboxPrepare;
   provider: string;
   providerInstanceId?: string;
   record?: RecordObservation;
@@ -156,15 +158,15 @@ interface SessionShared {
   readonly hostTools: ToolSet;
 }
 
-function resolveGuestDescriptor(
+function resolveSandboxDescriptor(
   harness: string,
-  settings: Pick<SandboxSessionSettings, "execution" | "guests">
-): GuestDescriptor<unknown> | undefined {
+  settings: Pick<SandboxSessionSettings, "descriptors" | "execution">
+): SandboxDescriptor<unknown> | undefined {
   return (
-    settings.guests?.[harness] ??
+    settings.descriptors?.[harness] ??
     (isCliHarness(harness)
-      ? (CLI_HARNESSES[harness] as GuestDescriptor<unknown>)
-      : settings.execution?.guest)
+      ? (CLI_HARNESSES[harness] as SandboxDescriptor<unknown>)
+      : settings.execution?.sandbox)
   );
 }
 
@@ -190,10 +192,17 @@ export async function createSandboxSession(
       ...settings.hostToolsForSession?.(settings.sessionId),
     },
   };
-  const guestDriver = settings.execution?.driver ?? settings.drivers?.[harness];
-  const descriptor = resolveGuestDescriptor(harness, settings);
-  if (guestDriver !== undefined || descriptor !== undefined) {
-    return await cliSession(settings, harness, guestDriver, descriptor, shared);
+  const sandboxDriver =
+    settings.execution?.sandboxDriver ?? settings.drivers?.[harness];
+  const descriptor = resolveSandboxDescriptor(harness, settings);
+  if (sandboxDriver !== undefined || descriptor !== undefined) {
+    return await cliSession(
+      settings,
+      harness,
+      sandboxDriver,
+      descriptor,
+      shared
+    );
   }
   return builtinSession(settings, shared);
 }
@@ -275,8 +284,8 @@ function builtinSession(
   );
 }
 
-async function resolveGuestAuth(
-  descriptor: GuestDescriptor<unknown>,
+async function resolveSandboxAuth(
+  descriptor: SandboxDescriptor<unknown>,
   modelId: string,
   options: SandboxSessionOptions,
   execution: Execution | undefined,
@@ -284,7 +293,7 @@ async function resolveGuestAuth(
 ): Promise<unknown> {
   if (descriptor.authenticate === undefined) {
     throw new Error(
-      "Guest harness requires guest.authenticate to be configured."
+      "Sandbox harness requires descriptor.authenticate to be configured."
     );
   }
   const overridesAccount = Boolean(
@@ -303,12 +312,12 @@ async function resolveGuestAuth(
   });
 }
 
-async function prepareGuestForDriver(
+async function prepareSandboxForDriver(
   settings: SandboxSessionSettings,
   harness: string,
-  descriptor: GuestDescriptor<unknown> | undefined,
+  descriptor: SandboxDescriptor<unknown> | undefined,
   modelId: string
-): Promise<{ auth: unknown; guest: PreparedGuest }> {
+): Promise<{ auth: unknown; sandbox: PreparedSandbox }> {
   const { container, execution, options } = settings;
   if (descriptor === undefined) {
     if (options.oauthToken !== undefined) {
@@ -324,45 +333,45 @@ async function prepareGuestForDriver(
         apiKey: options.apiKey ?? execution?.apiKey ?? "",
         kind: "apiKey",
       },
-      guest: {
+      sandbox: {
         environment: {},
         executable: execution?.bin ?? harness,
       },
     };
   }
-  const prepare = settings.prepareGuest;
+  const prepare = settings.prepareSandbox;
   if (prepare === undefined) {
     throw new Error(
-      `CLI harness "${harness}" requires prepareGuest to be configured.`
+      `CLI harness "${harness}" requires prepareSandbox to be configured.`
     );
   }
   if (descriptor.authenticate === undefined) {
     throw new Error(
-      `Guest harness "${harness}" requires guest.authenticate to be configured.`
+      `Sandbox harness "${harness}" requires descriptor.authenticate to be configured.`
     );
   }
-  const auth = await resolveGuestAuth(
+  const auth = await resolveSandboxAuth(
     descriptor,
     modelId,
     options,
     execution,
     settings.signal
   );
-  const guest = await prepare(container, {
+  const sandbox = await prepare(container, {
     auth,
-    ...(isCliHarness(harness) ? {} : { guest: descriptor }),
+    ...(isCliHarness(harness) ? {} : { descriptor }),
     harness,
     sessionId: settings.sessionId,
     signal: settings.signal,
   });
-  return { auth, guest };
+  return { auth, sandbox };
 }
 
 async function cliSession(
   settings: SandboxSessionSettings,
   harness: string,
-  createDriver: GuestDriver | undefined,
-  descriptor: GuestDescriptor<unknown> | undefined,
+  createDriver: SandboxDriver | undefined,
+  descriptor: SandboxDescriptor<unknown> | undefined,
   { approvals, hostTools }: SessionShared
 ): Promise<HarnessSession> {
   const { container, options } = settings;
@@ -401,7 +410,7 @@ async function cliSession(
       : { interactiveApprovalHook: settings.interactiveApprovalHook }),
     createDriver: async () => {
       const reserved = [
-        ...(settings.execution?.guest?.reservedEnvironment ?? []),
+        ...(settings.execution?.sandbox?.reservedEnvironment ?? []),
         ...(descriptor?.reservedEnvironment ?? []),
       ];
       assertSafeContainerEnvironment(
@@ -410,9 +419,9 @@ async function cliSession(
         reserved.length > 0 ? { reservedEnvironment: reserved } : undefined
       );
       if (!nativeId) {
-        throw new Error("Sandbox has no active guest instance.");
+        throw new Error("Sandbox has no active container instance.");
       }
-      await assertGuestSessionState(
+      await assertSandboxSessionState(
         settings.store,
         settings.sessionId,
         harness,
@@ -421,11 +430,11 @@ async function cliSession(
       );
       if (createDriver === undefined) {
         throw new Error(
-          `CLI harness "${harness}" requires a guest driver to be configured.`
+          `CLI harness "${harness}" requires a sandbox driver to be configured.`
         );
       }
       const modelId = settings.wireModelId ?? settings.modelId;
-      const { auth, guest } = await prepareGuestForDriver(
+      const { auth, sandbox } = await prepareSandboxForDriver(
         settings,
         harness,
         descriptor,
@@ -434,7 +443,7 @@ async function cliSession(
       settings.signal.throwIfAborted();
       return await createDriver({
         auth,
-        guest,
+        sandbox,
         settings: { ...settings, modelId },
       });
     },
@@ -497,7 +506,7 @@ async function cliSession(
   });
   try {
     await settings.ensureSession?.();
-    await assertGuestSessionState(
+    await assertSandboxSessionState(
       settings.store,
       settings.sessionId,
       harness,

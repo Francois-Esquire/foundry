@@ -35,7 +35,7 @@ import {
   type SetupDraftParams,
   workspaceSummarySchema,
 } from "~/process/contract-schemas";
-import { claimPending, readProcess, STATE_MODE } from "~/process/instance";
+import { claimPending, readProcess, STORAGE_MODE } from "~/process/instance";
 import {
   CLIENT_NOTIFICATIONS,
   changedParamsSchema,
@@ -50,7 +50,7 @@ import {
 import { RUNTIME_FLAGS, runtime } from "~/process/runtime";
 import { recordSpawned } from "~/process/spawned";
 import { dialSocket, withTimeout } from "~/process/transport";
-import { runOutputStream } from "~/state/output";
+import { runOutputStream } from "~/storage/output";
 import { version } from "../../package.json";
 
 export interface ConnectOptions {
@@ -159,7 +159,7 @@ export async function explainDisconnect(
   }
   const deadline = Date.now() + RELEASE_GRACE_MS;
   for (;;) {
-    const status = readProcess(layout.state);
+    const status = readProcess(layout.rootDir);
     const ours = status?.pid === hello.pid;
     if (!ours) {
       return { kind: "stopped" };
@@ -167,7 +167,7 @@ export async function explainDisconnect(
     if (!status.alive) {
       return {
         kind: "died",
-        log: join(layout.state, LOG_FILE),
+        log: join(layout.rootDir, LOG_FILE),
         pid: hello.pid,
       };
     }
@@ -206,16 +206,16 @@ function within<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
 }
 
 export function daemonAlive(layout: Layout): boolean {
-  const status = readProcess(layout.state);
+  const status = readProcess(layout.rootDir);
   return status?.alive === true && status.host === "daemon";
 }
 
 function daemonClaimed(layout: Layout): boolean {
-  return claimPending(layout.state) || daemonAlive(layout);
+  return claimPending(layout.rootDir) || daemonAlive(layout);
 }
 
 function claimedBy(layout: Layout, pid: number): boolean {
-  const status = readProcess(layout.state);
+  const status = readProcess(layout.rootDir);
   return status?.alive === true && status.pid === pid;
 }
 
@@ -227,9 +227,9 @@ interface SpawnedDaemon {
 
 function startDetachedDaemon(options: ConnectOptions): SpawnedDaemon {
   const { layout } = options;
-  mkdirSync(dirname(layout.state), { mode: STATE_MODE, recursive: true });
-  mkdirSync(layout.state, { mode: STATE_MODE, recursive: true });
-  const logPath = join(layout.state, LOG_FILE);
+  mkdirSync(dirname(layout.rootDir), { mode: STORAGE_MODE, recursive: true });
+  mkdirSync(layout.rootDir, { mode: STORAGE_MODE, recursive: true });
+  const logPath = join(layout.rootDir, LOG_FILE);
   const logOffset = existsSync(logPath) ? statSync(logPath).size : 0;
   const log = openSync(logPath, "a");
   let child: ChildProcess;
@@ -239,7 +239,7 @@ function startDetachedDaemon(options: ConnectOptions): SpawnedDaemon {
       [...RUNTIME_FLAGS, options.daemonEntry ?? daemonEntry()],
       {
         detached: true,
-        env: { ...process.env, FOUNDRY_ROOT: layout.home },
+        env: { ...process.env, FOUNDRY_ROOT: layout.baseDir },
         stdio: ["ignore", log, log],
       }
     );
@@ -410,11 +410,11 @@ export async function connect(options: ConnectOptions): Promise<MarblesClient> {
   if (!(found || start)) {
     if (daemonAlive(layout)) {
       throw new ProcessTimeoutError(
-        `the Marbles process for ${layout.state} did not answer on ${layout.socket}`
+        `the Marbles process for ${layout.rootDir} did not answer on ${layout.socket}`
       );
     }
     throw new NoProcessError(
-      `no Marbles process runs for ${layout.state}; start one with \`marbles start\``
+      `no Marbles process runs for ${layout.rootDir}; start one with \`marbles start\``
     );
   }
   let opened = sameStore(
@@ -525,7 +525,7 @@ function incompatible(
     ? "upgrade it with `marbles start` (or stop it with `marbles stop`)"
     : "stop it with `marbles stop` first";
   return new ProcessMismatchError(
-    `the Marbles process for ${layout.state} runs version ${hello.version} (protocol ${hello.protocol}); this client (${version}) requires protocol ${PROTOCOL}; ${action}`
+    `the Marbles process for ${layout.rootDir} runs version ${hello.version} (protocol ${hello.protocol}); this client (${version}) requires protocol ${PROTOCOL}; ${action}`
   );
 }
 
@@ -566,7 +566,7 @@ function incompatibleBusy(
       ? "could not be verified as idle"
       : `has ${String(activeRuns)} active ${activeRuns === 1 ? "run" : "runs"}`;
   return new ProcessMismatchError(
-    `the Marbles process for ${layout.state} runs older version ${hello.version} (protocol ${hello.protocol}) and ${activity}; this client (${version}, protocol ${PROTOCOL}) did not replace it to avoid interrupting work; wait for active runs to finish or stop it with \`marbles stop\` first`
+    `the Marbles process for ${layout.rootDir} runs older version ${hello.version} (protocol ${hello.protocol}) and ${activity}; this client (${version}, protocol ${PROTOCOL}) did not replace it to avoid interrupting work; wait for active runs to finish or stop it with \`marbles stop\` first`
   );
 }
 
@@ -578,7 +578,7 @@ export async function stopProcess(
   if (!found) {
     if (daemonAlive(layout)) {
       throw new ProcessTimeoutError(
-        `the Marbles process for ${layout.state} did not answer on ${layout.socket}`
+        `the Marbles process for ${layout.rootDir} did not answer on ${layout.socket}`
       );
     }
     return undefined;
@@ -601,7 +601,7 @@ function sameStore(opened: Opened, layout: Layout): Opened {
   }
   opened.channel.close();
   throw new ProcessMismatchError(
-    `the Marbles process for ${layout.state} keeps artifacts in ${opened.hello.artifacts}, not ${layout.artifacts}; stop it with \`marbles stop\` to start one with the other store`,
+    `the Marbles process for ${layout.rootDir} keeps artifacts in ${opened.hello.artifacts}, not ${layout.artifacts}; stop it with \`marbles stop\` to start one with the other store`,
     "store_mismatch"
   );
 }
@@ -667,7 +667,7 @@ async function dialUntil(
     if (Date.now() > deadline) {
       throw startupFailure === undefined
         ? new ProcessTimeoutError(
-            `the Marbles process did not answer on ${layout.socket} (see ${join(layout.state, LOG_FILE)})`
+            `the Marbles process did not answer on ${layout.socket} (see ${join(layout.rootDir, LOG_FILE)})`
           )
         : new DaemonCommandError("not_ready", startupFailure);
     }
@@ -931,7 +931,8 @@ function remoteWorkspace(
           send("runs.steer", { prompt, runId, stepId, workspace: id }),
         stopActivity: (sessionId, activityId) =>
           send("activities.stop", { activityId, sessionId, workspace: id }),
-        stream: (runId, signal) => runOutputStream(layout.state, runId, signal),
+        stream: (runId, signal) =>
+          runOutputStream(layout.rootDir, runId, signal),
         toolOutputs: async (sessionId, toolCallIds) =>
           (
             await command("sessions.toolOutputs", {

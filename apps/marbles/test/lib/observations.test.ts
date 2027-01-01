@@ -314,8 +314,8 @@ it("records a workflow step's agent turns on its run", async () => {
   });
   const engine = testEngine({
     collect: [reviewer, review],
+    dataDir: join(root, "state"),
     root,
-    state: join(root, "state"),
   });
   engines.push(engine);
   await engine.start();

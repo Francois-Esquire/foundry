@@ -98,7 +98,7 @@ async function main(): Promise<void> {
   const token = legacyToken ?? (await readTokenFromStdin());
   const runtime = new GenerationRuntime();
   const watcher = new SourceWatcher({
-    ignoredRoots: [machine.home, machine.state, machine.artifacts],
+    ignoredRoots: [machine.baseDir, machine.rootDir, machine.artifacts],
     runtime,
     selfScript: fileURLToPath(import.meta.url),
     version,

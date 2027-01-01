@@ -10,11 +10,11 @@ import { collectCatalog } from "~/authoring/catalog";
 import { defineProvider } from "~/authoring/providers";
 import {
   ANTIGRAVITY_RESERVED_ENVIRONMENT,
-  authenticateAntigravityGuest,
-  createAntigravityGuestDescriptor,
-  createAntigravityGuestDriver,
-} from "~/host/guest/antigravity";
-import { prepareGuest } from "~/host/guest/prepare";
+  authenticateSandboxAntigravity,
+  createSandboxAntigravityDescriptor,
+  createSandboxAntigravityDriver,
+} from "~/host/sandbox/antigravity";
+import { prepareSandbox } from "~/host/sandbox/prepare";
 import { BUILTIN_PROVIDER_EXPORTS } from "~/lib/providers/builtins";
 import { antigravity } from "~/providers/antigravity";
 import { DEFAULT_PROVIDERS } from "~/providers/defaults";
@@ -25,13 +25,13 @@ import {
 import {
   createTempDirs,
   fakePipedProcess,
-  makeGuestDriverSettings,
+  makeSandboxDriverSettings,
   runDriverTurn,
   writeExecutable,
 } from "./helpers/provider-fixtures";
 
 const temps = createTempDirs();
-const GUEST_GEMINI_HOME_PATTERN =
+const SANDBOX_GEMINI_HOME_PATTERN =
   /^\/var\/lib\/foundry\/sessions\/[0-9a-f]{64}\/gemini$/;
 
 function fakeAgyScript(logPath: string, usageCountPath: string): string {
@@ -395,7 +395,7 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
   });
 
   it("fails closed in sandbox against host OAuth/Keychain forwarding and reserved env while accepting scoped API keys", async () => {
-    const descriptor = createAntigravityGuestDescriptor();
+    const descriptor = createSandboxAntigravityDescriptor();
     expect(descriptor.stateDir).toBe("gemini");
     expect(descriptor.provisioning).toBe("prebaked");
     expect(descriptor.prebakedExecutable).toBe("/opt/foundry/bin/agy");
@@ -417,12 +417,12 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
     for (const [label, call] of [
       [
         "refuses host OAuth when no explicit API key exists",
-        () => authenticateAntigravityGuest({ env: { HOME: "/Users/me" } }),
+        () => authenticateSandboxAntigravity({ env: { HOME: "/Users/me" } }),
       ],
       [
         "refuses oauth-personal in sandbox",
         () =>
-          authenticateAntigravityGuest(
+          authenticateSandboxAntigravity(
             { env: { GEMINI_API_KEY: "ignored" } },
             "oauth-personal"
           ),
@@ -430,19 +430,20 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
       [
         "refuses oauth-business in sandbox",
         () =>
-          authenticateAntigravityGuest(
+          authenticateSandboxAntigravity(
             { env: { GEMINI_API_KEY: "ignored" } },
             "oauth-business"
           ),
       ],
       [
         "refuses oauthToken override in sandbox",
-        () => authenticateAntigravityGuest({ oauthToken: "host-oauth-token" }),
+        () =>
+          authenticateSandboxAntigravity({ oauthToken: "host-oauth-token" }),
       ],
       [
-        "blank explicit guest apiKey fails closed instead of falling through to env",
+        "blank explicit sandbox apiKey fails closed instead of falling through to env",
         () =>
-          authenticateAntigravityGuest({
+          authenticateSandboxAntigravity({
             apiKey: "   ",
             env: { GEMINI_API_KEY: "must-not-fall-back" },
           }),
@@ -466,7 +467,7 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
     });
     expect(googleOnlyInstance.execution?.apiKey).toBeUndefined();
     expect(
-      await googleOnlyInstance.execution?.guest?.authenticate?.({
+      await googleOnlyInstance.execution?.sandbox?.authenticate?.({
         ...(googleOnlyInstance.execution.apiKey === undefined
           ? {}
           : { apiKey: googleOnlyInstance.execution.apiKey }),
@@ -479,7 +480,7 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
       kind: "apiKey",
     });
 
-    const geminiAuth = await authenticateAntigravityGuest({
+    const geminiAuth = await authenticateSandboxAntigravity({
       env: { GEMINI_API_KEY: "sandbox-gemini-key" },
     });
     expect(geminiAuth).toEqual({
@@ -488,7 +489,7 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
       kind: "apiKey",
     });
     expect(
-      await authenticateAntigravityGuest({
+      await authenticateSandboxAntigravity({
         env: { GOOGLE_API_KEY: "sandbox-google-key" },
       })
     ).toEqual({
@@ -502,7 +503,7 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
       readonly argv: readonly string[];
       readonly env?: Readonly<Record<string, string>>;
     }[] = [];
-    const guestState: {
+    const sandboxState: {
       advertiseAcpMcp: boolean;
       hostToolInvocations: number;
       mcpToolResponse?: Record<string, unknown>;
@@ -534,7 +535,7 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
               jsonrpc: "2.0",
               method: "session/update",
               params: {
-                sessionId: "guest-sess-1",
+                sessionId: "sandbox-sess-1",
                 update: {
                   content: { text, type: "text" },
                   sessionUpdate: "agent_message_chunk",
@@ -597,15 +598,15 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
                   },
                 });
               } else if (!req.method && req.id === 102) {
-                guestState.mcpToolResponse = req.result;
-                finishPrompt("guest-mcp-ok");
+                sandboxState.mcpToolResponse = req.result;
+                finishPrompt("sandbox-mcp-ok");
               } else if (req.method === "initialize") {
                 writeJson({
                   id: req.id,
                   jsonrpc: "2.0",
                   result: {
                     agentCapabilities: {
-                      mcpCapabilities: guestState.advertiseAcpMcp
+                      mcpCapabilities: sandboxState.advertiseAcpMcp
                         ? { acp: true }
                         : {},
                     },
@@ -623,11 +624,11 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
                 writeJson({
                   id: req.id,
                   jsonrpc: "2.0",
-                  result: { sessionId: "guest-sess-1" },
+                  result: { sessionId: "sandbox-sess-1" },
                 });
               } else if (req.method === "session/prompt") {
                 pendingPromptId = req.id;
-                if (guestState.advertiseAcpMcp) {
+                if (sandboxState.advertiseAcpMcp) {
                   writeJson({
                     id: 100,
                     jsonrpc: "2.0",
@@ -635,7 +636,7 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
                     params: { serverId: "foundry" },
                   });
                 } else {
-                  finishPrompt("guest-ok");
+                  finishPrompt("sandbox-ok");
                 }
               }
             }
@@ -643,12 +644,12 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
           return proc;
         }),
       },
-      row: { id: "ctr-1", nativeId: "vm-1" },
+      row: { id: "ctr-1", nativeId: "box-1" },
     } as unknown as Container;
 
-    const prepared = await prepareGuest(fakeContainer, {
+    const prepared = await prepareSandbox(fakeContainer, {
       auth: geminiAuth,
-      guest: descriptor,
+      descriptor,
       harness: "antigravity",
       sessionId: "sandbox-sess-1",
       signal: new AbortController().signal,
@@ -659,35 +660,37 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
       AGY_CLI_DISABLE_AUTO_UPDATE: "true",
       GEMINI_API_KEY: "sandbox-gemini-key",
     });
-    expect(prepared.environment.GEMINI_HOME).toMatch(GUEST_GEMINI_HOME_PATTERN);
+    expect(prepared.environment.GEMINI_HOME).toMatch(
+      SANDBOX_GEMINI_HOME_PATTERN
+    );
     expect(execCalls).toContainEqual(["test", "-f", "/opt/foundry/bin/agy"]);
     expect(execCalls).toContainEqual(["test", "-x", "/opt/foundry/bin/agy"]);
 
-    const openGuestDriver = (sessionId: string) =>
-      createAntigravityGuestDriver()({
+    const openSandboxDriver = (sessionId: string) =>
+      createSandboxAntigravityDriver()({
         auth: geminiAuth,
-        guest: prepared,
-        settings: makeGuestDriverSettings({
+        sandbox: prepared,
+        settings: makeSandboxDriverSettings({
           container: fakeContainer,
           execution: {
             env: { GEMINI_API_KEY: "sandbox-gemini-key" },
-            guest: descriptor,
             harness: "antigravity",
+            sandbox: descriptor,
           },
           harness: "antigravity",
-          instructions: "Guest rules.",
+          instructions: "Sandbox rules.",
           modelId: "gemini-4-pro",
           sessionId,
         }),
       });
 
-    const guestDriver = await openGuestDriver("sandbox-sess-1");
+    const sandboxDriver = await openSandboxDriver("sandbox-sess-1");
     try {
-      const { text } = await runDriverTurn(guestDriver, {
-        input: "hello guest",
+      const { text } = await runDriverTurn(sandboxDriver, {
+        input: "hello sandbox",
         sessionId: "sandbox-sess-1",
       });
-      expect(text).toBe("guest-ok");
+      expect(text).toBe("sandbox-ok");
       expect(spawnRequests[0]?.argv).toEqual([
         "/opt/foundry/bin/agy",
         "acp",
@@ -698,7 +701,7 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
       ]);
 
       await expect(
-        runDriverTurn(guestDriver, {
+        runDriverTurn(sandboxDriver, {
           input: "host tool in sandbox",
           sessionId: "sandbox-sess-1",
           tools: {
@@ -711,13 +714,13 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
         "sandbox driver fails closed when host tools are attached and agy lacks mcpCapabilities.acp"
       ).rejects.toThrow("does not support MCP-over-ACP");
     } finally {
-      await guestDriver.close?.();
+      await sandboxDriver.close?.();
     }
 
-    guestState.advertiseAcpMcp = true;
-    const mcpGuestDriver = await openGuestDriver("sandbox-sess-mcp");
+    sandboxState.advertiseAcpMcp = true;
+    const mcpSandboxDriver = await openSandboxDriver("sandbox-sess-mcp");
     try {
-      const { text } = await runDriverTurn(mcpGuestDriver, {
+      const { text } = await runDriverTurn(mcpSandboxDriver, {
         input: "host tool over acp",
         permission: async (request) =>
           request.toolName === "host_ping"
@@ -727,18 +730,18 @@ describe("Marbles Antigravity provider plugin, usageAccess, local drivers, and f
         tools: {
           host_ping: tool({
             execute: async () => {
-              guestState.hostToolInvocations += 1;
+              sandboxState.hostToolInvocations += 1;
               return "pong";
             },
             inputSchema: z.object({}),
           }),
         },
       });
-      expect(text).toBe("guest-mcp-ok");
-      expect(guestState.hostToolInvocations).toBe(1);
-      expect(JSON.stringify(guestState.mcpToolResponse)).toContain("pong");
+      expect(text).toBe("sandbox-mcp-ok");
+      expect(sandboxState.hostToolInvocations).toBe(1);
+      expect(JSON.stringify(sandboxState.mcpToolResponse)).toContain("pong");
     } finally {
-      await mcpGuestDriver.close?.();
+      await mcpSandboxDriver.close?.();
     }
   });
 });

@@ -11,7 +11,7 @@ import {
 } from "node:path";
 import ignore, { type Ignore } from "ignore";
 
-import type { WorkspaceRecord } from "~/state/workspace";
+import type { WorkspaceRecord } from "~/storage/workspace";
 import { DATA_EXTENSIONS, isModulePath } from "~/workspace/source";
 
 const SKIPPED = new Set([

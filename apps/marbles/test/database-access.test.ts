@@ -21,9 +21,9 @@ import {
   writeDatabase,
 } from "~/database/open";
 import { marblesWorkspaces } from "~/database/tables";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 import { recordSpawned } from "~/process/spawned";
-import { workspaceState } from "~/state/workspace";
+import { workspaceStorage } from "~/storage/workspace";
 import { cliArgs } from "./helpers/cli";
 import { type TestHome, testHome } from "./helpers/home";
 import { withProbeMigrationFolder } from "./helpers/migrations";
@@ -336,11 +336,11 @@ describe("the CLI on the Marbles database", () => {
   it("says in one line that a database is newer, and leaves it alone", async () => {
     const work = scratch();
     const home = testHome();
-    const { state } = home.layout;
+    const { rootDir: state } = home.layout;
     await exited(
       await processWith(
         work,
-        stateDatabase(state),
+        databasePath(state),
         "a",
         "exit",
         withProbeMigration(work)
@@ -357,8 +357,8 @@ describe("the CLI on the Marbles database", () => {
   it("clears the record of a workspace whose state links out, without following the link", async () => {
     const root = scratch();
     const home = testHome();
-    const { state } = home.layout;
-    const workspace = workspaceState(state, root);
+    const { rootDir: state } = home.layout;
+    const workspace = workspaceStorage(state, root);
     await touchWorkspace(state, workspace, null, { hosted: true });
     const outside = scratch();
     symlinkSync(outside, workspace.dir);
@@ -366,7 +366,7 @@ describe("the CLI on the Marbles database", () => {
     expect(detached.status, detached.stderr).toBe(0);
     expect(readdirSync(outside)).toEqual([]);
     const stored = async () => {
-      const opened = await initializeDatabase(stateDatabase(state));
+      const opened = await initializeDatabase(databasePath(state));
       try {
         const [record] = await opened.database
           .select({ hosted: marblesWorkspaces.hosted })
@@ -385,8 +385,8 @@ describe("the CLI on the Marbles database", () => {
   it("clears a hosted record when it detaches with no Marbles process running", async () => {
     const root = scratch();
     const home = testHome();
-    const { state } = home.layout;
-    const workspace = workspaceState(state, root);
+    const { rootDir: state } = home.layout;
+    const workspace = workspaceStorage(state, root);
     await touchWorkspace(state, workspace, null, { hosted: true });
     const detached = marbles(home, root, "stop", "--workspace");
     expect(detached.status, detached.stderr).toBe(0);

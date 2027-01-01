@@ -11,7 +11,7 @@ import {
   type WorkspaceInventoryEntry,
 } from "~/process/resolve";
 import { readStatus, type WorkspaceStatus } from "~/process/status";
-import { workspaceState } from "~/state/workspace";
+import { workspaceStorage } from "~/storage/workspace";
 
 type WorkspacesArgs =
   | { readonly action: "list" }
@@ -21,7 +21,7 @@ function findWorkspaceInReport(
   workspaces: readonly WorkspaceStatus[],
   selector: string,
   cwd: string,
-  stateRoot: string
+  rootDir: string
 ): WorkspaceStatus {
   const inventory: WorkspaceInventoryEntry[] = workspaces.map((workspace) => ({
     config: workspace.config,
@@ -32,8 +32,8 @@ function findWorkspaceInReport(
   }));
   const resolved = resolveWorkspace(inventory, {
     cwd,
+    rootDir,
     selector,
-    stateRoot,
   });
   if (!resolved.ok) {
     if (resolved.error.code === "ambiguous_workspace") {
@@ -90,14 +90,14 @@ export const workspacesCommand = defineCommand({
     throw new UsageError("workspaces takes list or get <id|dir>");
   },
   async run(ctx, args) {
-    const stateRoot = resolve(ctx.flags.state);
-    const report = await readStatus(stateRoot);
+    const rootDir = resolve(ctx.flags.rootDir);
+    const report = await readStatus(rootDir);
     if (args.action === "get") {
       const found = findWorkspaceInReport(
         report.workspaces,
         args.id,
         ctx.flags.directory,
-        stateRoot
+        rootDir
       );
       ctx.output(found, (value) => workspaceLines(value).join("\n"));
       return;
@@ -107,16 +107,16 @@ export const workspacesCommand = defineCommand({
       ctx.flags.directory,
       {
         ...(ctx.flags.sourceExplicit ? { exactSource: true } : {}),
-        stateRoot,
+        rootDir,
       }
     );
-    const here = workspaceState(stateRoot, placed.root).id;
+    const here = workspaceStorage(rootDir, placed.root).id;
     if (ctx.interactive && !ctx.flags.json) {
       const [{ showStatus }, { applyTheme }] = await Promise.all([
         import("~/tui/views/status"),
         import("~/tui/theme"),
       ]);
-      applyTheme(loadSettings(settingsPath(ctx.flags.state)).settings.theme);
+      applyTheme(loadSettings(settingsPath(ctx.flags.rootDir)).settings.theme);
       await showStatus({ here, report });
       return;
     }

@@ -7,7 +7,7 @@ import type { MarblesDatabase } from "~/database/open";
 import { initializeDatabase } from "~/database/open";
 import { marblesEventReceivers, marblesEvents } from "~/database/tables";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 import type { MarblesEvent, MarblesEventData } from "~/lib/events/source";
 
 interface StoredEventSummary {
@@ -33,7 +33,7 @@ export interface TestMachine {
 
 export async function testMachine(): Promise<TestMachine> {
   const root = mkdtempSync(join(tmpdir(), "marbles-machine-"));
-  const database = await initializeDatabase(stateDatabase(root));
+  const database = await initializeDatabase(databasePath(root));
   const deliveries = async (
     state: string,
     source?: string

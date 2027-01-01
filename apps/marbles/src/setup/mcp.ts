@@ -24,7 +24,7 @@ import type {
   McpTargetState,
   SetupScope,
 } from "~/setup/types";
-import { isRecord } from "~/state/json";
+import { isRecord } from "~/storage/json";
 
 export const MARBLES_MCP_SERVER = {
   args: ["mcp"],

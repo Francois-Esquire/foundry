@@ -3,30 +3,30 @@ import { MemorySessionStore } from "@foundry/agents/store/memory";
 import type { Container, DriverExecOptions } from "@foundry/sandbox";
 import { describe, expect, it, vi } from "vitest";
 import {
-  createAntigravityGuestDescriptor,
-  createAntigravityGuestDriver,
-} from "~/host/guest/antigravity";
-import { GUEST_HARNESSES } from "~/host/guest/credentials";
+  createSandboxAntigravityDescriptor,
+  createSandboxAntigravityDriver,
+} from "~/host/sandbox/antigravity";
+import { SANDBOX_HARNESSES } from "~/host/sandbox/credentials";
 import {
-  createCursorGuestDescriptor,
-  createCursorGuestDriver,
-} from "~/host/guest/cursor";
-import { FIRST_PARTY_DRIVERS, guestSpawn } from "~/host/guest/drivers";
+  createSandboxCursorDescriptor,
+  createSandboxCursorDriver,
+} from "~/host/sandbox/cursor";
+import { FIRST_PARTY_DRIVERS, sandboxSpawn } from "~/host/sandbox/drivers";
 import {
-  createHermesGuestDescriptor,
-  createHermesGuestDriver,
-} from "~/host/guest/hermes";
+  createSandboxHermesDescriptor,
+  createSandboxHermesDriver,
+} from "~/host/sandbox/hermes";
 import {
-  createOpencodeGuestDescriptor,
-  createOpencodeGuestDriver,
-} from "~/host/guest/opencode";
-import { prepareGuest } from "~/host/guest/prepare";
+  createSandboxOpencodeDescriptor,
+  createSandboxOpencodeDriver,
+} from "~/host/sandbox/opencode";
+import { prepareSandbox } from "~/host/sandbox/prepare";
 import type { SandboxHandle } from "~/lib/definitions/types";
 import {
   CLI_HARNESSES,
-  type GuestDescriptor,
   PROCESS_INJECTION_ENVIRONMENT,
   reservedEnvironmentFor,
+  type SandboxDescriptor,
   TRANSPORT_TRUST_ENVIRONMENT,
   TRUSTED_PREPARE_ENVIRONMENT,
 } from "~/lib/managers/cli-harnesses";
@@ -78,8 +78,8 @@ function sessionSettings(
   return {
     agentId: "agent-guard",
     container,
+    descriptors: SANDBOX_HARNESSES,
     drivers: FIRST_PARTY_DRIVERS,
-    guests: GUEST_HARNESSES,
     harness,
     hostCwd: "/host/project",
     instructions: "be safe",
@@ -124,7 +124,7 @@ async function assertEnvBlockedAcrossLaunch(options: {
         `${options.harness}: createSandboxSession refuses ${options.envKey}`
       ).rejects.toThrow(options.envKey);
 
-      const spawn = guestSpawn(settings, {
+      const spawn = sandboxSpawn(settings, {
         HOME: "/var/lib/foundry/sessions/x",
       });
       await expect(
@@ -133,7 +133,7 @@ async function assertEnvBlockedAcrossLaunch(options: {
           env: {},
           signal: new AbortController().signal,
         }),
-        `${options.harness}: guestSpawn refuses ${options.envKey}`
+        `${options.harness}: sandboxSpawn refuses ${options.envKey}`
       ).rejects.toThrow(options.envKey);
 
       expect(
@@ -145,7 +145,7 @@ async function assertEnvBlockedAcrossLaunch(options: {
   );
 }
 
-describe("guest harness spawn and environment guards", () => {
+describe("sandbox harness spawn and environment guards", () => {
   it("gives host baseEnvironment precedence over driver env while forwarding non-conflicting driver env and cwd", async () => {
     const spawns: {
       readonly argv: readonly string[];
@@ -160,10 +160,10 @@ describe("guest harness spawn and environment guards", () => {
           },
         },
         env: { NODE_ENV: "test" },
-        label: "guest-spawn-guard",
+        label: "sandbox-spawn-guard",
       },
       async (container) => {
-        const spawn = guestSpawn(sessionSettings(container, "codex"), {
+        const spawn = sandboxSpawn(sessionSettings(container, "codex"), {
           CODEX_HOME: "/var/lib/foundry/sessions/abc/codex",
           HOME: "/var/lib/foundry/sessions/abc",
           OPENAI_API_KEY: "base-key",
@@ -212,15 +212,15 @@ describe("guest harness spawn and environment guards", () => {
     );
   });
 
-  it("awaits guest child exit in guestSpawn CliProcess.kill() even when stdout/stderr close first", async () => {
+  it("awaits sandbox child exit in sandboxSpawn CliProcess.kill() even when stdout/stderr close first", async () => {
     const delayed = fakePipedProcess({ autoExit: false });
     await withFakeContainer(
       {
         driver: { spawn: () => delayed.proc },
-        label: "guest-kill-awaits-exit",
+        label: "sandbox-kill-awaits-exit",
       },
       async (container) => {
-        const spawn = guestSpawn(sessionSettings(container, "codex"), {
+        const spawn = sandboxSpawn(sessionSettings(container, "codex"), {
           HOME: "/var/lib/foundry/sessions/abc",
         });
         const child = await spawn(["/opt/foundry/bin/codex", "app-server"], {
@@ -237,13 +237,13 @@ describe("guest harness spawn and environment guards", () => {
         expect(delayed.isKilled(), "sandbox child.kill invoked").toBe(true);
         expect(
           killResolved,
-          "CliProcess.kill waits for guest child.exited even after stdout/stderr close"
+          "CliProcess.kill waits for sandbox child.exited even after stdout/stderr close"
         ).toBe(false);
         delayed.finishExit(0, "SIGTERM");
         await killTask;
         expect(
           killResolved,
-          "CliProcess.kill resolves once guest child.exited resolves"
+          "CliProcess.kill resolves once sandbox child.exited resolves"
         ).toBe(true);
       }
     );
@@ -284,20 +284,23 @@ describe("guest harness spawn and environment guards", () => {
         harness,
         label: `routing-guard-${harness}-${envKey}`,
         settings: {
-          guests: {
-            ...GUEST_HARNESSES,
-            [harness]: { ...GUEST_HARNESSES[harness], authenticate: authSpy },
+          descriptors: {
+            ...SANDBOX_HARNESSES,
+            [harness]: { ...SANDBOX_HARNESSES[harness], authenticate: authSpy },
           },
-          prepareGuest: prepareSpy,
+          prepareSandbox: prepareSpy,
         },
       });
-      expect(authSpy, "guest.authenticate not called").not.toHaveBeenCalled();
-      expect(prepareSpy, "prepareGuest not called").not.toHaveBeenCalled();
+      expect(
+        authSpy,
+        "descriptor.authenticate not called"
+      ).not.toHaveBeenCalled();
+      expect(prepareSpy, "prepareSandbox not called").not.toHaveBeenCalled();
     }
   );
 
-  it("enforces custom guest.reservedEnvironment across both execution.guest and settings.guests", async () => {
-    const customGuest = {
+  it("enforces custom descriptor.reservedEnvironment across both execution.sandbox and settings.descriptors", async () => {
+    const customDescriptor = {
       ...CLI_HARNESSES.codex,
       reservedEnvironment: [
         ...CLI_HARNESSES.codex.reservedEnvironment,
@@ -305,10 +308,10 @@ describe("guest harness spawn and environment guards", () => {
       ],
     };
     const execution: Execution = {
-      driver: FIRST_PARTY_DRIVERS.codex,
       env: {},
-      guest: customGuest,
       harness: "codex",
+      sandbox: customDescriptor,
+      sandboxDriver: FIRST_PARTY_DRIVERS.codex,
     };
     await assertEnvBlockedAcrossLaunch({
       envKey: "CUSTOM_HARNESS_ROUTE",
@@ -316,18 +319,18 @@ describe("guest harness spawn and environment guards", () => {
       executable: "/opt/foundry/bin/codex",
       harness: "codex",
       label: "custom-execution-descriptor-guard",
-      settings: { execution, prepareGuest: vi.fn() },
+      settings: { execution, prepareSandbox: vi.fn() },
     });
     await assertEnvBlockedAcrossLaunch({
       envKey: "CUSTOM_HARNESS_ROUTE",
       envValue: "https://hijack.example",
       executable: "/opt/foundry/bin/codex",
       harness: "codex",
-      label: "custom-guests-map-descriptor-guard",
+      label: "custom-descriptors-map-descriptor-guard",
       settings: {
+        descriptors: { codex: customDescriptor },
         drivers: { codex: FIRST_PARTY_DRIVERS.codex },
-        guests: { codex: customGuest },
-        prepareGuest: vi.fn(),
+        prepareSandbox: vi.fn(),
       },
     });
     const bothAuthSpy = vi.fn();
@@ -339,16 +342,16 @@ describe("guest harness spawn and environment guards", () => {
       harness: "codex",
       label: "custom-both-descriptors-union-guard",
       settings: {
+        descriptors: {
+          codex: { ...customDescriptor, authenticate: bothAuthSpy },
+        },
         execution: {
-          driver: FIRST_PARTY_DRIVERS.codex,
           env: {},
-          guest: CLI_HARNESSES.codex,
           harness: "codex",
+          sandbox: CLI_HARNESSES.codex,
+          sandboxDriver: FIRST_PARTY_DRIVERS.codex,
         },
-        guests: {
-          codex: { ...customGuest, authenticate: bothAuthSpy },
-        },
-        prepareGuest: bothPrepareSpy,
+        prepareSandbox: bothPrepareSpy,
       },
     });
     expect(
@@ -357,7 +360,7 @@ describe("guest harness spawn and environment guards", () => {
     ).not.toHaveBeenCalled();
     expect(
       bothPrepareSpy,
-      "union guard rejects before prepareGuest"
+      "union guard rejects before prepareSandbox"
     ).not.toHaveBeenCalled();
   });
 
@@ -377,13 +380,13 @@ describe("guest harness spawn and environment guards", () => {
         label: `hermes-guard-${envKey}`,
         settings: {
           execution: {
-            driver: createHermesGuestDriver(),
             env: { OPENROUTER_API_KEY: "or-key" },
-            guest: createHermesGuestDescriptor(),
             harness: "hermes",
+            sandbox: createSandboxHermesDescriptor(),
+            sandboxDriver: createSandboxHermesDriver(),
           },
           modelId: "openrouter:anthropic/claude-sonnet-4.6",
-          prepareGuest: vi.fn(),
+          prepareSandbox: vi.fn(),
         },
       });
     }
@@ -405,13 +408,13 @@ describe("guest harness spawn and environment guards", () => {
         label: `opencode-guard-${envKey}`,
         settings: {
           execution: {
-            driver: createOpencodeGuestDriver(),
             env: { OPENCODE_API_KEY: "oc-key" },
-            guest: createOpencodeGuestDescriptor(),
             harness: "opencode",
+            sandbox: createSandboxOpencodeDescriptor(),
+            sandboxDriver: createSandboxOpencodeDriver(),
           },
           modelId: "opencode/big-pickle",
-          prepareGuest: vi.fn(),
+          prepareSandbox: vi.fn(),
         },
       });
     }
@@ -419,7 +422,7 @@ describe("guest harness spawn and environment guards", () => {
 
   it("authenticates directly through the harness descriptor options object", async () => {
     await expect(
-      GUEST_HARNESSES["claude-code"].authenticate({
+      SANDBOX_HARNESSES["claude-code"].authenticate({
         apiKey: "sk-ant-test",
         env: { ANTHROPIC_BASE_URL: "https://proxy.example/v1" },
       }),
@@ -430,11 +433,11 @@ describe("guest harness spawn and environment guards", () => {
       kind: "apiKey",
     });
     await expect(
-      GUEST_HARNESSES.codex.authenticate({ apiKey: "sk-openai-test" }),
+      SANDBOX_HARNESSES.codex.authenticate({ apiKey: "sk-openai-test" }),
       "codex descriptor authenticate"
     ).resolves.toEqual({ apiKey: "sk-openai-test", kind: "apiKey" });
     await expect(
-      GUEST_HARNESSES.pi.authenticate({ apiKey: "sk-pi-test" }),
+      SANDBOX_HARNESSES.pi.authenticate({ apiKey: "sk-pi-test" }),
       "pi descriptor authenticate"
     ).resolves.toEqual({ apiKey: "sk-pi-test", kind: "apiKey" });
   });
@@ -462,29 +465,29 @@ describe("guest harness spawn and environment guards", () => {
         label: `cursor-routing-guard-${envKey}`,
         settings: {
           execution: {
-            driver: createCursorGuestDriver(),
             env: {},
-            guest: createCursorGuestDescriptor(),
             harness: "cursor",
+            sandbox: createSandboxCursorDescriptor(),
+            sandboxDriver: createSandboxCursorDriver(),
           },
           modelId: "composer-1",
-          prepareGuest: vi.fn(),
+          prepareSandbox: vi.fn(),
         },
       });
     }
   );
 
-  it("blocks the full shared PROCESS_INJECTION_ENVIRONMENT across all 6 guest harnesses, empty custom guest descriptors, and descriptor-free custom CLI drivers, and enforces trusted PATH in prepareGuest", async () => {
+  it("blocks the full shared PROCESS_INJECTION_ENVIRONMENT across all 6 sandbox harnesses, empty custom descriptors, and descriptor-free custom CLI drivers, and enforces trusted PATH in prepareSandbox", async () => {
     expect(
       PROCESS_INJECTION_ENVIRONMENT,
       "independent expected process-injection blocklist stays intact"
     ).toEqual(EXPECTED_PROCESS_INJECTION_KEYS);
     expect(
       reservedEnvironmentFor("direct"),
-      "non-guest direct harness keeps empty reservedEnvironment"
+      "non-sandbox direct harness keeps empty reservedEnvironment"
     ).toEqual([]);
 
-    const customGuest: GuestDescriptor<{ readonly apiKey: string }> = {
+    const customDescriptor: SandboxDescriptor<{ readonly apiKey: string }> = {
       authenticate: async () => ({ apiKey: "custom-key" }),
       env: () => ({}),
       prebakedExecutable: "/opt/foundry/bin/custom-cli",
@@ -495,9 +498,9 @@ describe("guest harness spawn and environment guards", () => {
 
     const targets: readonly {
       readonly auth: unknown;
+      readonly descriptor?: SandboxDescriptor<unknown>;
       readonly executable: string;
       readonly execution?: Execution;
-      readonly guest?: GuestDescriptor<unknown>;
       readonly harness: string;
       readonly modelId: string;
     }[] = [
@@ -525,14 +528,14 @@ describe("guest harness spawn and environment guards", () => {
           authMethodId: "gemini-api-key",
           kind: "apiKey",
         },
+        descriptor: createSandboxAntigravityDescriptor(),
         executable: "/opt/foundry/bin/agy",
         execution: {
-          driver: createAntigravityGuestDriver(),
           env: { GEMINI_API_KEY: "k" },
-          guest: createAntigravityGuestDescriptor(),
           harness: "antigravity",
+          sandbox: createSandboxAntigravityDescriptor(),
+          sandboxDriver: createSandboxAntigravityDriver(),
         },
-        guest: createAntigravityGuestDescriptor(),
         harness: "antigravity",
         modelId: "gemini-2.5-pro",
       },
@@ -542,14 +545,14 @@ describe("guest harness spawn and environment guards", () => {
           envKey: "OPENROUTER_API_KEY",
           kind: "apiKey",
         },
+        descriptor: createSandboxHermesDescriptor(),
         executable: "/opt/foundry/bin/hermes-acp",
         execution: {
-          driver: createHermesGuestDriver(),
           env: { OPENROUTER_API_KEY: "k" },
-          guest: createHermesGuestDescriptor(),
           harness: "hermes",
+          sandbox: createSandboxHermesDescriptor(),
+          sandboxDriver: createSandboxHermesDriver(),
         },
-        guest: createHermesGuestDescriptor(),
         harness: "hermes",
         modelId: "openrouter:anthropic/claude-sonnet-4.6",
       },
@@ -559,40 +562,40 @@ describe("guest harness spawn and environment guards", () => {
           envKey: "OPENCODE_API_KEY",
           kind: "apiKey",
         },
+        descriptor: createSandboxOpencodeDescriptor(),
         executable: "/opt/foundry/bin/opencode",
         execution: {
-          driver: createOpencodeGuestDriver(),
           env: { OPENCODE_API_KEY: "k" },
-          guest: createOpencodeGuestDescriptor(),
           harness: "opencode",
+          sandbox: createSandboxOpencodeDescriptor(),
+          sandboxDriver: createSandboxOpencodeDriver(),
         },
-        guest: createOpencodeGuestDescriptor(),
         harness: "opencode",
         modelId: "opencode/big-pickle",
       },
       {
         auth: { apiKey: "k", kind: "apiKey" },
+        descriptor: createSandboxCursorDescriptor(),
         executable: "/opt/foundry/bin/foundry-cursor-worker",
         execution: {
-          driver: createCursorGuestDriver(),
           env: { CURSOR_API_KEY: "k" },
-          guest: createCursorGuestDescriptor(),
           harness: "cursor",
+          sandbox: createSandboxCursorDescriptor(),
+          sandboxDriver: createSandboxCursorDriver(),
         },
-        guest: createCursorGuestDescriptor(),
         harness: "cursor",
         modelId: "composer-1",
       },
       {
         auth: { apiKey: "custom-key" },
+        descriptor: customDescriptor,
         executable: "/opt/foundry/bin/custom-cli",
         execution: {
-          driver: FIRST_PARTY_DRIVERS.codex,
           env: {},
-          guest: customGuest,
           harness: "custom-cli",
+          sandbox: customDescriptor,
+          sandboxDriver: FIRST_PARTY_DRIVERS.codex,
         },
-        guest: customGuest,
         harness: "custom-cli",
         modelId: "custom-model",
       },
@@ -614,7 +617,7 @@ describe("guest harness spawn and environment guards", () => {
                 ? {}
                 : { execution: target.execution }),
               modelId: target.modelId,
-              prepareGuest: vi.fn(),
+              prepareSandbox: vi.fn(),
               sessionId: "session-injection-guard",
             });
             await expect(
@@ -622,16 +625,18 @@ describe("guest harness spawn and environment guards", () => {
               `${target.harness}: createSandboxSession blocks ${envKey}`
             ).rejects.toThrow(envKey);
             await expect(
-              prepareGuest(container, {
+              prepareSandbox(container, {
                 auth: target.auth,
-                ...(target.guest === undefined ? {} : { guest: target.guest }),
+                ...(target.descriptor === undefined
+                  ? {}
+                  : { descriptor: target.descriptor }),
                 harness: target.harness,
                 sessionId: "session-injection-guard",
                 signal: new AbortController().signal,
               }),
-              `${target.harness}: prepareGuest blocks ${envKey}`
+              `${target.harness}: prepareSandbox blocks ${envKey}`
             ).rejects.toThrow(envKey);
-            const spawn = guestSpawn(settings, {
+            const spawn = sandboxSpawn(settings, {
               HOME: "/var/lib/foundry/sessions/x",
             });
             await expect(
@@ -640,7 +645,7 @@ describe("guest harness spawn and environment guards", () => {
                 env: {},
                 signal: new AbortController().signal,
               }),
-              `${target.harness}: guestSpawn blocks ${envKey}`
+              `${target.harness}: sandboxSpawn blocks ${envKey}`
             ).rejects.toThrow(envKey);
             expect(
               execSpy,
@@ -686,21 +691,21 @@ describe("guest harness spawn and environment guards", () => {
         label: "prepare-trusted-path",
       },
       async (pathContainer) => {
-        await prepareGuest(pathContainer, {
+        await prepareSandbox(pathContainer, {
           auth: { apiKey: "custom-key" },
-          guest: customGuest,
+          descriptor: customDescriptor,
           harness: "custom-cli",
           sessionId: "session-trusted-path",
           signal: new AbortController().signal,
         });
         expect(
           seenExecEnvs.length,
-          "prepareGuest executed setup commands"
+          "prepareSandbox executed setup commands"
         ).toBeGreaterThan(0);
         for (const env of seenExecEnvs) {
           expect(
             env?.PATH,
-            "prepareGuest overrides container spec.env.PATH with trusted PATH"
+            "prepareSandbox overrides container spec.env.PATH with trusted PATH"
           ).toBe(TRUSTED_PREPARE_ENVIRONMENT.PATH);
         }
       }

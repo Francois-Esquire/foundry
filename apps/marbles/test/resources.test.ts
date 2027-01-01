@@ -28,9 +28,9 @@ import { DatabaseSessionStore } from "~/database/sessions";
 import { workspaceStores } from "~/database/stores";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
 import { WorkspaceRegistry } from "~/database/workspaces";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 import { readStatus } from "~/process/status";
-import { workspaceState } from "~/state/workspace";
+import { workspaceStorage } from "~/storage/workspace";
 import { putRun } from "./helpers/queue-runs";
 import { seedWorkspace } from "./helpers/registry";
 import { seedRuns } from "./helpers/stored-runs";
@@ -70,7 +70,7 @@ async function machine() {
       root: `/repo/${id}`,
     });
   }
-  const opened = await initializeDatabase(stateDatabase(state));
+  const opened = await initializeDatabase(databasePath(state));
   const { database } = opened;
   const ws1 = workspaceStores(database, "ws1");
   const ws2 = workspaceStores(database, "ws2");
@@ -206,7 +206,7 @@ describe("the resource views", () => {
 
   it("keeps the original session and its attribution when another workspace tries to reuse its ID", async () => {
     const { state } = await machine();
-    const opened = await initializeDatabase(stateDatabase(state));
+    const opened = await initializeDatabase(databasePath(state));
     try {
       const second = new Sessions({
         store: new DatabaseSessionStore({
@@ -228,7 +228,7 @@ describe("the resource views", () => {
 
   it("resolves the same ID independently for two resource kinds", async () => {
     const { state } = await machine();
-    const opened = await initializeDatabase(stateDatabase(state));
+    const opened = await initializeDatabase(databasePath(state));
     try {
       const { database } = opened;
       await new Sessions({
@@ -309,7 +309,7 @@ describe("the resource views", () => {
 
   it("read sessions and their tallies in a batch per owner", async () => {
     const { state } = await machine();
-    const opened = await initializeDatabase(stateDatabase(state));
+    const opened = await initializeDatabase(databasePath(state));
     try {
       const { database } = opened;
       const sessions = new Sessions({
@@ -354,7 +354,7 @@ describe("the resource views", () => {
   it("catches up offline task create, repeated edits, and deletion without replaying callbacks to a new observer", async () => {
     const state = temporaryDirectory("marbles-catchup-task-");
     const root = temporaryDirectory("marbles-catchup-repo-");
-    const workspace = workspaceState(state, root);
+    const workspace = workspaceStorage(state, root);
     await seedWorkspace(state, {
       config: null,
       firstSeen: SEEN,
@@ -416,10 +416,10 @@ describe("the resource views", () => {
     ]);
     const engine = createEngine({
       catalog,
+      dataDir: state,
       print: () => undefined,
       providers: [],
       root: workspace.root,
-      stateDir: state,
       workspaceId: workspace.id,
     });
     try {
@@ -439,7 +439,7 @@ describe("the resource views", () => {
 
   it("allows duplicate display names, rejects duplicate explicit session IDs, and allows cross-kind ID reuse", async () => {
     const state = temporaryDirectory("marbles-identity-");
-    const opened = await initializeDatabase(stateDatabase(state));
+    const opened = await initializeDatabase(databasePath(state));
     try {
       const { database } = opened;
       const ws1Sessions = new Sessions({
@@ -502,9 +502,9 @@ describe("the resource views", () => {
     const state = temporaryDirectory("marbles-catchup-all-");
     const root1 = temporaryDirectory("marbles-catchup-ws1-");
     const root2 = temporaryDirectory("marbles-catchup-ws2-");
-    const ws1 = workspaceState(state, root1);
-    const ws2 = workspaceState(state, root2);
-    const opened = await initializeDatabase(stateDatabase(state));
+    const ws1 = workspaceStorage(state, root1);
+    const ws2 = workspaceStorage(state, root2);
+    const opened = await initializeDatabase(databasePath(state));
     try {
       const { database } = opened;
       const registry = new WorkspaceRegistry({ database });
@@ -873,7 +873,7 @@ describe("the resource views", () => {
 
   it("defers resource-change notifications until commit and suppresses them on rollback or savepoint rollback", async () => {
     const state = temporaryDirectory("marbles-commit-effects-");
-    const opened = await initializeDatabase(stateDatabase(state));
+    const opened = await initializeDatabase(databasePath(state));
     const events: string[] = [];
     const seenInsideListener: number[] = [];
     const unsubscribe = onResourceChange((workspaceId) => {
@@ -914,7 +914,7 @@ describe("the resource views", () => {
 
       const outerTxProj = join(state, "outer-tx-proj");
       mkdirSync(outerTxProj, { recursive: true });
-      const outerTxWs = workspaceState(state, outerTxProj);
+      const outerTxWs = workspaceStorage(state, outerTxProj);
       await expect(
         database.transaction(async (tx) => {
           await new WorkspaceRegistry({ database: tx }).touch(outerTxWs, null, {
@@ -953,7 +953,7 @@ describe("the resource views", () => {
       const registry = new WorkspaceRegistry({ database });
       const proj = join(state, "proj");
       mkdirSync(proj, { recursive: true });
-      const ws = workspaceState(state, proj);
+      const ws = workspaceStorage(state, proj);
       let readVisible = false;
       const checkRead = onResourceChange((workspaceId) => {
         if (workspaceId === ws.id) {

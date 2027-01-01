@@ -72,7 +72,7 @@ async function failures(closing: Promise<void>): Promise<string[]> {
 it("reports the records' cleanup and the handle's close when both fail", async () => {
   failingClose(DatabaseWorkspaceRecords.prototype, "records cleanup failed");
   const records = openWorkspaceRecords({
-    state: scratch(),
+    rootDir: scratch(),
     workspaceId: "records",
   });
   await records.claimDelivery();
@@ -113,8 +113,8 @@ it("reports the last store's cleanup and the handle's close when the last claim 
   const root = scratch();
   const kept = withWorkspaceDatabase({
     ...testInstances({ root }),
+    dataDir: join(root, "state"),
     root,
-    state: join(root, "state"),
     workspaceId: "last-claim",
   });
   const { options } = kept;

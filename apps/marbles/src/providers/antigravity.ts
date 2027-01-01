@@ -9,15 +9,15 @@ import { antigravity as antigravityDialect } from "@foundry/prompts/providers/an
 import { antigravity as antigravityUsage } from "@foundry/usage/providers/antigravity";
 import { z } from "zod";
 import {
-  createAntigravityGuestDescriptor,
-  createAntigravityGuestDriver,
-} from "~/host/guest/antigravity";
-import {
   createLocalAntigravityDriver,
   createLocalAntigravityTextGenerator,
   prepareLocalAntigravityLaunch,
   resolveLocalAntigravityAccount,
 } from "~/host/local/antigravity";
+import {
+  createSandboxAntigravityDescriptor,
+  createSandboxAntigravityDriver,
+} from "~/host/sandbox/antigravity";
 import { DEFAULT_PROVIDER } from "~/lib/definitions/handles";
 import { configurableProvider } from "~/lib/providers/plugins";
 import {
@@ -110,15 +110,7 @@ export const antigravity = configurableProvider<AntigravitySettings>(
             ? { apiKey: account.apiKey }
             : {}),
           ...(path === null ? {} : { bin: path }),
-          driver: createAntigravityGuestDriver(
-            settings.thoughtLevel === undefined
-              ? {}
-              : { thoughtLevel: settings.thoughtLevel }
-          ),
           env: account.env,
-          guest: createAntigravityGuestDescriptor(
-            settings.auth === undefined ? {} : { authMethod: settings.auth }
-          ),
           harness: "antigravity",
           localDriver: createLocalAntigravityDriver({
             authMethod: account.authMethod,
@@ -130,6 +122,14 @@ export const antigravity = configurableProvider<AntigravitySettings>(
               ? {}
               : { thoughtLevel: settings.thoughtLevel }),
           }),
+          sandbox: createSandboxAntigravityDescriptor(
+            settings.auth === undefined ? {} : { authMethod: settings.auth }
+          ),
+          sandboxDriver: createSandboxAntigravityDriver(
+            settings.thoughtLevel === undefined
+              ? {}
+              : { thoughtLevel: settings.thoughtLevel }
+          ),
         },
         provider,
         textGenerator,

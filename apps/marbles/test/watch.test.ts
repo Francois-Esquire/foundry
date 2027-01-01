@@ -11,9 +11,9 @@ import { Catalog } from "~/authoring/catalog";
 import { run } from "~/authoring/run";
 import { watchRun } from "~/cli/watch";
 import { initializeDatabase } from "~/database/open";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 import { type OutputRecord, RunOutputError } from "~/lib/runs/output";
-import { type RunHolding, RunOutput, readRunOutput } from "~/state/output";
+import { type RunHolding, RunOutput, readRunOutput } from "~/storage/output";
 import { BackgroundRuns } from "~/workspace/background-runs";
 import { cliArgs } from "./helpers/cli";
 import { testEngine } from "./helpers/engine";
@@ -49,8 +49,8 @@ it("uses real engine run IDs for agents and exposes their output to a separate C
   const root = await mkdtemp(join(tmpdir(), "marbles-watch-agent-"));
   const home = testHome();
   const engine = testEngine({
+    dataDir: home.layout.rootDir,
     reply: () => "agent answer 🌿",
-    state: home.layout.state,
   });
   const runs = new BackgroundRuns(engine, new Catalog());
   await engine.start();
@@ -84,7 +84,7 @@ it("uses real engine run IDs for agents and exposes their output to a separate C
 
 it("records workflow stream output including the last chunk before completion", async () => {
   const root = await mkdtemp(join(tmpdir(), "marbles-watch-workflow-"));
-  const engine = testEngine({ state: root });
+  const engine = testEngine({ dataDir: root });
   engine.define({
     fn: () => {
       for (let index = 0; index < 100; index += 1) {
@@ -128,7 +128,7 @@ it.each(["failed", "cancelled"] as const)(
   "keeps watched output and durable execution status aligned when a workflow is %s",
   async (status) => {
     const root = await mkdtemp(join(tmpdir(), "marbles-watch-terminal-"));
-    const engine = testEngine({ state: root });
+    const engine = testEngine({ dataDir: root });
     const { promise: entered, resolve: enter } = Promise.withResolvers<void>();
     engine.define({
       fn: async () => {
@@ -250,7 +250,7 @@ async function storedRun(
   root: string,
   record: Pick<SeededRun, "owner" | "status"> & Partial<SeededRun>
 ) {
-  const opened = await initializeDatabase(stateDatabase(root));
+  const opened = await initializeDatabase(databasePath(root));
   await seedExecution(
     { database: opened.database, scope: "workspace" },
     {

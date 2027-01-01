@@ -535,8 +535,16 @@ it.each(["running", "suspended"] as const)(
       }
       return "done";
     });
-    const owner = testEngine({ askable: true, collect: [peerKeyed], state });
-    const peer = testEngine({ askable: true, collect: [peerKeyed], state });
+    const owner = testEngine({
+      askable: true,
+      collect: [peerKeyed],
+      dataDir: state,
+    });
+    const peer = testEngine({
+      askable: true,
+      collect: [peerKeyed],
+      dataDir: state,
+    });
     const ownJobs = new BackgroundRuns(owner, new Catalog());
     const peerJobs = new BackgroundRuns(peer, new Catalog());
     try {
@@ -703,8 +711,8 @@ it("preserves queued agent name and session after cancellation and rehosting", a
   });
   try {
     const first = testEngine({
+      dataDir: state,
       pools: { default: 1 },
-      state,
     });
     engines.push(first);
     first.define({ fn: () => promise, kind: "step", name: "blocking" });
@@ -752,7 +760,7 @@ it("preserves queued agent name and session after cancellation and rehosting", a
       id: completedId,
     });
 
-    const second = testEngine({ state });
+    const second = testEngine({ dataDir: state });
     engines.push(second);
     second.define({ fn: () => "ok", kind: "step", name: "blocking" });
     const secondRuns = new BackgroundRuns(second, catalog);

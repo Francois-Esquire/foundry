@@ -212,6 +212,7 @@ describe("ambient run, feed, workflow.results, and collapsed domain resources", 
     const records = machine.records(state);
     const engine = await startEngine({
       catalog,
+      dataDir: state,
       print: (line) => logs.push(line),
       records,
       reply: ({ prompt }) => `ok:${prompt}`,
@@ -221,7 +222,6 @@ describe("ambient run, feed, workflow.results, and collapsed domain resources", 
         database: machine.database.database,
         scope: basename(state),
       }),
-      state,
       workspaceId: "ambient-test",
     });
     engines.push(engine);

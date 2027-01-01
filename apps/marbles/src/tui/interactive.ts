@@ -47,7 +47,7 @@ export async function runInteractive(args: GlobalFlags): Promise<void> {
   const snapshot = await inspectSetup({
     config: args.config,
     directory: args.directory,
-    state: args.state,
+    rootDir: args.rootDir,
   });
   const terminal = await openDashboard(
     basename(snapshot.workspace.root),
@@ -82,7 +82,7 @@ interface LocalState {
 }
 
 function localState(args: GlobalFlags): LocalState {
-  let loaded = loadSettings(settingsPath(args.state));
+  let loaded = loadSettings(settingsPath(args.rootDir));
   let providers: readonly ProviderSettingSnapshot[] | undefined;
   applyTheme(loaded.settings.theme);
   const diagnostics = new Diagnostics();
@@ -91,7 +91,7 @@ function localState(args: GlobalFlags): LocalState {
   }
   const refreshProviders = async (): Promise<void> => {
     try {
-      providers = await loadProviderSettings({ state: args.state });
+      providers = await loadProviderSettings({ rootDir: args.rootDir });
     } catch (error) {
       diagnostics.add(
         `[settings] could not load providers: ${String(error)}`,
@@ -132,7 +132,7 @@ function localState(args: GlobalFlags): LocalState {
         try {
           const message = await applyProviderSettingAction({
             action: changes.providerAction,
-            state: args.state,
+            rootDir: args.rootDir,
           });
           diagnostics.add(`[settings] ${message}`);
         } finally {

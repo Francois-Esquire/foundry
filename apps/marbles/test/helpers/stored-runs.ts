@@ -7,7 +7,7 @@ import { type Occurrence, occurrenceId } from "@foundry/scheduling";
 import { makeSqliteScheduleStore } from "@foundry/scheduling/store/sqlite";
 import { openDatabase, readDatabase, readResourceView } from "~/database/open";
 import { DatabaseRunStore } from "~/database/runs";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 import { ownerOfRun } from "~/lib/executions/record";
 import { isRunId, readRun, runStoreEffect } from "~/lib/runs/records";
 import type { StoredScope } from "~/lib/runs/store";
@@ -26,7 +26,7 @@ export async function storedRun(
   scope = "test"
 ): Promise<StoredRunState | undefined> {
   const read = await readDatabase(
-    stateDatabase(state),
+    databasePath(state),
     async (database): Promise<StoredRunState | undefined> => {
       const workflows = makeSqliteQueueStore({ database, scope });
       const run = await readRun(workflows, runId);
@@ -63,7 +63,7 @@ export async function seedRuns(
   scope: string,
   runs: readonly SeededRun[]
 ): Promise<void> {
-  const opened = await openDatabase(stateDatabase(state));
+  const opened = await openDatabase(databasePath(state));
   if (opened === undefined) {
     throw new Error("no Marbles database to seed");
   }
@@ -151,7 +151,7 @@ export async function seedSchedules(
   scope: string,
   schedules: readonly SeededSchedule[]
 ): Promise<void> {
-  const opened = await openDatabase(stateDatabase(state));
+  const opened = await openDatabase(databasePath(state));
   if (opened === undefined) {
     throw new Error("no Marbles database to seed");
   }

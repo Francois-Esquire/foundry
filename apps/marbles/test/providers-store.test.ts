@@ -6,12 +6,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   initializeDatabase,
   type MarblesDatabase,
-  providerStoreForState,
+  providerStoreAt,
   readDatabase,
 } from "~/database/open";
 import { DatabaseProviderStore } from "~/database/providers";
 import { marblesProviderConfigurations } from "~/database/tables";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 import {
   identityKeyFrom,
   MemoryProviderStore,
@@ -41,7 +41,7 @@ function scratch(): string {
 }
 
 async function database(state = scratch()): Promise<MarblesDatabase> {
-  const opened = await initializeDatabase(stateDatabase(state));
+  const opened = await initializeDatabase(databasePath(state));
   handles.push(opened);
   return opened;
 }
@@ -146,7 +146,7 @@ describeProviderStore("the database provider store", async () => {
 });
 describeProviderStore(
   "the provider store a process without a handle uses",
-  () => Promise.resolve(providerStoreForState(scratch()))
+  () => Promise.resolve(providerStoreAt(scratch()))
 );
 
 describe("provider configuration in the Marbles database", () => {
@@ -193,7 +193,7 @@ describe("provider configuration in the Marbles database", () => {
     const state = scratch();
     (await database(state)).close();
     handles.length = 0;
-    const refusal = await readDatabase(stateDatabase(state), (read) =>
+    const refusal = await readDatabase(databasePath(state), (read) =>
       new DatabaseProviderStore({ database: read })
         .update(undefined, () => ({
           machine: {

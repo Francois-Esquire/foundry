@@ -939,8 +939,17 @@ describe("PR 2: permissions, approvals, and skill isolation", () => {
     const session = await createSandboxSession({
       agentId: "parent-agent",
       container: { env: {}, row: { nativeId: "native-1" } } as never,
+      descriptors: {
+        "claude-code": {
+          authenticate: () => Promise.resolve({ apiKey: "k", kind: "apiKey" }),
+          env: () => ({}),
+          provisioning: "prebaked",
+        } as never,
+      },
       execution: {
-        driver: ({ settings }) => ({
+        env: {},
+        harness: "claude-code",
+        sandboxDriver: ({ settings }) => ({
           capabilities: DRIVER_CAPS,
           id: "claude-code",
           run(run) {
@@ -998,15 +1007,6 @@ describe("PR 2: permissions, approvals, and skill isolation", () => {
             );
           },
         }),
-        env: {},
-        harness: "claude-code",
-      },
-      guests: {
-        "claude-code": {
-          authenticate: () => Promise.resolve({ apiKey: "k", kind: "apiKey" }),
-          env: () => ({}),
-          provisioning: "prebaked",
-        } as never,
       },
       harness: "claude-code",
       hostCwd: process.cwd(),
@@ -1018,7 +1018,7 @@ describe("PR 2: permissions, approvals, and skill isolation", () => {
         profile: { mode: "scheduled" },
         sandbox: {} as never,
       },
-      prepareGuest: () =>
+      prepareSandbox: () =>
         Promise.resolve({ environment: {}, executable: "claude" }),
       provider: "claude-code",
       sessionId: "sb-parent-1",

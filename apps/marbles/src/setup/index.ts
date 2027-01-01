@@ -15,7 +15,7 @@ import type {
   WorkspaceScaffoldResult,
 } from "~/setup/types";
 import { inspectWorkspaceSetup, scaffoldWorkspace } from "~/setup/workspace";
-import { workspaceAt } from "~/state/workspace";
+import { workspaceAt } from "~/storage/workspace";
 import type { SetupDraft } from "~/workspace/templates";
 
 export async function inspectSetup(
@@ -24,17 +24,17 @@ export async function inspectSetup(
   const workspace = await inspectWorkspaceSetup({
     config: options.config,
     directory: options.directory,
-    state: options.state,
+    rootDir: options.rootDir,
   });
   const providerWorkspace = workspaceAt(
-    options.state,
+    options.rootDir,
     workspace.workspaceId,
     workspace.root
   );
   const providers = await inspectProviderSetup({
     ...(options.env === undefined ? {} : { env: options.env }),
     ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
-    state: options.state,
+    rootDir: options.rootDir,
     workspace: providerWorkspace,
   });
   const mcp = inspectMcpSetup({
@@ -46,27 +46,27 @@ export async function inspectSetup(
     ...(options.homeDir === undefined ? {} : { homeDir: options.homeDir }),
     root: workspace.root,
   });
-  const path = settingsPath(options.state);
+  const path = settingsPath(options.rootDir);
   const loadedSettings = loadSettings(path);
 
   return {
     mcp,
     providers,
+    rootDir: options.rootDir,
     settingsPath: path,
     ...(loadedSettings.problem === undefined
       ? {}
       : { settingsProblem: loadedSettings.problem }),
     skills,
-    state: options.state,
     workspace,
   };
 }
 
 export function recordProviderSetupDismissed(
-  state: string,
+  rootDir: string,
   offerIds: readonly string[]
 ): void {
-  const path = settingsPath(state);
+  const path = settingsPath(rootDir);
   const loaded = loadSettings(path);
   const dismissedProviderOffers = [
     ...new Set([
@@ -145,7 +145,7 @@ export async function runNonInteractiveSetup(
     ? await inspectSetup(options)
     : initial;
   const providerWorkspace = workspaceAt(
-    options.state,
+    options.rootDir,
     postScaffold.workspace.workspaceId,
     postScaffold.workspace.root
   );
@@ -153,14 +153,14 @@ export async function runNonInteractiveSetup(
   const providers = await applyDetectedProviders({
     ...(options.env === undefined ? {} : { env: options.env }),
     ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
+    rootDir: options.rootDir,
     scope: providerScope,
-    state: options.state,
     workspace: providerWorkspace,
   });
 
   if (providers.added.length === 0 && !postScaffold.providers.setupComplete) {
     try {
-      recordProviderSetupDismissed(options.state, []);
+      recordProviderSetupDismissed(options.rootDir, []);
     } catch {
       // Non-fatal if settings file is unreadable; surfaced via snapshot.settingsProblem.
     }

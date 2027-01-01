@@ -11,19 +11,19 @@ import {
   holdingOf,
   readRunOutput,
   storedRun,
-} from "~/state/output";
+} from "~/storage/output";
 
 const QUEUED_POLL_MS = 250;
 
 async function queuedEnd(
-  state: string,
+  rootDir: string,
   runId: string,
   signal: AbortSignal | undefined,
   queued: () => void
 ): Promise<EndRecord | undefined> {
   let told = false;
   for (;;) {
-    const record = await storedRun(state, runId);
+    const record = await storedRun(rootDir, runId);
     if (
       record?.status === "queued" &&
       record.owner !== undefined &&
@@ -35,7 +35,7 @@ async function queuedEnd(
     }
     const holding = holdingOf(record);
     if (holding.kind === "settled") {
-      return hasRunOutput(state, runId) ? undefined : holding.end;
+      return hasRunOutput(rootDir, runId) ? undefined : holding.end;
     }
     if (record?.status !== "queued") {
       return;
@@ -49,7 +49,7 @@ async function queuedEnd(
 }
 
 export async function watchRun(
-  state: string,
+  rootDir: string,
   runId: string,
   {
     write,
@@ -64,7 +64,7 @@ export async function watchRun(
     write(`${text}\n`);
     newline = true;
   };
-  const ended = await queuedEnd(state, runId, signal, () =>
+  const ended = await queuedEnd(rootDir, runId, signal, () =>
     line(`[run] ${runId} waits in its queue`)
   );
   if (ended !== undefined) {
@@ -75,10 +75,10 @@ export async function watchRun(
     return ended.status;
   }
   for await (const record of readRunOutput(
-    state,
+    rootDir,
     runId,
     signal,
-    databaseRunHolder(state, runId)
+    databaseRunHolder(rootDir, runId)
   )) {
     if (record.type === "start") {
       line(`[run] ${runId} ${record.name} running`);

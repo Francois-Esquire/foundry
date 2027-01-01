@@ -67,7 +67,7 @@ describe("parseArgs", () => {
       config: "./.foundry/marbles",
       directory: process.cwd(),
       json: false,
-      state: join(foundryRoot(), "marbles"),
+      rootDir: join(foundryRoot(), "marbles"),
     });
   });
 

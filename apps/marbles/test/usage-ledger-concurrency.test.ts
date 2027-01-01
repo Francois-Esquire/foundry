@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import type { MarblesDatabase } from "~/database/open";
 import { initializeDatabase } from "~/database/open";
 import { DatabaseUsageStore } from "~/database/usage";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 import { UsageLedger } from "~/lib/usage";
 import { recordSpawned } from "~/process/spawned";
 import { directFact } from "./helpers/usage-store";
@@ -17,7 +17,7 @@ let database: MarblesDatabase;
 
 beforeEach(async () => {
   state = await mkdtemp(join(tmpdir(), "marbles-usage-concurrency-"));
-  database = await initializeDatabase(stateDatabase(state));
+  database = await initializeDatabase(databasePath(state));
 });
 
 afterEach(async () => {
@@ -66,7 +66,7 @@ function writer(id: number, barrier: string) {
       if (Date.now() > until) process.exit(2);
       await Bun.sleep(1);
     }
-    const opened = await openDatabase(${JSON.stringify(stateDatabase(state))});
+    const opened = await openDatabase(${JSON.stringify(databasePath(state))});
     const ledger = new UsageLedger(
       new DatabaseUsageStore({ database: opened.database, scope: "ws" })
     );

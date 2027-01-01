@@ -15,9 +15,9 @@ import type { SandboxPipedProcess } from "@foundry/sandbox";
 import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { codexSubscriptionTokens } from "~/host/guest/credentials";
-import { FIRST_PARTY_DRIVERS } from "~/host/guest/drivers";
 import { isolatedAccountDir, localSpawn } from "~/host/local/drivers";
+import { codexSubscriptionTokens } from "~/host/sandbox/credentials";
+import { FIRST_PARTY_DRIVERS } from "~/host/sandbox/drivers";
 import { layout as foundryLayout } from "~/layout";
 import { guardExecution } from "~/lib/providers/account";
 import { ProviderConfiguration } from "~/lib/providers/index";
@@ -33,7 +33,7 @@ import {
   createTempDirs,
   DEFAULT_ATTENDED_PROFILE,
   fakePipedProcess,
-  makeGuestDriverSettings,
+  makeSandboxDriverSettings,
   runDriverTurn,
   writeExecutable,
 } from "./helpers/provider-fixtures";
@@ -187,7 +187,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       settings: { apiKey: "MY_CODEX_KEY", binPath: fakeCodexBin },
     });
     expect(codexInstance.execution?.localDriver).toBeTypeOf("function");
-    expect(codexInstance.execution?.driver).toBeTypeOf("function");
+    expect(codexInstance.execution?.sandboxDriver).toBeTypeOf("function");
 
     const codexExecution = codexInstance.execution;
     if (!codexExecution?.localDriver) {
@@ -349,10 +349,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     let existingDaemon: Awaited<ReturnType<typeof startDaemon>> | undefined;
     try {
       freshDaemon = await startDaemon({
-        layout: foundryLayout({ home: freshDaemonRoot }),
+        layout: foundryLayout({ baseDir: freshDaemonRoot }),
       });
       existingDaemon = await startDaemon({
-        layout: foundryLayout({ home: existingGroupRoot }),
+        layout: foundryLayout({ baseDir: existingGroupRoot }),
       });
     } finally {
       process.umask(previousUmask);
@@ -517,7 +517,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       settings: { apiKey: "MY_PI_KEY", binPath: fakePiBin },
     });
     expect(piInstance.execution?.localDriver).toBeTypeOf("function");
-    expect(piInstance.execution?.driver).toBeTypeOf("function");
+    expect(piInstance.execution?.sandboxDriver).toBeTypeOf("function");
 
     await withLocalDriver(
       piInstance.execution,
@@ -708,14 +708,14 @@ for await (const line of createInterface({ input: process.stdin })) {
       }
     );
 
-    const guestSettings = (
+    const sandboxSettings = (
       harness: "claude-code" | "pi",
       modelId: string,
       sessionId: string,
       container: Record<string, unknown>
     ) =>
-      makeGuestDriverSettings({
-        agentId: `agent-${harness}-guest`,
+      makeSandboxDriverSettings({
+        agentId: `agent-${harness}-sandbox`,
         container: {
           commands: {
             exec: vi.fn(async () => ({ exitCode: 0, stderr: "", stdout: "" })),
@@ -730,117 +730,124 @@ for await (const line of createInterface({ input: process.stdin })) {
         sessionId,
       });
 
-    const guestClaudeRequests: {
+    const sandboxClaudeRequests: {
       readonly argv: readonly string[];
       readonly env?: Readonly<Record<string, string>>;
       initialize?: Record<string, unknown>;
     }[] = [];
-    if (!claudeExecution.driver) {
-      throw new Error("Expected Claude Code guest driver");
+    if (!claudeExecution.sandboxDriver) {
+      throw new Error("Expected Claude Code sandbox driver");
     }
-    const guestClaudeDriver = await claudeExecution.driver({
-      auth: { apiKey: "guest-anthropic-key", kind: "apiKey" },
-      guest: {
+    const sandboxClaudeDriver = await claudeExecution.sandboxDriver({
+      auth: { apiKey: "sandbox-anthropic-key", kind: "apiKey" },
+      sandbox: {
         environment: {
-          ANTHROPIC_API_KEY: "guest-anthropic-key",
+          ANTHROPIC_API_KEY: "sandbox-anthropic-key",
           CLAUDE_CONFIG_DIR: "/state/claude",
         },
         executable: "/opt/foundry/bin/claude",
       },
-      settings: guestSettings("claude-code", "sonnet", "sess-claude-guest", {
-        processes: {
-          spawn: vi.fn(async (argv, opts) => {
-            const entry: {
-              readonly argv: readonly string[];
-              readonly env?: Readonly<Record<string, string>>;
-              initialize?: Record<string, unknown>;
-            } = { argv, env: opts?.environment };
-            guestClaudeRequests.push(entry);
-            return fakeSandboxProcess((msg, { finish, send }) => {
-              if (
-                msg.type === "control_request" &&
-                (msg.request as Record<string, unknown> | null)?.subtype ===
-                  "initialize"
-              ) {
-                entry.initialize = msg.request as Record<string, unknown>;
-                send({
-                  response: {
-                    request_id: msg.request_id,
-                    response: { commands: [], models: [] },
+      settings: sandboxSettings(
+        "claude-code",
+        "sonnet",
+        "sess-claude-sandbox",
+        {
+          processes: {
+            spawn: vi.fn(async (argv, opts) => {
+              const entry: {
+                readonly argv: readonly string[];
+                readonly env?: Readonly<Record<string, string>>;
+                initialize?: Record<string, unknown>;
+              } = { argv, env: opts?.environment };
+              sandboxClaudeRequests.push(entry);
+              return fakeSandboxProcess((msg, { finish, send }) => {
+                if (
+                  msg.type === "control_request" &&
+                  (msg.request as Record<string, unknown> | null)?.subtype ===
+                    "initialize"
+                ) {
+                  entry.initialize = msg.request as Record<string, unknown>;
+                  send({
+                    response: {
+                      request_id: msg.request_id,
+                      response: { commands: [], models: [] },
+                      subtype: "success",
+                    },
+                    type: "control_response",
+                  });
+                } else if (msg.type === "user") {
+                  send({
+                    is_error: false,
+                    result: "claude-sandbox-ok",
+                    session_id: "22222222-2222-4222-8222-222222222222",
                     subtype: "success",
-                  },
-                  type: "control_response",
-                });
-              } else if (msg.type === "user") {
-                send({
-                  is_error: false,
-                  result: "claude-guest-ok",
-                  session_id: "22222222-2222-4222-8222-222222222222",
-                  subtype: "success",
-                  type: "result",
-                });
-                finish();
-              }
-            });
-          }),
-        },
-      }),
+                    type: "result",
+                  });
+                  finish();
+                }
+              });
+            }),
+          },
+        }
+      ),
     });
     try {
       expect(
         (
-          await runDriverTurn(guestClaudeDriver, {
-            input: "hello guest claude",
+          await runDriverTurn(sandboxClaudeDriver, {
+            input: "hello sandbox claude",
             nativeSessionId: "22222222-2222-4222-8222-222222222222",
-            sessionId: "sess-claude-guest",
+            sessionId: "sess-claude-sandbox",
           })
         ).text
-      ).toBe("claude-guest-ok");
+      ).toBe("claude-sandbox-ok");
       expect(
-        guestClaudeRequests[0]?.env,
-        "guest Claude driver forwards promptCacheTtl and MCP_CONNECTION_NONBLOCKING=0"
+        sandboxClaudeRequests[0]?.env,
+        "sandbox Claude driver forwards promptCacheTtl and MCP_CONNECTION_NONBLOCKING=0"
       ).toMatchObject({
-        ANTHROPIC_API_KEY: "guest-anthropic-key",
+        ANTHROPIC_API_KEY: "sandbox-anthropic-key",
         CLAUDE_CODE_PROMPT_CACHE_TTL: "1h",
         MCP_CONNECTION_NONBLOCKING: "0",
       });
       expect(
-        guestClaudeRequests[0]?.initialize,
-        "guest Claude driver uses preset systemPrompt with snapshot: true when instructions are empty"
+        sandboxClaudeRequests[0]?.initialize,
+        "sandbox Claude driver uses preset systemPrompt with snapshot: true when instructions are empty"
       ).toMatchObject({ systemPromptSnapshot: true });
       expect(
-        guestClaudeRequests[0]?.initialize?.appendSystemPrompt
+        sandboxClaudeRequests[0]?.initialize?.appendSystemPrompt
       ).toBeUndefined();
-      expect(guestClaudeRequests[0]?.initialize?.systemPrompt).toBeUndefined();
+      expect(
+        sandboxClaudeRequests[0]?.initialize?.systemPrompt
+      ).toBeUndefined();
     } finally {
-      await guestClaudeDriver?.close?.();
+      await sandboxClaudeDriver?.close?.();
     }
 
-    const piGuestExecCalls: string[][] = [];
-    const piGuestCopied: string[] = [];
-    const piGuestDriver = await FIRST_PARTY_DRIVERS.pi({
-      auth: { apiKey: "guest-pi-key", kind: "apiKey" },
-      guest: {
+    const piSandboxExecCalls: string[][] = [];
+    const piSandboxCopied: string[] = [];
+    const piSandboxDriver = await FIRST_PARTY_DRIVERS.pi({
+      auth: { apiKey: "sandbox-pi-key", kind: "apiKey" },
+      sandbox: {
         environment: {
-          FOUNDRY_PI_API_KEY: "guest-pi-key",
+          FOUNDRY_PI_API_KEY: "sandbox-pi-key",
           PI_CODING_AGENT_DIR: "/state/pi",
         },
         executable: "/opt/foundry/pi/pi",
       },
-      settings: guestSettings(
+      settings: sandboxSettings(
         "pi",
         "anthropic/claude-sonnet-4-5",
-        "sess-pi-guest",
+        "sess-pi-sandbox",
         {
           commands: {
             exec: vi.fn(async (argv: string[]) => {
-              piGuestExecCalls.push(argv);
+              piSandboxExecCalls.push(argv);
               return { exitCode: 0, stderr: "", stdout: "" };
             }),
           },
           files: {
             copyIn: vi.fn(async (files: Record<string, Uint8Array>) => {
-              piGuestCopied.push(...Object.keys(files));
+              piSandboxCopied.push(...Object.keys(files));
             }),
           },
           processes: {
@@ -848,7 +855,7 @@ for await (const line of createInterface({ input: process.stdin })) {
               fakeSandboxProcess((msg, { finish, send }) => {
                 if (msg.type === "get_state") {
                   send({
-                    data: { sessionId: "pi-guest-1" },
+                    data: { sessionId: "pi-sandbox-1" },
                     id: msg.id,
                     success: true,
                     type: "response",
@@ -869,18 +876,18 @@ for await (const line of createInterface({ input: process.stdin })) {
         }
       ),
     });
-    const { parts: piGuestParts } = await runDriverTurn(piGuestDriver, {
-      input: "hello guest pi",
-      sessionId: "sess-pi-guest",
+    const { parts: piSandboxParts } = await runDriverTurn(piSandboxDriver, {
+      input: "hello sandbox pi",
+      sessionId: "sess-pi-sandbox",
     });
-    await piGuestDriver.close?.();
-    expect(piGuestParts.length).toBeGreaterThan(0);
-    expect(piGuestCopied, "guest Pi wrote extension file").toEqual([
+    await piSandboxDriver.close?.();
+    expect(piSandboxParts.length).toBeGreaterThan(0);
+    expect(piSandboxCopied, "sandbox Pi wrote extension file").toEqual([
       "/state/pi/foundry-tools.mjs",
     ]);
     expect(
-      piGuestExecCalls,
-      "guest Pi cleans up extension file on turn completion/close"
+      piSandboxExecCalls,
+      "sandbox Pi cleans up extension file on turn completion/close"
     ).toContainEqual(["rm", "-f", "/state/pi/foundry-tools.mjs"]);
 
     let liveKey = "initial-key";

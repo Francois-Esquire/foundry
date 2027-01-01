@@ -167,12 +167,12 @@ export async function runDriverTurn(
   return { parts, text };
 }
 
-export function makeGuestDriverSettings(
+export function makeSandboxDriverSettings(
   overrides: Partial<SandboxSessionSettings> &
     Pick<SandboxSessionSettings, "container" | "harness" | "modelId">
 ): SandboxSessionSettings {
   return {
-    agentId: "agent-guest",
+    agentId: "agent-sandbox",
     hostCwd: "/host",
     instructions: "",
     options: { authority: {} as never, sandbox: {} as never },

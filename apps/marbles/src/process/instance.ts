@@ -8,12 +8,12 @@ import {
   type StewardGeneration,
   stewardGenerationSchema,
 } from "~/process/protocol";
-import { isRecord, readJson, writeJson } from "~/state/json";
-import { acquireLock, PROCESS_LOCK as LOCK } from "~/state/locks";
+import { isRecord, readJson, writeJson } from "~/storage/json";
+import { acquireLock, PROCESS_LOCK as LOCK } from "~/storage/locks";
 
 const FILE = "process.json";
 
-export const STATE_MODE = 0o700;
+export const STORAGE_MODE = 0o700;
 
 type ProcessHost = "daemon" | "worker";
 
@@ -52,7 +52,7 @@ export class ProcessHeldError extends Error {
       info?.alive && info.startedAt !== null ? ` since ${info.startedAt}` : "";
     const host = info?.alive && info.host !== null ? ` (${info.host})` : "";
     super(
-      `a Marbles process already runs here: ${holder}${host}${since}. Stop it first, or set FOUNDRY_ROOT to another Foundry home (state: ${dir}).`
+      `a Marbles process already runs here: ${holder}${host}${since}. Stop it first, or set FOUNDRY_ROOT to another base directory (root: ${dir}).`
     );
     this.holder = holder;
   }

@@ -170,12 +170,12 @@ describe("RunScope", () => {
     expect(closed.sort()).toEqual(["a", "b"]);
   });
 
-  it("closes child harnesses before parent VMs and waits for terminal writes", async () => {
+  it("closes child harnesses before parent sandboxes and waits for terminal writes", async () => {
     const scope = new RunScope("run-close-order", "/tmp");
     const closed: string[] = [];
     scope.frame(["root"]).opened.add({
       close() {
-        closed.push("vm");
+        closed.push("sandbox");
       },
     });
     scope.frame(["root", "child"]).opened.add({
@@ -185,7 +185,7 @@ describe("RunScope", () => {
       },
     });
     await scope.settle();
-    expect(closed).toEqual(["transcript", "vm"]);
+    expect(closed).toEqual(["transcript", "sandbox"]);
   });
 
   it("raceAbort rejects a running body when its frame aborts", async () => {

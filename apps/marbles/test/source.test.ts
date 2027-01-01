@@ -14,9 +14,9 @@ import { beforeEach, expect, it } from "vitest";
 import { step } from "~/authoring/builder";
 import { DatabaseAutomationStore } from "~/database/automations";
 import { initializeDatabase } from "~/database/open";
-import { stateDatabase } from "~/layout";
+import { databasePath } from "~/layout";
 import { AutomationService } from "~/lib/automation";
-import { workspaceState } from "~/state/workspace";
+import { workspaceStorage } from "~/storage/workspace";
 import { sourceFiles, sourceRoot } from "~/workspace/source";
 import { declared } from "./helpers/engine";
 import { type TestHome, testHome } from "./helpers/home";
@@ -155,15 +155,15 @@ it("lists what agents created from the same triggers, and leaves the state root 
       config,
       'import { step } from "@foundry.sh/marbles"; export const target = step("target").do(() => 1);'
     );
-    const { state } = home.layout;
-    const { dir } = workspaceState(state, root);
+    const { rootDir: state } = home.layout;
+    const { dir } = workspaceStorage(state, root);
     const target = step("target").do(() => 1);
-    const opened = await initializeDatabase(stateDatabase(state));
+    const opened = await initializeDatabase(databasePath(state));
     const automations = new AutomationService({
       registry: declared({ target }),
       store: new DatabaseAutomationStore({
         database: opened.database,
-        scope: workspaceState(state, root).id,
+        scope: workspaceStorage(state, root).id,
       }),
     });
     const owner = {
