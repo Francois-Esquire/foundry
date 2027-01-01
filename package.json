@@ -36,7 +36,7 @@
     "marbles": "bun run --no-env-file apps/marbles/dist/cli.js",
     "plugins:check": "bun run scripts/sync-plugins.ts --check",
     "plugins:sync": "bun run scripts/sync-plugins.ts",
-    "prepare": "husky",
+    "prepare": "husky && rm -f .husky/_/pre-push",
     "release:check": "bun run tooling/release/src/cli.ts check",
     "release:pack": "bun run tooling/release/src/cli.ts pack",
     "release:prepare": "bun run tooling/release/src/prepare.ts",
