@@ -123,12 +123,6 @@ function agentFromFunction<OUTPUT extends OutputSpec, INPUT>(
   return created;
 }
 
-/**
- * Declares an agent configuration.
- *
- * `prompt` sets the agent's system instructions (not a user turn) and is
- * optional; when omitted it defaults to `""`.
- */
 export interface AgentResource extends Agents {
   <OUTPUT extends OutputSpec = never>(
     spec: AgentDeclaration<OUTPUT>
@@ -177,9 +171,13 @@ function safeJsonValue(value: unknown, seen: Set<object> = new Set()): unknown {
         seen
       );
     } catch {
-      // fall through to generic object traversal
+      return safeObjectEntries(value, seen);
     }
   }
+  return safeObjectEntries(value, seen);
+}
+
+function safeObjectEntries(value: object, seen: Set<object>): unknown {
   seen.add(value);
   try {
     if (Array.isArray(value)) {

@@ -404,7 +404,6 @@ it("reads provider-reported cost from TurnEnding only for a single valid call", 
     inputSchema: z.object({}),
   });
 
-  // Multi-step turn (2 calls) -> rejected by single-call rule
   let multiStep = 0;
   const multiModel = new MockLanguageModelV4({
     doStream: () => {
@@ -443,7 +442,6 @@ it("reads provider-reported cost from TurnEnding only for a single valid call", 
     },
   });
 
-  // Single-step turn (1 call) -> returns reported cost
   const singleModel = new MockLanguageModelV4({
     doStream: () =>
       Promise.resolve({
@@ -505,7 +503,6 @@ it("reads provider-reported cost from TurnEnding only for a single valid call", 
     reference: "example charge",
   });
 
-  // Zero calls, missing/throwing metadata, and invalid figures are ignored
   expect(reportedCostOf(reader, { calls: [] })).toBeUndefined();
   expect(
     reportedCostOf(reader, { calls: [{ usage: emptyUsage }] })

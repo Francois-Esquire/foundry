@@ -1260,7 +1260,6 @@ describe("CLI line transport", () => {
       "preserves caller mcpServers alongside injected foundry server"
     ).toEqual(["caller", "foundry"]);
 
-    // Abort before calling next() — driver must free itself without needing iteration
     claudeAbort.abort(new Error("aborted before iteration"));
     await vi.waitFor(async () => {
       const next = await claude.run(runOptions({ profile: PROFILE }));

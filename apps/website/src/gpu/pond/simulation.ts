@@ -34,7 +34,6 @@ export type Simulation = ReturnType<typeof createSimulation>;
 
 export function chooseDestination(sim: Simulation, x: number, z: number): void {
   setDestination(sim.boat, x, z, sim.bounds);
-  // The hull needs turning room, but a surface ripple belongs at the tap.
   if (sim.bounds.fullCanvas) {
     disturbRipples(sim.ripples, x, z);
   } else {
@@ -57,8 +56,6 @@ export function configureSimulation(
   }
   sim.bounds = createBounds(settings, aspect);
   const b = sim.boat;
-  // Only an explicit boundary/viewport change can relocate the boat. Ordinary
-  // sailing still uses forward steering through the padded boundary.
   const [x, z] = clampDestination(b.x, b.z, sim.bounds);
   const relocated = x !== b.x || z !== b.z;
   if (relocated) {

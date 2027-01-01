@@ -1,4 +1,3 @@
-// All behavior in one module.
 export interface Local {
   value: number;
 }

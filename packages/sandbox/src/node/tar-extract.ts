@@ -323,7 +323,6 @@ export async function extractGzipTarStream(
       throw error;
     }
   })();
-  // Always observe rejections so early consumer exits never produce an unhandled rejection.
   pumpSource.catch(() => undefined);
 
   const onAbort = (): void => {

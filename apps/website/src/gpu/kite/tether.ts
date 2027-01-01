@@ -18,7 +18,6 @@ function direction(a: Point, b: Point) {
   return { x: (b.x - a.x) / length, y: (b.y - a.y) / length };
 }
 
-// Subdivide the resting Bézier without changing its shape on contact.
 function split([a, b, c, d]: Curve, t: number) {
   const left = mix(a, b, t);
   const middle = mix(b, c, t);
@@ -65,7 +64,6 @@ export function createTether(radius: number) {
     let strength = 1;
     let t = heldAt;
     if (t === undefined) {
-      // Measure from the free string so the pointer can always escape.
       const { gap, t: nearestT } = nearest(curve, cursor);
       if (gap >= radius) {
         return zero;
@@ -79,7 +77,6 @@ export function createTether(radius: number) {
     if (blend === 1 || distance(offset, zero) < 1) {
       contact = t;
     } else if (distance(split(curve, contact).point, rest) > radius) {
-      // Let a distant bend relax in place before catching a new span.
       return zero;
     } else {
       contact += (t - contact) * blend;
@@ -107,8 +104,6 @@ export function createTether(radius: number) {
     const hand = { x: point.x + offset.x, y: point.y + offset.y };
     const upper = distance(start, hand);
     const lower = distance(hand, end);
-    // Both spans share a tangent at the hand. Straighten the outer spans
-    // progressively as slack runs out, keeping the bend at the fingers round.
     const strain = pull / (pull + Math.min(upper, lower) * 0.38);
     const tangent = mix(
       direction(before, after),

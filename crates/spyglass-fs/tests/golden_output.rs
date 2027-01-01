@@ -468,7 +468,7 @@ const LOCALITY_GOLDEN: &[(&str, &str)] = &[
     ),
     (
         "packages/@l__core.json",
-        "2ddc9c5314dcbf203b2af6f74ca31f1e49522fad18ae0077f2991d29b711be23",
+        "0307eb4acbf8ad8bc15d7aa3098892d464d6d9276e8762b4a2ec0dad4a7314e8",
     ),
     (
         "packages/@l__core.projection.json",
@@ -536,7 +536,7 @@ const LOCALITY_GOLDEN: &[(&str, &str)] = &[
     ),
     (
         "workspace.json",
-        "951b31335c0b35d952b1eaf44dcfc3900ca6e46dfb7d97f6f5522c53cb10dfab",
+        "51ce9dda83658964bfa94da06e64fca9d4b89f00012c68fc7c64baf5984da398",
     ),
 ];
 

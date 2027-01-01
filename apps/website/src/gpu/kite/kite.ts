@@ -108,7 +108,6 @@ export function startKite(
       const rect = canvas.getBoundingClientRect();
       const scrollable = Math.max(1, rect.height - window.innerHeight);
       const progress = Math.max(0, Math.min(1, -rect.top / scrollable));
-      // Subtle downward fisheye tilt as you scroll from sky (Fold 1) to ground (Fold 3).
       targetScrollTilt = -progress * 0.16;
     };
     if (!fixedView) {
@@ -225,7 +224,6 @@ export function startKite(
       }
     });
 
-    // Pointer drag rotates the fisheye camera; a quick tap tugs the kite string.
     let activePointerId: number | undefined;
     let startX = 0;
     let startY = 0;

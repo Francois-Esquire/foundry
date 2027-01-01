@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { trySync } from "@foundry/lib/errors";
 import {
   TASK_ERROR_CODES,
   TaskError,
@@ -287,12 +288,9 @@ function readStartupFailure(spawned: SpawnedDaemon): string | undefined {
   } catch {
     return undefined;
   } finally {
-    if (fd !== undefined) {
-      try {
-        closeSync(fd);
-      } catch {
-        // ignore close failure
-      }
+    const descriptor = fd;
+    if (descriptor !== undefined) {
+      trySync(() => closeSync(descriptor));
     }
   }
 }

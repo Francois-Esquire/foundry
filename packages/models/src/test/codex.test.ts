@@ -2212,7 +2212,6 @@ process.stdin.on("data", (chunk) => {
   });
 
   it("authenticates with CODEX_API_KEY, bounds hanging interrupt(), and enforces env hygiene without empty-string overlays", async () => {
-    // 1. CODEX_API_KEY authenticates via account/login/start when OPENAI_API_KEY is absent
     const authServer = new FakeAppServer();
     const authDriver = createCodexDriver({
       agentId: "agent-codex-key",
@@ -2231,7 +2230,6 @@ process.stdin.on("data", (chunk) => {
     await authStream[Symbol.asyncIterator]().return?.();
     await authDriver.close?.();
 
-    // 2. interrupt() bounds a hanging turn/interrupt request and frees driver
     vi.useFakeTimers();
     try {
       const children: FakeAppServer[] = [];
@@ -2262,8 +2260,6 @@ process.stdin.on("data", (chunk) => {
       vi.useRealTimers();
     }
 
-    // 3. Env hygiene: codexModels does not inject VAR="" for ambient process.env keys,
-    //    and Claude/Codex text generators strip ambient NODE_OPTIONS/secrets when env is omitted
     vi.stubEnv("FOUNDRY_AMBIENT_SECRET", "must-not-leak");
     vi.stubEnv("NODE_OPTIONS", "--require=/nonexistent/preload.js");
     vi.stubEnv("AWS_ACCESS_KEY_ID", "AKIA-TEST");

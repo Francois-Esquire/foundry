@@ -74,7 +74,6 @@ export function KiteFlight() {
       cancelGrip();
       const width = root.clientWidth;
       const height = root.clientHeight;
-      // Enabling the control switches the bank from fallback to live sizing.
       button.disabled = !(width && height);
       flight = button.disabled
         ? undefined

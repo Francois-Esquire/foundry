@@ -138,7 +138,7 @@ function moduleText(
     `export const late = step("late").do(async () => {\n  note("late");\n  while (!existsSync(${JSON.stringify(join(fixture.gates, "late"))})) await new Promise((r) => setTimeout(r, 50));\n  const answer = await run.ask.question({ title: "Late?", choices: ["yes", "no"] });\n  note("answered-late");\n  return answer;\n});`,
     `export const picky = step("picky").input(z.object({ n: ${strict ? "z.string()" : "z.number()"} })).do(async () => {\n  note("picky");\n  return await run.ask.question({ title: "Picky?", choices: ["yes", "no"] });\n});`,
     `export const seenObserver = observe(tasks, function seen(event) {\n  for (const change of event.data.tasks) note("seen-" + (change.after?.title ?? "-"));\n});\nexport const add = step("add").input(z.object({ title: z.string() })).do(async (input) => {\n  await tasks.create({ title: input.title });\n});`,
-    `// revision ${String(revision)}`,
+    `const revision = ${String(revision)};`,
     "",
   ].join("\n");
 }

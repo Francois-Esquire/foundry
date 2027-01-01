@@ -11,7 +11,6 @@ if (root === null) {
   throw new Error("index.html has no #root element");
 }
 
-// Before the root, not inside it: the document is themed before React paints.
 applyStoredTheme();
 
 const queryClient = new QueryClient();

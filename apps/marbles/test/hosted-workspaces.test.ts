@@ -144,8 +144,6 @@ const until = async (check) => {
 try {
 ${body}
 } finally {
-  // Closing again shares the first close, and its failure, which a body
-  // that closes reports itself.
   await hosted.close().catch((error) => {
     report.closeFailed = (error.errors ?? [error]).map((each) => each.message);
   });
@@ -187,7 +185,6 @@ it("hosts two workspaces with the same local names in one process, each run in i
   report.beta = await hosted.run({ name: "build", workspace: beta });
   await hostTasks(hosted.get(alpha).engine).create({ title: "ping" });
   await until(async () => (await titles(alpha)).includes("pong alpha"));
-  // Delivery in beta has nothing of alpha's to hand out.
   await new Promise((settle) => setTimeout(settle, 300));
   report.alphaTasks = await titles(alpha);
   report.betaTasks = await titles(beta);`
@@ -632,7 +629,6 @@ try {
     await new Promise((settle) => setTimeout(settle, 25));
   }
   report.before = records();
-  // Beta starts beside it, in the same process, over the same records.
   const beta = await hosted.register({ config: ${JSON.stringify(b.source)}, root: ${JSON.stringify(b.dir)} });
   report.beta = beta.id;
   report.betaRecovery = beta.engine.lastRecovery;
@@ -703,7 +699,6 @@ it("lets every workspace finish closing before it closes the database, and repor
   };
   const closeBeta = beta.close.bind(beta);
   beta.close = async () => {
-    // Still saving through the shared handle after alpha has failed.
     await new Promise((settle) => setTimeout(settle, 200));
     try {
       await hostTasks(beta.engine).create({ title: "last write" });
@@ -962,7 +957,6 @@ it("lets go of a host closed directly, hosts its workspace again on the next reg
   report.get = (() => { try { hosted.get(alpha.id); return "returned"; } catch (error) { return error.message; } })();
   const again = await hosted.register(registration);
   report.fresh = again !== alpha && !again.engine.disposed;
-  // Its close is held inside, where stopping runs and saving sessions take time.
   let release;
   const held = new Promise((settle) => { release = settle; });
   const dispose = again.engine.dispose.bind(again.engine);

@@ -39,7 +39,6 @@ const engine = testEngine({
   catalog: Catalog.collect([hold]),
   print: (line) => {
     lines.push(line);
-    // Dies right after this point of recovery, as a crash would.
     if (killOn && line.startsWith(killOn)) process.kill(process.pid, "SIGKILL");
   },
   dataDir: ${JSON.stringify(state)},

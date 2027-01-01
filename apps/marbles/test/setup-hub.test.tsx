@@ -230,40 +230,34 @@ test("SetupHubView navigates all 4 sections, switches scope, mutates state, and 
   );
   await flush();
 
-  // Providers tab is active initially
   expect(ui.captureCharFrame()).toContain("Setup Hub");
   expect(ui.captureCharFrame()).toContain("Codex");
   expect(ui.captureCharFrame()).toContain("Global ~/.foundry");
 
-  // Switch scope to local, then add all detected
   await press("s");
   expect(ui.captureCharFrame()).toContain("Local workspace");
   await press("a");
   expect(events).toContain("apply-providers:local");
   expect(ui.captureCharFrame()).toContain("Saved codex (local).");
 
-  // Switch to Workspace tab (2) and scaffold starter
   await press("2");
   expect(ui.captureCharFrame()).toContain("Workspace source");
   await press("c");
   expect(events).toContain("scaffold:hello");
   expect(ui.captureCharFrame()).toContain("Workspace is configured");
 
-  // Switch to MCP tab (3) and toggle local .mcp.json
   await press("3");
   expect(ui.captureCharFrame()).toContain("Workspace (.mcp.json)");
   await press("space");
   expect(events).toContain("install-mcp:local");
   expect(ui.captureCharFrame()).toContain("✓ .mcp.json");
 
-  // Switch to Skills tab (4) and install local skill
   await press("4");
   expect(ui.captureCharFrame()).toContain("Local workspace skill");
   await press("space");
   expect(events).toContain("install-skill:local");
   expect(ui.captureCharFrame()).toContain("✓ local");
 
-  // Press Enter to continue to dashboard
   await press("enter");
   expect(finished?.createdDraft?.name).toBe("hello");
 });
@@ -274,7 +268,6 @@ test("SetupHubView refreshes snapshot even when a mutation partially fails", asy
 
   const actions: SetupHubActions = {
     applyDetectedProviders: () => {
-      // Simulate partial write before conflict error
       state = {
         ...state,
         providers: {

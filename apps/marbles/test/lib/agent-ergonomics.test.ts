@@ -92,7 +92,6 @@ describe("agent authoring ergonomics", () => {
     engines.push(engine);
     setHost(engine);
 
-    // 1. Static agent with Zod schema in settings.output
     const staticReviewer = agent({
       name: "static-reviewer",
       prompt: "Review.",
@@ -110,7 +109,6 @@ describe("agent authoring ergonomics", () => {
       blockers: [{ file: "src/app.ts", problem: "null deref" }],
     });
 
-    // 2. Deferred agent with Zod schema in settings.output
     const deferredReviewer = agent(() => ({
       prompt: "Review.",
       settings: { output: findingsSchema },
@@ -121,7 +119,6 @@ describe("agent authoring ergonomics", () => {
       blockers: [{ file: "src/app.ts", problem: "null deref" }],
     });
 
-    // 3. Per-turn schema override on agent.generate / agent.stream and session.generate / session.stream
     const plain = agent({ name: "plain", prompt: "Analyze." });
     nextReply = JSON.stringify({ score: 9 });
 
@@ -160,7 +157,6 @@ describe("agent authoring ergonomics", () => {
       blockers: [{ file: "a.ts", problem: "leak" }],
     });
 
-    // 4. extend({ settings: { output: schema } })
     const extended = plain.extend({ settings: { output: scoreSchema } });
     nextReply = JSON.stringify({ score: 4 });
     const extendedReply = await extended.generate("Score.");
@@ -169,13 +165,11 @@ describe("agent authoring ergonomics", () => {
       score: 4,
     });
 
-    // 5. AI SDK Output adapters continue to work seamlessly
     nextReply = JSON.stringify({ elements: ["a", "b"] });
     const arrayReply = await plain.generate("List.", { output: arrayOutput });
     expectTypeOf(arrayReply.output).toEqualTypeOf<string[]>();
     expect(arrayReply.output, "AI SDK Output.array").toEqual(["a", "b"]);
 
-    // 6. Callable Standard Schema (e.g. ArkType-style function schema)
     const callableSchema = callableStandardSchema();
     nextReply = JSON.stringify({ score: 7 });
     const callableReply = await plain.generate("Score via callable.", {
@@ -186,7 +180,6 @@ describe("agent authoring ergonomics", () => {
       score: 7,
     });
 
-    // 7. Standard Schema without ~standard.jsonSchema fails eagerly with actionable error
     const withoutJsonSchema: StandardSchemaV1<unknown, { ok: boolean }> = {
       "~standard": {
         validate: () => ({ value: { ok: true } }),
@@ -208,14 +201,12 @@ describe("agent authoring ergonomics", () => {
       'output schema from vendor "plain-validator" must implement Standard JSON Schema'
     );
 
-    // 8. Invalid output against Standard Schema fails validation
     nextReply = JSON.stringify({ score: "not-a-number" });
     await expect(
       plain.generate("Bad score.", { output: scoreSchema }),
       "invalid structured output rejects"
     ).rejects.toThrow();
 
-    // 9. Durable replay preserves persisted structured output (including tool-assisted replies with preambles)
     const replayedMessage = {
       createdAt: Date.now(),
       id: "msg-replay-1",
@@ -366,7 +357,6 @@ describe("agent authoring ergonomics", () => {
     const reviewer = agent({ name: "reviewer", prompt: "Review." });
     const session = await reviewer.session();
 
-    // Type-level assignability without casts or JSON round-tripping, while preserving closed excess-property checks
     const asMetadata: MetadataValue = session.ref;
     const asRecord: Record<string, unknown> = session.ref;
     expectTypeOf(session.ref).toExtend<MetadataValue>();
@@ -377,7 +367,6 @@ describe("agent authoring ergonomics", () => {
     const invalidRef: SessionRef = { id: "sess-bad", unknownKey: 123 };
     expect(invalidRef.id).toBe("sess-bad");
 
-    // Runtime round-trip through real Tasks store (strict plainJson check)
     const taskStore = new Tasks({ store: new MemoryTaskStore() });
     const created = await taskStore.create({
       metadata: { reviewer: session.ref },
@@ -394,7 +383,6 @@ describe("agent authoring ergonomics", () => {
       session.ref
     );
 
-    // Also verify a SessionRef with explicit input and optional undefined omits undefined at boundary
     const withInput: SessionRef = {
       id: "sess-1",
       input: { area: "auth", round: 2 },

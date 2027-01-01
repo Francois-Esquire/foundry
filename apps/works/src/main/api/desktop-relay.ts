@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { trySync } from "@foundry/lib/errors";
 import type { ThemeFeed } from "~/main/modules/theme-capability";
 import { latest } from "~/main/platform/latest";
 import {
@@ -440,16 +441,8 @@ export function connectRemoteDesktopClient(
     controller.abort();
     unsubFrame();
     unsubClose();
-    try {
-      transport.send({ kind: "detach", reason });
-    } catch {
-      // Transport may already be closed.
-    }
-    try {
-      transport.close(reason);
-    } catch {
-      // Best-effort close on broken transport.
-    }
+    trySync(() => transport.send({ kind: "detach", reason }));
+    trySync(() => transport.close(reason));
   };
 
   const sendFrame = (frame: RemoteDesktopFrame): boolean => {

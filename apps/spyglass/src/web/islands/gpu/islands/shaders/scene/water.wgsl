@@ -1,4 +1,3 @@
-
 import { farShare, pastSquare, squareUv } from "../maps/frame.wgsl";
 import { Bathymetry, openShareOf } from "../sea/bathymetry.wgsl";
 import { bandColor } from "../sea/floor.wgsl";
@@ -407,7 +406,6 @@ fn selectedNear(uvMap: vec2f, members: vec2u) -> vec3f {
   return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
-// Match maps/bake-layout.ts and maps/height.wgsl.
 const RING_BITS = 48u;
 const OUTLINE_PIXELS = 1.25;
 const GLOW_PIXELS = 7.0;

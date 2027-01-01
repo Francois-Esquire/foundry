@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { trySync } from "@foundry/lib/errors";
 import { isGone, type ProcessLookup } from "@foundry/lib/node/process-identity";
 import {
   notPrivate,
@@ -263,11 +264,7 @@ function restoreOwner(root: string, owner: Owner | undefined): void {
   if (owner === undefined || existsSync(join(root, OWNER_FILE))) {
     return;
   }
-  try {
-    writePrivate(join(root, OWNER_FILE), JSON.stringify(owner));
-  } catch {
-    // Its records still keep it in every sweep's view (see the sweep).
-  }
+  trySync(() => writePrivate(join(root, OWNER_FILE), JSON.stringify(owner)));
 }
 
 function movedFrom(root: string): string {

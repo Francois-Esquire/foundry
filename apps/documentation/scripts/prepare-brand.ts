@@ -36,7 +36,6 @@ export async function prepareAssets(changed?: string): Promise<void> {
   }
 
   if (!changed || changed === mark) {
-    // Blume inlines the mark in the header, so it can follow the text color.
     const emblem = await readFile(mark, "utf8");
     await writeFile(
       resolve(docs, "public/foundry.svg"),

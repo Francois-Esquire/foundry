@@ -1,4 +1,3 @@
-
 struct Params {
   wordsPerBank: u32,
 }
@@ -10,7 +9,6 @@ struct Params {
 @group(0) @binding(4) var islands: texture_2d<u32>;
 @group(0) @binding(5) var output: texture_storage_2d<rgba16uint, write>;
 
-// Match maps/bake-layout.ts and maps/height.wgsl.
 const BANKS_PER_PAGE = 128u;
 
 fn covers(at: vec2u, bank: u32) -> u32 {

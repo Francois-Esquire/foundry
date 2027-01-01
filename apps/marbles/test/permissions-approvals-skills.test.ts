@@ -335,7 +335,6 @@ describe("PR 2: permissions, approvals, and skill isolation", () => {
       .config({ profile: "read-only" })
       .next(child);
 
-    // 1. Read tool allowed by step .config({ profile: "read-only" }) in agent.generate() and workflow inheritance
     const readRun = createFakeLocalDriverEngine({
       askable: true,
       collect: [inspectGenerate, inheritedWorkflow],
@@ -357,8 +356,6 @@ describe("PR 2: permissions, approvals, and skill isolation", () => {
       "workflow .config({ profile }) inherits into child step"
     ).toBe("allowed:Read");
 
-    // 2. Bash tool allowed by step .config({ profile: { allow: ["read", "shell"] } }) in agent.session()
-    //    and explicit agent.session({ profile }) overrides step .config({ profile })
     const shellRun = createFakeLocalDriverEngine({
       askable: true,
       collect: [inspectSession, overrideSession],
@@ -378,7 +375,6 @@ describe("PR 2: permissions, approvals, and skill isolation", () => {
       "explicit agent.session({ profile }) overrides step profile"
     ).toBe("allowed:Bash");
 
-    // 3. Antigravity read_file allowed by portable "read-only" preset without stalling
     const agyReader = agent({
       name: "agy-reader",
       prompt: "Inspect files.",
@@ -401,7 +397,6 @@ describe("PR 2: permissions, approvals, and skill isolation", () => {
   });
 
   it("surfaces blocked approval state over MCP (read-only) and fails fast on unattended non-interactive dispatches", async () => {
-    // 1. Verify MCP server exposes no approve/deny bypass tool
     const server = createMcpServer({
       connect: () => Promise.reject(new Error("unused")),
     });
@@ -414,9 +409,6 @@ describe("PR 2: permissions, approvals, and skill isolation", () => {
       "MCP exposes no approval/deny bypass tools"
     ).toEqual([]);
 
-    // 2. Interactive daemon (askable: true): dispatched agent stalls on Bash approval,
-    //    MCP get & list report status: "awaiting_approval" + pendingApproval summary,
-    //    and human approval via engine.answer() unblocks the run.
     const interactive = createFakeLocalDriverEngine({
       askable: true,
       harness: "claude-code",
@@ -440,13 +432,11 @@ describe("PR 2: permissions, approvals, and skill isolation", () => {
       prompt: "Clean build",
     });
 
-    // Wait for the agent to hit the live approval prompt
     await vi.waitFor(async () => {
       const info = await jobs.get(started.runId);
       expect(info.status).toBe("awaiting_approval");
     });
 
-    // Read through the real MCP resources projection layer
     const mcpRead = resources(
       async () => ({
         close: () => undefined,
@@ -573,7 +563,6 @@ describe("PR 2: permissions, approvals, and skill isolation", () => {
       "mcp list filters by status: awaiting_approval"
     ).toHaveLength(1);
 
-    // Human approves via feed (TUI/CLI path)
     const feedEntries = await interactive.engine.feed();
     const approvalEntry = feedEntries.find(
       (entry) =>
@@ -606,7 +595,6 @@ describe("PR 2: permissions, approvals, and skill isolation", () => {
     });
     expect(completed.item).not.toHaveProperty("pendingApproval");
 
-    // 3. Unattended / non-interactive dispatch (askable: false): fails fast with unresolved: "deny"
     const unattended = createFakeLocalDriverEngine({
       askable: false,
       harness: "claude-code",
@@ -696,7 +684,6 @@ describe("PR 2: permissions, approvals, and skill isolation", () => {
       "unscoped agent omits explicitSkills"
     ).toBeUndefined();
 
-    // Same check for Antigravity
     const agyPicked = agent({
       name: "agy-picked",
       prompt: "Use picked skills.",
@@ -729,7 +716,6 @@ describe("PR 2: permissions, approvals, and skill isolation", () => {
   });
 
   it("enforces read-only security boundary against pre-existing grants, native-routing modes, Codex preflight, and typos", async () => {
-    // 1. Strict validation rejects typo keys loudly
     expect(
       isPermissionProfile({ dissallowedTools: ["Bash"] }),
       "typo key dissallowedTools rejected"
@@ -747,7 +733,6 @@ describe("PR 2: permissions, approvals, and skill isolation", () => {
       'unknown permission profile key "alow"'
     );
 
-    // 2. Reject combining read-only / unresolved: deny with native-routing modes
     expect(() =>
       resolvePermissionProfile("read-only", {
         harness: "claude-code",
@@ -767,7 +752,6 @@ describe("PR 2: permissions, approvals, and skill isolation", () => {
       )
     ).toThrow('cannot be combined with runtimeMode "full-access"');
 
-    // 3. Pre-existing persistent Bash grant does NOT bypass "read-only"
     const reader = agent({
       name: "reader",
       prompt: "Read only.",
@@ -789,7 +773,6 @@ describe("PR 2: permissions, approvals, and skill isolation", () => {
       onToolRequest: { input: { command: "rm -rf /" }, toolName: "Bash" },
     });
     await run.engine.start();
-    // Pre-grant persistent Bash (simulating earlier "Allow future runs")
     await run.engine.authorization.grant({
       canDelegate: true,
       holder: agentPrincipalMatcher("reader"),
@@ -813,7 +796,6 @@ describe("PR 2: permissions, approvals, and skill isolation", () => {
       "step read-only + agent.session({ runtimeMode: full-access }) is rejected"
     ).rejects.toThrow('cannot be combined with runtimeMode "full-access"');
 
-    // 4. Codex read-only and deny: ["shell"] pass real assertDriverEnforceable without crashing
     const codexAuth = new Authorization({
       store: new MemoryAuthorizationStore(),
     });
@@ -867,7 +849,6 @@ describe("PR 2: permissions, approvals, and skill isolation", () => {
   });
 
   it("caps/redacts restored deferred approvals and delegates using the parent session's resolved profile", async () => {
-    // 1. Length cap and secret redaction on operationSummary
     const longCmd = `echo ${"a".repeat(300)}`;
     const capped = operationSummary({ command: longCmd }, 200);
     expect(capped.length, "operationSummary respects 200-char cap").toBe(200);
@@ -876,7 +857,6 @@ describe("PR 2: permissions, approvals, and skill isolation", () => {
       "operationSummary redacts key field"
     ).toBe("key: [redacted]");
 
-    // 2. HarnessInteractions.restore() surfaces restored pending approvals
     const authorization = new Authorization({
       store: new MemoryAuthorizationStore(),
     });
@@ -930,7 +910,6 @@ describe("PR 2: permissions, approvals, and skill isolation", () => {
     expect(restored?.inputSummary).not.toContain("SYNTHETIC_PRIVATE_KEY");
     expect(restored?.inputSummary?.length ?? 0).toBeLessThanOrEqual(200);
 
-    // 3. Sandbox delegation uses the parent session's resolved profile (preserving SCHEDULED_PROFILE base grants)
     const sandboxAuth = new Authorization({
       store: new MemoryAuthorizationStore(),
     });
@@ -1014,7 +993,6 @@ describe("PR 2: permissions, approvals, and skill isolation", () => {
       modelId: "claude-sonnet-4-6",
       options: {
         authority: { authorization: sandboxAuth },
-        // Partial portable profile with no explicit allow/allowedTools: inherits Read/Glob/Grep from SCHEDULED_PROFILE
         profile: { mode: "scheduled" },
         sandbox: {} as never,
       },

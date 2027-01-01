@@ -1300,7 +1300,6 @@ describe("SessionStream.ending, per-step usage, and telemetry", () => {
   it("accumulates completed steps on step-2 failure, step-2 abort, first-call 500, and 429 retry", async () => {
     const auth = await createPermissiveAuthorization();
 
-    // 1. Multi-step: step 1 succeeds (100/10 + providerMetadata), step 2 throws 500
     const err500 = Object.assign(new Error("Internal Server Error"), {
       statusCode: 500,
     });
@@ -1360,7 +1359,6 @@ describe("SessionStream.ending, per-step usage, and telemetry", () => {
     ).toEqual(step2FailUsage);
     expect(step2FailMsg.status, "step-2 500 message status").toBe("error");
 
-    // 2. Multi-step: step 1 succeeds (100/10), step 2 aborts
     const abortController = new AbortController();
     let step2AbortCall = 0;
     const step2AbortHarness = new SessionHarness({
@@ -1434,7 +1432,6 @@ describe("SessionStream.ending, per-step usage, and telemetry", () => {
       "step-2 abort saved usage keeps step-1"
     ).toEqual(step2AbortUsage);
 
-    // 3. First call fails with 500 (no retry) -> calls: []
     const first500 = Object.assign(new Error("Upstream 500"), {
       statusCode: 500,
     });
@@ -1452,7 +1449,6 @@ describe("SessionStream.ending, per-step usage, and telemetry", () => {
     );
     expect(firstFailEnding.calls, "first-call 500 has empty calls").toEqual([]);
 
-    // 4. 429 retried then 200/20 -> status: complete, 1 call (200/20)
     let retryAttempts = 0;
     const retryStream = new SessionHarness({
       instructions: "x",

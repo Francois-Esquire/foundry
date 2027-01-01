@@ -180,7 +180,7 @@ function readSourceFile(abs: string): string | undefined {
     }
     return bytes.toString("utf8");
   } catch {
-    // Skip unreadable files.
+    return undefined;
   }
 }
 
@@ -188,7 +188,7 @@ function listDirectory(absDir: string): Dirent[] | undefined {
   try {
     return readdirSync(absDir, { withFileTypes: true });
   } catch {
-    // Skip unreadable directories.
+    return undefined;
   }
 }
 

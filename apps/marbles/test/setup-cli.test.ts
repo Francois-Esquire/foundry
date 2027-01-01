@@ -83,7 +83,6 @@ describe("marbles setup CLI", () => {
   });
 
   it("supports --status, --json, --no-tui, --yes, and targeted sub-actions idempotently", async () => {
-    // 1. --status --json before setup
     const statusJson = captureIo();
     await runCli(["setup", "--status", "--json"], undefined, {
       interactive: false,
@@ -95,7 +94,6 @@ describe("marbles setup CLI", () => {
     expect(before.workspace.hasSource).toBe(false);
     expect(before.mcp.local.installed).toBe(false);
 
-    // 2. --no-tui prints readable status
     const statusText = captureIo();
     await runCli(["setup", "--no-tui"], undefined, {
       interactive: true,
@@ -107,7 +105,6 @@ describe("marbles setup CLI", () => {
     expect(statusText.stdout()).toContain("3. MCP Server:");
     expect(statusText.stdout()).toContain("4. Skills:");
 
-    // 3. setup --yes applies defaults (global provider, workspace starter, local .mcp.json)
     const applyYes = captureIo();
     await runCli(["setup", "--yes", "--json"], undefined, {
       interactive: false,
@@ -122,7 +119,6 @@ describe("marbles setup CLI", () => {
     ).toBe(true);
     expect(existsSync(join(workspaceDir, ".mcp.json"))).toBe(true);
 
-    // 4. Re-running setup --yes is idempotent
     const reapply = captureIo();
     await runCli(["setup", "--yes", "--json"], undefined, {
       interactive: false,
@@ -133,7 +129,6 @@ describe("marbles setup CLI", () => {
     expect(reapplied.workspace.created).toBe(false);
     expect(reapplied.mcp.action).toBe("unchanged");
 
-    // 5. Targeted sub-actions: workspace custom step, mcp remove/re-add, mcp global target
     const customStep = captureIo();
     await runCli(
       [
@@ -198,7 +193,6 @@ describe("marbles setup CLI", () => {
       await readFile(join(root, ".codex", "config.toml"), "utf8")
     ).toContain("[mcp_servers.marbles]");
 
-    // 6. setup skills requires --yes when non-interactive
     const skillsRefused = captureIo();
     await runCli(["setup", "skills"], undefined, {
       interactive: false,
@@ -208,7 +202,6 @@ describe("marbles setup CLI", () => {
     expect(skillsRefused.stderr()).toContain("setup skills requires --yes");
     process.exitCode = previousExitCode;
 
-    // 7. Invalid flag combinations (including read-only --status with --yes)
     const statusYes = captureIo();
     await runCli(["setup", "--status", "--yes"], undefined, {
       interactive: false,
@@ -281,7 +274,6 @@ describe("marbles setup CLI", () => {
       return captured;
     };
 
-    // Unconfigured providers + implicit worktree canonicalizing to main checkout
     const human = await runStart({
       directory: worktreeDir,
       json: false,
@@ -295,7 +287,6 @@ describe("marbles setup CLI", () => {
       "No model providers configured (detected: codex). Run 'marbles setup' to configure providers."
     );
 
-    // --json stays strictly backward-compatible
     const jsonOut = await runStart({
       directory: worktreeDir,
       json: true,
@@ -308,7 +299,6 @@ describe("marbles setup CLI", () => {
       source: join(mainDir, ".foundry", "marbles"),
     });
 
-    // Once providers are configured and --source is explicit, neither hint appears
     const applyYes = captureIo();
     await runCli(["setup", "providers", "--global", "--yes"], undefined, {
       interactive: false,

@@ -39,7 +39,7 @@ resolved types extend a row with the rows it references.>
 
 ```ts
 <Type declaration as consumers see it. Include the resolved form when one exists.
-Comment the inferred row shape when derivation hides it.>
+Show the inferred row shape in the field table when derivation hides it.>
 ```
 
 | field   | meaning                                                                           |

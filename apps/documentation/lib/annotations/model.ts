@@ -33,10 +33,6 @@ export interface TextAnchors {
   targetForStroke: (points: Point[]) => TextTarget | null;
 }
 
-/**
- * Share links store a mark kind as its index in this list. Append new kinds;
- * never reorder or remove one, or existing links decode as the wrong kind.
- */
 export const MARK_KINDS = [
   "draw",
   "text",

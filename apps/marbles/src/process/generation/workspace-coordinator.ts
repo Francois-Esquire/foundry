@@ -246,7 +246,6 @@ export class WorkspaceCoordinator {
     }
     this.#watcher.snapshotHosted(registered);
     this.#staged = await all.stageRegistered();
-    // Resolve load-entry IDs before pruning summaries so detached failures drop cleanly.
     const rawEntries = this.#staged.loads.map((each) => this.#entryOf(each));
     const stillHosted = await this.#pruneUnhosted();
     const entries = rawEntries.filter(

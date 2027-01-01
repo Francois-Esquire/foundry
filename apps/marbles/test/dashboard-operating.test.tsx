@@ -25,9 +25,7 @@ const WORKFLOW_AVAILABLE = /Available\s+: throughout foundry/;
 const WORKFLOW_COST = /Cost\s+: \$0\.0421 est\./;
 const UNPRICED_RUN = /Cost\s+: no usage recorded/;
 
-function close() {
-  // Quitting is covered in dashboard-quit.test.tsx.
-}
+const close = () => undefined;
 
 afterEach(async () => {
   await unmount();

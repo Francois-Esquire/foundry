@@ -348,7 +348,6 @@ export const ping = step("ping").do(() => "pong");`
     expect(ended.stderr).not.toContain("killing it");
     expect(Date.now() - begun).toBeLessThan(3000);
 
-    // The accepted mutation survived MCP disconnect in the daemon
     const listed = spawnSync(
       "bun",
       cliArgs("tasks", "list", "--source", source, "--json"),

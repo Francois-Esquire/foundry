@@ -29,13 +29,6 @@ export function createGatewayClient(transport: GatewayTransport): GatewayClient 
   });
 }
 
-/**
- * A non-reconnecting v1 client for the Program side of the host-opened socket.
- * A socket failure rejects every pending call and stream read; ending a stream
- * early (iterator \`return()\` or its signal) sends \`cancel\` and forgets it, so
- * frames the host sent before it saw the cancel are ignored. Reconnecting is a
- * new socket and a new transport.
- */
 export function createWebSocketGatewayTransport(socket: GatewaySocket): GatewayTransport {
   const maximumFrameBytes = 1024 * 1024;
   const pending = new Map<string, Call>();
@@ -48,7 +41,6 @@ export function createWebSocketGatewayTransport(socket: GatewaySocket): GatewayT
     resolveReady = resolve;
     rejectReady = reject;
   });
-  // A socket may fail before anything waits for the handshake.
   readyPromise.catch(() => undefined);
   const failAll = (error: Error): void => {
     failure ??= error;
@@ -89,7 +81,6 @@ export function createWebSocketGatewayTransport(socket: GatewaySocket): GatewayT
         return;
       }
       if (typeof frame.id !== "string") return;
-      // A call that already ended was forgotten: its late frames fall here.
       const call = pending.get(frame.id);
       if (call === undefined) return;
       if (frame.kind === "result") {
@@ -117,7 +108,6 @@ export function createWebSocketGatewayTransport(socket: GatewaySocket): GatewayT
         try {
           send(socket, { kind: "cancel", id });
         } catch {
-          // The socket is closing; the host ends the request with it.
         }
       }
     });
@@ -155,7 +145,6 @@ export function createWebSocketGatewayTransport(socket: GatewaySocket): GatewayT
   });
 }
 
-/** One request: a unary result or a stream of events. It is released once, when it settles or is returned. */
 class Call implements AsyncIterableIterator<unknown> {
   readonly unary: Promise<unknown>;
   #resolveUnary: (value: unknown) => void = () => undefined;
@@ -171,7 +160,6 @@ class Call implements AsyncIterableIterator<unknown> {
       this.#resolveUnary = resolve;
       this.#rejectUnary = reject;
     });
-    // A stream never reads its unary result.
     this.unary.catch(() => undefined);
   }
   get settled(): boolean {
@@ -188,7 +176,6 @@ class Call implements AsyncIterableIterator<unknown> {
       this.#waiting.push({ resolve, reject });
     });
   }
-  /** Ends the stream early: the host is told to cancel it and its state is dropped. */
   return(): Promise<IteratorResult<unknown>> {
     this.#values = [];
     this.#failure = undefined;
@@ -226,18 +213,14 @@ class Call implements AsyncIterableIterator<unknown> {
   }
 }
 
-/** The server side of a socket, such as Bun's \`ServerWebSocket\`: the host connects to the Program. */
 export interface ProgramSocket {
   readonly readyState: number;
   send(data: string): unknown;
   close(code?: number, reason?: string): void;
 }
 
-/** The Program's end of the host Gateway connection. */
 export interface ProgramGateway {
-  /** A client over the host's current connection; undefined until the host connects. */
   readonly client: GatewayClient | undefined;
-  /** Handlers for the \`/_foundry/module-gateway\` upgrade, as \`Bun.serve({ websocket })\` takes them. */
   readonly websocket: {
     open(socket: ProgramSocket): void;
     message(socket: ProgramSocket, message: unknown): void;
@@ -290,16 +273,13 @@ export function createProgramGateway(): ProgramGateway {
   };
 }
 
-/** What the host shares as \`works.system.theme\`: the selected mode and the appearance in effect. */
 export interface ModuleTheme {
   readonly mode: "auto" | "light" | "dark";
   readonly effective: "light" | "dark";
   readonly revision: number;
 }
 
-/** The same-origin route a composed Program relays the theme on, beside \`/_module/graphql\`. */
 export const MODULE_THEME_PATH = "/_module/theme";
-/** The Manifest alias the relay reads: \`{ "alias": "theme", "capability": "works.system.theme", "version": 1 }\`. */
 export const MODULE_THEME_ALIAS = "theme";
 
 export function isModuleTheme(value: unknown): value is ModuleTheme {
@@ -314,13 +294,6 @@ export function isModuleTheme(value: unknown): value is ModuleTheme {
   );
 }
 
-/**
- * Relays the host theme to the Program's own View as server-sent events, one
- * validated snapshot per event. It answers 200 only once the host has sent an
- * authorized snapshot; any other status means the theme is unavailable. A View
- * that reads slower than the host changes gets the newest snapshot, never a
- * backlog. Disconnecting the View cancels the Gateway stream.
- */
 export async function relayModuleTheme(gateway: { readonly client: GatewayClient | undefined }, request: Request, alias: string = MODULE_THEME_ALIAS): Promise<Response> {
   if (request.method !== "GET") return new Response(null, { status: 405, headers: { allow: "GET" } });
   const client = gateway.client;
@@ -359,7 +332,6 @@ export async function relayModuleTheme(gateway: { readonly client: GatewayClient
         wake?.();
       }
     } catch {
-      // Revoked, cancelled or disconnected: the response ends below.
     }
     settle();
   })();
@@ -381,7 +353,6 @@ export async function relayModuleTheme(gateway: { readonly client: GatewayClient
         try {
           stream.close();
         } catch {
-          // The View already went away.
         }
       },
       cancel() {
@@ -403,19 +374,10 @@ function relayStatus(error: unknown): number {
 
 export interface WatchModuleThemeOptions {
   readonly signal?: AbortSignal;
-  /** The relay; the composer's same-origin route by default. */
   readonly url?: string;
-  /** The first wait before reconnecting after the theme becomes unavailable; it doubles up to 30 s. */
   readonly retryMs?: number;
 }
 
-/**
- * Follows the host theme in a Module View through \`fetch\` and a streaming
- * reader. \`onTheme(null)\` means unavailable (not approved, revoked,
- * disconnected or an older Program without the relay): clear explicit mode
- * state and let CSS \`prefers-color-scheme\` decide until a fresh snapshot
- * arrives. Reconnects with backoff, and resolves once \`signal\` aborts.
- */
 export async function watchModuleTheme(onTheme: (theme: ModuleTheme | null) => void, options: WatchModuleThemeOptions = {}): Promise<void> {
   const { signal } = options;
   const firstDelay = options.retryMs ?? 1000;
@@ -431,7 +393,6 @@ export async function watchModuleTheme(onTheme: (theme: ModuleTheme | null) => v
       delay = firstDelay;
       report(theme);
     });
-    // Read again: the read above may have ended because the signal aborted.
     if (aborted(signal)) return;
     report(null);
     await sleep(delay, signal);
@@ -439,7 +400,6 @@ export async function watchModuleTheme(onTheme: (theme: ModuleTheme | null) => v
   }
 }
 
-/** Reads one relay response until it ends, fails or carries an invalid event. */
 async function readModuleTheme(url: string, signal: AbortSignal | undefined, onTheme: (theme: ModuleTheme) => void): Promise<void> {
   let response: Response;
   try {
@@ -452,7 +412,6 @@ async function readModuleTheme(url: string, signal: AbortSignal | undefined, onT
     return;
   }
   const reader = response.body.getReader();
-  // Stopping releases the reader even where an aborted fetch leaves its body open.
   const release = (): void => {
     reader.cancel().catch(() => undefined);
   };
@@ -482,7 +441,6 @@ async function readModuleTheme(url: string, signal: AbortSignal | undefined, onT
     return;
   } finally {
     signal?.removeEventListener("abort", release);
-    // Releases the connection; the relay then cancels its Gateway stream.
     await reader.cancel().catch(() => undefined);
   }
 }

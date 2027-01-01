@@ -92,7 +92,6 @@ it("serves the workspace's tasks: historical CLI task before observer cutoff, ta
   const { marblesDir: state } = home.layout;
   const source = join(root, "marbles.ts");
   const seen = join(root, "seen.jsonl");
-  // Seed a historical task before installing the observers
   await writeFile(
     source,
     `import { step, tasks } from "@foundry.sh/marbles";
@@ -120,7 +119,6 @@ export const titles = step("titles").do(async () => (await tasks.list()).items.m
   expect(keptBefore.tasks).toEqual([{ tags: ["cli"], title: "From CLI" }]);
   expect(keptBefore.deliveries).toEqual([]);
 
-  // Now install observers and restart daemon so observer cutoff starts after the historical task
   await stopDaemon(home);
   await writeFile(
     source,

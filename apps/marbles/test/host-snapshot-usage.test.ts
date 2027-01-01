@@ -38,7 +38,6 @@ const host = await hostWorkspace({
   marblesDir: state,
   source: ${JSON.stringify(join(root, "workspace", "marbles.ts"))},
 });
-/** What a snapshot shows of runs, Logs, Feed and every usage total. */
 const shown = (snapshot) => {
   const run = snapshot.runs[0];
   return {
@@ -86,7 +85,6 @@ export const plain = step("plain").do(() => 1);
       root,
       `const launched = await host.engine.launch("plain", {});
 await launched.result;
-// A saved turn for the run, as the agents manager records one.
 await host.engine.usage.record({
   agentId: "reviewer",
   completedAt: Date.now(),
@@ -107,11 +105,9 @@ await host.snapshot();
 report.recoveryDown = shown(await host.snapshot());
 globalThis.usageDown = false;
 await host.snapshot();
-// Failing again after a read succeeded: logged again.
 globalThis.usageDown = true;
 report.downAgain = shown(await host.snapshot());
 globalThis.usageDown = false;
-// The usage facts' table gone from the database: reading them fails.
 await writeDatabase(join(state, "marbles.db"), (database) =>
   database.run(sql\`drop table marbles_usage_facts\`)
 );

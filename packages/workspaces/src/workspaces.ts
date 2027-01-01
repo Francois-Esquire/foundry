@@ -1,5 +1,6 @@
 import type { Page, PageInput } from "@foundry/core/pagination";
 import { asyncScope } from "@foundry/lib/async-scope";
+import { trySync } from "@foundry/lib/errors";
 import { KeyedQueue } from "@foundry/lib/keyed-queue";
 import { INITIAL_REVISION } from "@foundry/lib/revision";
 import { type Clock, systemClock } from "@foundry/lib/time";
@@ -956,11 +957,7 @@ export class Workspaces<
   }
 
   #safeReport(error: unknown): void {
-    try {
-      this.#context.report(error);
-    } catch {
-      // Never let a listener or error reporter mask primary errors or abort cleanup.
-    }
+    trySync(() => this.#context.report(error));
   }
 
   #notifyWaitUntil(promise: Promise<unknown>): void {

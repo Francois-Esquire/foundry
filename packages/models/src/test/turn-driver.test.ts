@@ -488,8 +488,6 @@ describe("Codex stale turn isolation", () => {
       spawn: async () => child,
     });
 
-    // FakeAppServer returns turn.id = "turn-1" (submission ID), while the
-    // resumed thread continues emitting under its already-active "turn-existing".
     const stream = await driver.run(
       runOptions({ nativeSessionId: "thread-1", profile: PROFILE })
     );

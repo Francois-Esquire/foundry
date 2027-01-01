@@ -1477,7 +1477,6 @@ describe("top-level git and worktree resources", () => {
       "types-filtered observer receives only worktree.connected"
     ).toBe(true);
 
-    // SQLite-backed delivery within one engine lifetime + ManagedWorkspaceRecords + recordedSources("worktrees") check via createEngine.
     const stateDir = join(tmpdir(), `marbles-observe-sqlite-${Date.now()}`);
     dirs.push(stateDir);
     await mkdir(stateDir, { recursive: true });
@@ -1627,7 +1626,6 @@ describe("top-level git and worktree resources", () => {
       };
     });
 
-    // Sibling sandbox active guard: connecting workflow checkout while a parallel sibling has an active sandbox fails.
     let sandboxStarted!: () => void;
     const sandboxReady = new Promise<void>((resolve) => {
       sandboxStarted = resolve;
@@ -1658,7 +1656,6 @@ describe("top-level git and worktree resources", () => {
       .parallel({ a: siblingSandboxStep, b: siblingConnectStep })
       .next(siblingJoinStep);
 
-    // Inherited connect after own sandbox started on matching cwd still binds worktree.current.
     const sameCwdAfterSandboxStep = step("same-cwd-after-sandbox-step")
       .config({ sandbox: { image: "img:same-cwd" } })
       .do(async () => {
@@ -1729,7 +1726,6 @@ describe("top-level git and worktree resources", () => {
       hasSandbox: false,
     });
 
-    // Completed scoped connect clears its ledger entry so removing wtB before resume does not fail replay.
     const suspended = await engine.launch("clear-ledger-step", {});
     await vi.waitFor(async () => {
       const open = (await engine.feed()).filter(
@@ -1775,8 +1771,6 @@ describe("top-level git and worktree resources", () => {
       currentRoot: root,
     });
 
-    // Monorepo subdirectory workspace: never trust enclosing repo root via connect or explicit mount,
-    // while still trusting a separate verified linked checkout.
     const appDir = join(root, "packages", "app");
     const secretDir = join(root, "packages", "secret");
     await mkdir(appDir, { recursive: true });

@@ -58,7 +58,6 @@ const held = await client.transaction(${JSON.stringify(kind === "write" ? "write
 await held.execute(${JSON.stringify(kind === "write" ? "INSERT INTO parent VALUES (99)" : "SELECT count(*) FROM parent")});
 process.stdout.write("held\\n");
 while (!existsSync(${JSON.stringify(release)})) await new Promise((done) => setTimeout(done, 5));
-// Used after the wait, so it is not collected, and rolled back, before.
 await held.rollback();
 client.close();
 `;

@@ -283,7 +283,6 @@ process.stdout.write("NODE_STDOUT\\n");
 console.log("CONSOLE_STDOUT");
 await Bun.write(Bun.stdout, "NATIVE_STDOUT\\n");
 Bun.spawnSync(["echo", "CHILD_STDOUT"], { stdout: "inherit" });
-// What anything the server starts later inherits.
 process.on("exit", () => {
   writeSync(2, "SERVER_MARKER=" + String(process.env.MARBLES_MCP_SERVER) + "\\n");
 });`,

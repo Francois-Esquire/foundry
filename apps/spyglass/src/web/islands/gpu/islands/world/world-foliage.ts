@@ -285,7 +285,6 @@ export function createFoliage(
       scattered = true;
       scatters += 1;
       const scatter = scatters;
-      // Submitting replaces `frame.done`: read it once the callback returned.
       queueMicrotask(() => {
         frame.done.then(() => check(scatter));
       });

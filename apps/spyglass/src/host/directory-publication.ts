@@ -11,6 +11,7 @@ import {
   symlinkSync,
 } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
+import { trySync } from "@foundry/lib/errors";
 
 function generations(directory: string): string {
   return join(dirname(directory), `.${basename(directory)}.generations`);
@@ -74,9 +75,5 @@ export function replaceDirectory(stage: string, directory: string): void {
 }
 
 function removeObsoleteGeneration(path: string): void {
-  try {
-    rmSync(path, { force: true, recursive: true });
-  } catch {
-    // Never report a published dataset as a failed write because of cleanup.
-  }
+  trySync(() => rmSync(path, { force: true, recursive: true }));
 }

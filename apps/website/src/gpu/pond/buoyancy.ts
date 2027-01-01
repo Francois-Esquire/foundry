@@ -31,10 +31,6 @@ const GRAVITY = 7.8;
 const PITCH_INERTIA = 0.22;
 const ROLL_INERTIA = 0.08;
 
-/** Four submerged supports approximate displaced volume; unit mass, equilibrium draft 0.12.
- * Forces act only while wet. Their lever arms produce pitch and roll, with drag
- * relative to the moving water. Caller advances at a fixed 120 Hz.
- */
 export function advanceBuoyancy(
   state: FloatState,
   x: number,
@@ -84,8 +80,6 @@ export function advanceBuoyancy(
     pitchTorque += localX * force;
     rollTorque -= localZ * force;
   }
-  // Forward flow resists angular motion as the hull pushes through water.
-  // This keeps a strong bow wave from exciting repeated pitch/roll swings.
   const angularDamping = damping + Math.abs(speed) * 0.35;
   state.verticalSpeed += lift * dt;
   state.pitchSpeed +=

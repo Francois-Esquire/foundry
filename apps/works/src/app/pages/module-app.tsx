@@ -112,8 +112,6 @@ function ModuleAppSession() {
     input: release ? { id: moduleId, release } : { id: moduleId },
     retry: false,
   });
-  // Keep binding in the query key so switching bindings on the same module
-  // tears down the old live session instead of reusing it across remount.
   const opened = useQuery({
     ...opening,
     queryKey: [...opening.queryKey, binding],

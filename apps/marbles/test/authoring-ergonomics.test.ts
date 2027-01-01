@@ -327,10 +327,6 @@ describe("authoring ergonomics", () => {
       "no false-positive unexported warnings for cross-file imports"
     ).toEqual([]);
 
-    // Regression: genuinely unexported unnamed-target schedules with the same
-    // cadence as an exported unnamed pipeline, two distinct unexported unnamed
-    // schedules (must not collapse into 1), and unexported observer/monitor
-    // sharing a name with exported ones must ALL warn.
     const second = await makeWorkspace({
       "consumer.ts": `
         import { schedule, workflow } from "@foundry.sh/marbles";
@@ -354,12 +350,10 @@ describe("authoring ergonomics", () => {
           .do(() => "ok");
         export const exportedObserver = observe(workflow, () => undefined, { name: "audit" });
 
-        // Two genuinely unexported unnamed-target schedules with the same cadence
         const hiddenA = workflow().next(step("hidden-a").do(() => 1));
         const hiddenB = workflow().next(step("hidden-b").do(() => 2));
         const forgottenA = schedule(hiddenA).every("3h");
         const forgottenB = schedule(hiddenB).every("3h");
-        // Genuinely unexported monitor and observer sharing names with exported ones
         const forgottenMonitor = monitor("https://example.com/shadow")
           .name("health")
           .every("5m")

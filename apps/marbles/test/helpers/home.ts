@@ -56,11 +56,9 @@ async function tearDown(
   root: string,
   records: string
 ): Promise<void> {
-  try {
-    await stopProcess({ layout: home.layout, timeoutMs: STOP_ASKED_MS });
-  } catch {
-    // Not answering, or not stopping in time: it is signalled below.
-  }
+  await stopProcess({ layout: home.layout, timeoutMs: STOP_ASKED_MS }).catch(
+    () => undefined
+  );
   const problems = await stopRecorded(records, {
     name: RUN_ENV,
     value: root,

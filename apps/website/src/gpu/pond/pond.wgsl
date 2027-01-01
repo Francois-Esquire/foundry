@@ -26,7 +26,6 @@ struct Params {
 fn paperColor() -> vec3f { return params.paper.rgb; }
 fn inkColor() -> vec3f {
   let luminance = dot(params.paper.rgb, vec3f(0.2126, 0.7152, 0.0722));
-  // Foundry ink (#1c1a17) on light paper, warm paper (#fbf9f4) on dark surfaces.
   return select(vec3f(0.1098, 0.102, 0.0902), vec3f(0.9843, 0.9765, 0.9569), luminance < 0.45);
 }
 
@@ -65,8 +64,6 @@ fn waterAt(p: vec2f) -> vec4f {
   let gradient = vec2f(mix(b.x - a.x, d.x - c.x, f.y), mix(c.x - a.x, d.x - b.x, f.x)) / cell;
   return vec4f(value.x, gradient, value.y);
 }
-// Centered shading normals stay continuous across the simulation cells.
-// Picking and buoyancy retain the exact bilinear surface and its derivatives.
 fn waterShading(p: vec2f) -> vec4f {
   let cell = params.grid.zw / (params.grid.xy - 1.0);
   let center = waterAt(p).x;
@@ -79,8 +76,6 @@ fn waterShading(p: vec2f) -> vec4f {
   return vec4f(center, vec2f(right - left, below - above) / (2.0 * cell), curvature);
 }
 
-// Reconstruct smooth pressure contours between the simulator's samples.
-// A cubic B-spline damps sub-cell ripples without squaring off the crests.
 fn cubicWeights(t: f32) -> vec4f {
   let s = 1.0 - t;
   return vec4f(s*s*s, 4.0 - 6.0*t*t + 3.0*t*t*t,
@@ -102,7 +97,6 @@ fn disturbance(p: vec2f) -> f32 {
   return result;
 }
 
-// Rigid hull orientation comes entirely from the four buoyancy supports.
 fn project(v: vec3f, reflection: bool) -> vec2f {
   let h = params.boat.z;
   let pitch = params.floating.y;
@@ -112,7 +106,6 @@ fn project(v: vec3f, reflection: bool) -> vec2f {
   let x = v.x * cos(pitch) - rolledY * sin(pitch);
   var y = v.x * sin(pitch) + rolledY * cos(pitch) + params.floating.x;
   let world = vec2f(x * cos(h) - z * sin(h), x * sin(h) + z * cos(h)) + params.boat.xy;
-  // Clip the submerged hull against the actual wave, leaving an ink waterline.
   if (v.y < 0.0 || reflection) {
     let level = waterAt(world).x;
     if (v.y < 0.0) { y = max(y, level + 0.004); }
@@ -126,7 +119,6 @@ fn hullPoint(angle: f32, lower: bool) -> vec3f {
   let c = cos(angle);
   let width = 0.25 * (1.0 - 0.3 * c);
   let scale = select(1.0, 0.78, lower);
-  // A slight sheer lifts the ends without changing the toy's broad, simple form.
   let sheer = 0.025 * pow(abs(c), 4.0) + 0.012 * max(c, 0.0);
   return vec3f(c * 0.65 * scale, select(0.19 + sheer, -0.12, lower), sin(angle) * width * scale);
 }
@@ -134,8 +126,6 @@ fn sailPoint(u: f32, v: f32) -> vec3f {
   let fill = params.sailing.w;
   let angle = params.sailing.x * (1.0 - v * 0.22);
   let slack = 1.0 - abs(fill);
-  // Fixed corners and a full cloth belly. Only the free edge flutters;
-  // a loaded sail is taut, while a tack briefly shakes the tension out.
   let flutter = (sin(params.time * 11.0 - v * 13.0) + 0.4 * sin(params.time * 17.0 + u * 19.0))
       * (0.008 + slack * 0.055 + min(abs(params.sailing.z), 1.0) * 0.025) * u * v * 4.0;
   let belly = 27.0 * u * v * max(0.0, 1.0 - u - v) * fill * 0.20;
@@ -148,9 +138,6 @@ fn paintBoat(p: vec2f, base: vec3f, aa: f32, reflection: bool) -> vec3f {
   var color = base;
   let localPaper = p - vec2f(params.boat.x, params.boat.y * params.camera.x);
   let width = 0.0075 * params.ink * (1.0 + 0.16 * sin(localPaper.x * 31.0 + localPaper.y * 17.0) + 0.08 * sin(localPaper.y * 63.0));
-  // Project the whole closed shell, then paint its union once. A heading-only
-  // face test dropped tapered bow/stern panels during turns and ignored heel.
-  // The deck covers the back faces; no visible side changes abruptly at a cutoff.
   var hull = 100.0;
   var waterline = 100.0;
   for (var i = 0; i < HULL_SEGMENTS; i++) {
@@ -163,15 +150,11 @@ fn paintBoat(p: vec2f, base: vec3f, aa: f32, reflection: bool) -> vec3f {
     hull = min(hull, min(triangle(p, a0, a1, b1), triangle(p, a0, b1, b0)));
     waterline = min(waterline, segment(p, a1, b1));
   }
-  // Only the exposed lower silhouette gets a wet edge. Back-side segments
-  // buried inside the shell must not draw across the visible hull.
   let exposed = smoothstep(-0.035, -0.008, hull);
   let wetWidth = 0.018 + params.reflection.z * 0.035;
   let wetEdge = exp(-pow(waterline / wetWidth, 2.0)) * exposed * params.reflection.z;
   color = mix(color, inkColor(), wetEdge * 0.18);
   color = mix(color, mix(inkColor(), paperColor(), 0.075), coverage(hull, aa) * (1.0 - wetEdge * 0.32));
-  // A narrow pale lip beside the pooled ink suggests the surface bending
-  // against the hull. Both bands follow the actual clipped wave intersection.
   let lip = exp(-pow(waterline / (0.009 + aa), 2.0)) * exposed;
   color = mix(color, paperColor(), lip * params.reflection.z * 0.28);
   var deck = 100.0;
@@ -187,8 +170,6 @@ fn paintBoat(p: vec2f, base: vec3f, aa: f32, reflection: bool) -> vec3f {
   color = mix(color, inkColor(), stroke(rim, width * 1.15, aa));
   let deckLine = segment(p, project(vec3f(-0.45, 0.20, 0.0), reflection), project(vec3f(0.53, 0.20, 0.0), reflection));
   color = mix(color, inkColor(), stroke(deckLine, width * 0.35, aa) * 0.25);
-  // Unite the cloth panels before drawing the silhouette. Painting each hem
-  // between panel fills let later panels erase it when the sail turned edge-on.
   var sail = 100.0;
   for (var i = 0; i < 10; i++) {
     let u0 = f32(i) / 10.0;
@@ -234,8 +215,6 @@ fn paintBoat(p: vec2f, base: vec3f, aa: f32, reflection: bool) -> vec3f {
   return color;
 }
 
-// A filled silhouette gives the reflection a pale wash rather than a second
-// ink drawing. Measure only the outer edges, so softened mesh joins stay hidden.
 fn reflectionDistance(p: vec2f) -> f32 {
   var deckInside = 100.0;
   var deckEdge = 100.0;
@@ -270,7 +249,6 @@ fn reflectionDistance(p: vec2f) -> f32 {
   let aa = max(fwidth(p.x), fwidth(p.y)) * 0.85;
   let flatZ = (p.y - params.camera.z) / params.camera.x;
   var ground = vec2f(p.x, flatZ);
-  // Intersect the camera ray with the displaced water, rather than a flat plane.
   for (var i = 0; i < 5; i++) {
     let w = waterAt(ground);
     ground.y -= (params.camera.x * (ground.y - flatZ) - params.camera.y * w.x)
@@ -284,8 +262,6 @@ fn reflectionDistance(p: vec2f) -> f32 {
   let grain = paperGrain(p, aa / 0.85);
   let wash = washDensity(p);
   var color = paperColor();
-  // Fade pigment, not a filled lake: the bare page has no shoreline or tint.
-  // Static paper variation breaks up the dissolve without making its edge boil.
   let fade = smoothstep(0.0, params.brush.y, -pondEdge * (1.0 + wash * 0.3));
   let bank = 0.17 + 0.11 * pow(abs(uv.x * 2.0 - 1.0), 4.0);
   let margin = smoothstep(bank, bank + 0.08, uv.y);
@@ -299,14 +275,10 @@ fn reflectionDistance(p: vec2f) -> f32 {
     if (params.water.y > 0.5) {
       color = mix(color, inkColor(), parkInk);
     } else {
-      // Watercolor spreads farther through wetter patches of paper. Keep this
-      // variation fixed to the page so it does not sparkle as the water moves.
       let wetness = smoothstep(-0.35, 0.35, washDensity(p * 2.4 + vec2f(7.1, -3.8)));
       let spread = mix(0.028, 0.095, wetness) * params.pigmentSpread;
       let feather = mix(6.0, 1.2, params.brush.w);
       let slope = max(length(surface.yz), 0.055);
-      // Convert height contours to approximate distances along the water before
-      // feathering. This keeps steep waves from turning into hairline strokes.
       let crestDistance = abs(surface.x - 0.038 * params.ripples) / slope;
       let contourDistance = abs(surface.x + 0.022 * params.ripples) / slope;
       let crestWash = exp(-pow(crestDistance / spread, feather));
@@ -317,8 +289,6 @@ fn reflectionDistance(p: vec2f) -> f32 {
       let waveFace = smoothstep(0.035, 0.25, surface.y * 0.7 + surface.z);
       let faceWash = waveFace * (0.065 + wetness * 0.035);
       let granulation = clamp(0.92 + wash * 0.18 + grain * 4.0, 0.7, 1.0);
-      // Curved crests collect pigment regardless of whether wind, the hull,
-      // or a click created them. There is no separate painted wake layer.
       let crestPooling = smoothstep(0.4, 1.6, -surface.w) * 0.08;
       let pigment = (faceWash + (crestWash * 0.19 + pigmentBloom * 0.045) * crestFace
           + contourWash * contourFace * 0.16 + crestPooling) * contrast * granulation;
@@ -327,8 +297,6 @@ fn reflectionDistance(p: vec2f) -> f32 {
     var reflected = p + vec2f(surface.y * 0.45, surface.z * 0.25);
     var shimmer = 0.80 + 0.20 * sin(ground.y * 18.0 + surface.z * 8.0 + surface.x * 25.0);
     if (params.water.y > 0.5) {
-      // Small cross waves shear and fragment the reflected mast. They stay
-      // in water coordinates, including while the boat turns or stops.
       let facet = ground + vec2f(surface.x, surface.x * 0.42);
       let drift = washDensity(facet * vec2f(1.5, 6.0) - vec2f(0.1, 0.62) * params.time);
       let riffle = washDensity(facet * vec2f(3.4, 14.0) + vec2f(0.2, 1.3) * params.time);
@@ -381,7 +349,6 @@ fn reflectionDistance(p: vec2f) -> f32 {
         segment(goal, vec2f(0.0, -0.07), vec2f(0.0, 0.07)));
     color = mix(color, blue, stroke(crosshair, 0.009, aa));
   }
-  // Texture belongs to pigment. Empty pixels stay exactly the chosen base color.
   let pigmentCoverage = clamp(length(color - paperColor()) * 3.0, 0.0, 1.0);
   return vec4f(clamp(color + grain * pigmentCoverage, vec3f(0.0), vec3f(1.0)), 1.0);
 }

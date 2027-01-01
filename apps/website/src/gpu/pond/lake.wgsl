@@ -7,8 +7,6 @@ export fn lakeInk(p: vec2f, time: f32, surface: vec4f, disturbance: f32, wash: f
   let dry = smoothstep(0.18, 0.47, washDensity(p * vec2f(0.94, 2.1) + drift));
   let glint = (1.0 - smoothstep(0.0, 0.055 + aa, abs(hair))) * dry;
 
-  // Draw on the steep faces of travelling waves. The same contours respond
-  // to the bow, the stern and a fingertip, and decay with the water itself.
   let slope = vec2f(dpdx(disturbance), dpdy(disturbance)) * vec2f(0.85, 0.60) / aa;
   let steepness = length(slope);
   let wet = smoothstep(0.008, 0.048, steepness);

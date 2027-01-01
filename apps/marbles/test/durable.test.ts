@@ -668,7 +668,6 @@ it("migrates unfinished legacy durable jobs and suspends unattached recovered jo
   const engine = regressionEngine();
   await engine.start();
 
-  // 1. Pre-upgrade unfinished legacy job (`marbles.durable:<key>`) does not hang
   const sharedStore = await Effect.runPromise(makeMemoryQueueStore);
   const store = Layer.succeed(QueueStore, sharedStore);
   const legacyClient = createQueueClient({ ownership: "shared", store });
@@ -692,7 +691,6 @@ it("migrates unfinished legacy durable jobs and suspends unattached recovered jo
     });
     await legacyClient.awaitJob(doneJob.id);
 
-    // Pause pool so unfinished legacy + recovered jobs remain queued across restart
     await legacyClient.configurePool({
       limit: Number.MAX_SAFE_INTEGER,
       name: "marbles.durable",
@@ -733,7 +731,6 @@ it("migrates unfinished legacy durable jobs and suspends unattached recovered jo
     const durableRuns = new DurableRuns(upgradedClient);
     const scopes = new RunScopes();
 
-    // Unfinished legacy job migrates cleanly instead of hanging
     let legacyCalls = 0;
     const migrated = await durableRuns.run(
       "legacy-pending",
@@ -761,7 +758,6 @@ it("migrates unfinished legacy durable jobs and suspends unattached recovered jo
     ).toBe("migrated-value");
     expect(legacyCalls).toBe(1);
 
-    // Completed legacy job is still reused directly
     expect(
       await durableRuns.run(
         "legacy-done",
@@ -772,7 +768,6 @@ it("migrates unfinished legacy durable jobs and suspends unattached recovered jo
       "completed legacy job value is still reused"
     ).toBe("cached-legacy");
 
-    // Reattaching key A must NOT fail recovered key B
     expect(
       await durableRuns.run(
         "reattach-a",

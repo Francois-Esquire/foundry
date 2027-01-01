@@ -7,6 +7,7 @@ import {
   FOUNDRY_ROOT_ENV,
   resolveFoundryPaths,
 } from "@foundry/core/paths";
+import { trySync } from "@foundry/lib/errors";
 import type { Workspace } from "~/storage/workspace";
 import { workspaceAt, workspaceStorage } from "~/storage/workspace";
 
@@ -197,13 +198,9 @@ export function resolveWorkspacesDir(
 ): string {
   const dir = resolve(dataDir);
   const parent = dirname(dir);
-  try {
-    const placed = workspaceStorage(parent, root);
-    if (placed.id === workspaceId && placed.dir === dir) {
-      return parent;
-    }
-  } catch {
-    // Fall back to configured or default workspaces directory when root cannot be canonicalized.
+  const placed = trySync(() => workspaceStorage(parent, root));
+  if (placed?.id === workspaceId && placed.dir === dir) {
+    return parent;
   }
   const configured = layout(env === undefined ? {} : { env });
   if (resolve(marblesDir) === configured.marblesDir) {
