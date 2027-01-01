@@ -108,7 +108,9 @@ export const dreamCycle = workflow("dream-cycle")
           "docs/CONTEXT-MAP.md",
           "docs/adr/*.md",
           ".claude/**",
-          ".agents/plugins/**",
+          "plugins/.claude-plugin/marketplace.json",
+          "plugins/*/plugin.json",
+          "plugins/*/.claude-plugin/plugin.json",
         ]);
         const entries = listed.stdout
           .split("\n")
