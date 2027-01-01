@@ -483,7 +483,7 @@ function containersFor(
         ? await sandboxDriver()
         : sandboxDriver;
     }
-    mkdirSync(worktreeHome, { recursive: true });
+    mkdirSync(worktreeHome, { mode: 0o700, recursive: true });
     const cowMountHome = provisionCowMountHome();
     const declared = [...catalog.workspaces].map((path) => resolve(root, path));
     const { createMicrosandboxDriver } = await import(
@@ -573,7 +573,12 @@ function resolveEngineRoots(
     options.marblesDir ??
     (dataDir === undefined
       ? undefined
-      : resolveMarblesDir(dataDir, options.root, options.workspaceId));
+      : resolveMarblesDir(
+          dataDir,
+          options.root,
+          options.workspaceId,
+          options.environment
+        ));
   const foundryRoot = foundryRootFrom({
     ...(options.environment === undefined ? {} : { env: options.environment }),
     ...(marblesDir === undefined ? {} : { marblesDir }),

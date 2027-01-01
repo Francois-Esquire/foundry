@@ -51,7 +51,12 @@ function withNodeDefaults(
   const marblesDir =
     dataDir === undefined
       ? undefined
-      : resolveMarblesDir(dataDir, options.root, options.workspaceId);
+      : resolveMarblesDir(
+          dataDir,
+          options.root,
+          options.workspaceId,
+          environment
+        );
   const foundryRoot = foundryRootFrom({
     env: environment,
     ...(marblesDir === undefined ? {} : { marblesDir }),

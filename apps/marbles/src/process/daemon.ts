@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { holdsLock } from "@foundry/lib/node/file-lock";
 import { isGone } from "@foundry/lib/node/process-identity";
 import { distUrl } from "~/dist-layout";
-import type { Layout } from "~/paths";
+import { type Layout, layoutEnvironment } from "~/paths";
 import {
   Channel,
   type RequestOptions,
@@ -132,6 +132,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   });
   mkdirSync(layout.marblesDir, { mode: STORAGE_MODE, recursive: true });
   chmodSync(layout.marblesDir, STORAGE_MODE);
+  mkdirSync(dirname(layout.workspacesDir), {
+    mode: STORAGE_MODE,
+    recursive: true,
+  });
+  mkdirSync(layout.workspacesDir, { mode: STORAGE_MODE, recursive: true });
+  chmodSync(layout.workspacesDir, STORAGE_MODE);
   const priorGenerations = readProcessGenerations(layout.marblesDir);
   const claim = claimProcess(layout.marblesDir, {
     artifacts: layout.artifacts,
@@ -341,8 +347,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const id = String(nextId);
     nextId += 1;
     const gen = spawnGenerationProcess({
-      baseDir: layout.baseDir,
       cwd: layout.marblesDir,
+      env: layoutEnvironment(layout),
       id,
       onExit,
       safePrint,

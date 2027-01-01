@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import {
+  chmodSync,
   closeSync,
   existsSync,
   mkdirSync,
@@ -22,7 +23,7 @@ import type {
   TaskCommandKind,
   TaskCommandResult,
 } from "~/model/tasks";
-import type { Layout } from "~/paths";
+import { type Layout, layoutEnvironment } from "~/paths";
 import { Channel, socketTransport } from "~/process/channel";
 import {
   type CommandMethod,
@@ -231,6 +232,13 @@ function startDetachedDaemon(options: ConnectOptions): SpawnedDaemon {
     recursive: true,
   });
   mkdirSync(layout.marblesDir, { mode: STORAGE_MODE, recursive: true });
+  chmodSync(layout.marblesDir, STORAGE_MODE);
+  mkdirSync(dirname(layout.workspacesDir), {
+    mode: STORAGE_MODE,
+    recursive: true,
+  });
+  mkdirSync(layout.workspacesDir, { mode: STORAGE_MODE, recursive: true });
+  chmodSync(layout.workspacesDir, STORAGE_MODE);
   const logPath = layout.daemonLog;
   const logOffset = existsSync(logPath) ? statSync(logPath).size : 0;
   const log = openSync(logPath, "a");
@@ -241,7 +249,7 @@ function startDetachedDaemon(options: ConnectOptions): SpawnedDaemon {
       [...RUNTIME_FLAGS, options.daemonEntry ?? daemonEntry()],
       {
         detached: true,
-        env: { ...process.env, FOUNDRY_ROOT: layout.baseDir },
+        env: { ...process.env, ...layoutEnvironment(layout) },
         stdio: ["ignore", log, log],
       }
     );

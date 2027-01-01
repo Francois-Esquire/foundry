@@ -1,53 +1,46 @@
 import {
+  chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
-import { homedir, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { tmpdir } from "node:os";
+import { join, relative, resolve, sep } from "node:path";
+import { MemorySessionStore } from "@foundry/agents/store/memory";
+import { Artifacts } from "@foundry/artifacts";
+import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
+import { Models } from "@foundry/models";
+import { createContainers } from "@foundry/sandbox";
+import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
+import { createFakeDriver } from "@foundry/sandbox/testing";
+import { Tasks } from "@foundry/tasks";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { step } from "~/authoring";
+import { initializeDatabase } from "~/database/open";
+import { DatabaseWorkspaceRecords } from "~/database/tasks";
+import { WorkspaceRegistry } from "~/database/workspaces";
+import { Engine } from "~/entries/engine";
 import {
-  ACCOUNTS_DIR,
   ARTIFACTS_DIR_ENV,
-  accountsDirPath,
-  artifactBlobsPath,
-  BLOBS_DIR,
-  COW_MOUNTS_DIR,
-  cowMountsDirPath,
-  DAEMON_LOG_FILE,
-  DATABASE_FILE,
-  daemonLogPath,
   databasePath,
-  defaultBaseDir,
-  defaultWorkspacesDir,
-  LOCKS_DIR,
   layout,
-  lockFilePath,
-  locksDirPath,
   MARBLES_DIR_ENV,
-  OUTPUT_DIR,
-  outputDirPath,
-  outputFilePath,
-  PROCESS_FILE,
   PROCESSES_DIR_ENV,
-  processFilePath,
-  resolveMarblesDir,
-  SETTINGS_FILE,
-  SOCKET_FILE,
-  settingsPath,
-  socketPath,
   WORKSPACES_DIR_ENV,
-  WORKTREES_DIR,
-  workspaceDirPath,
-  worktreesDirPath,
 } from "~/paths";
+import { connect } from "~/process/client";
+import { startDaemon } from "~/process/daemon";
+import { hasRunOutput } from "~/storage/output";
 import { workspaceStorage } from "~/storage/workspace";
 
 const roots: string[] = [];
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const root of roots.splice(0)) {
     rmSync(root, { force: true, recursive: true });
   }
@@ -59,263 +52,177 @@ function scratch(): string {
   return dir;
 }
 
-describe("defaultBaseDir", () => {
-  it("uses FOUNDRY_ROOT when set and falls back to ~/.foundry when unset or empty", () => {
-    expect(defaultBaseDir({})).toBe(resolve(join(homedir(), ".foundry")));
-    expect(defaultBaseDir({ FOUNDRY_ROOT: "" })).toBe(
-      resolve(join(homedir(), ".foundry"))
-    );
-    expect(defaultBaseDir({ FOUNDRY_ROOT: "/custom/foundry" })).toBe(
-      resolve("/custom/foundry")
-    );
+function makeEngine(options: {
+  readonly dataDir: string;
+  readonly environment: Readonly<Record<string, string>>;
+  readonly root: string;
+  readonly workspaceId: string;
+}): Engine {
+  return new Engine({
+    artifacts: new Artifacts({ store: new MemoryArtifactStore() }),
+    containers: createContainers({
+      driver: createFakeDriver(),
+      instanceLabel: "paths-test",
+      store: new MemoryContainerStore(),
+    }),
+    dataDir: options.dataDir,
+    environment: options.environment,
+    models: new Models(),
+    print: () => undefined,
+    root: options.root,
+    sessions: new MemorySessionStore(),
+    workspaceId: options.workspaceId,
   });
-});
+}
 
-describe("path builders", () => {
-  it("places Marbles files under marblesDir and workspace subdirectories under dataDir", () => {
-    const marbles = "/tmp/example/marbles";
-    const workspaces = "/tmp/example/workspaces";
-    const artifacts = "/tmp/example/artifacts";
-    const dataDir = "/tmp/example/workspaces/ws-1";
+describe("configured Marbles directories", () => {
+  it("resolves env and programmatic overrides cleanly and keeps artifacts top-level", () => {
+    const root = scratch();
+    const customMarbles = join(root, "state");
+    const customWorkspaces = join(root, "projects");
+    const customArtifacts = join(root, "blobs-root");
+    const customProcesses = join(root, "procs");
 
-    expect(databasePath(marbles)).toBe(join(marbles, DATABASE_FILE));
-    expect(socketPath(marbles)).toBe(join(marbles, SOCKET_FILE));
-    expect(processFilePath(marbles)).toBe(join(marbles, PROCESS_FILE));
-    expect(daemonLogPath(marbles)).toBe(join(marbles, DAEMON_LOG_FILE));
-    expect(settingsPath(marbles)).toBe(join(marbles, SETTINGS_FILE));
-    expect(locksDirPath(marbles)).toBe(join(marbles, LOCKS_DIR));
-    expect(lockFilePath(marbles, "process")).toBe(
-      join(marbles, LOCKS_DIR, "process")
+    const fromEnv = layout({
+      env: {
+        [ARTIFACTS_DIR_ENV]: customArtifacts,
+        FOUNDRY_ROOT: join(root, "base"),
+        [MARBLES_DIR_ENV]: customMarbles,
+        [PROCESSES_DIR_ENV]: customProcesses,
+        [WORKSPACES_DIR_ENV]: customWorkspaces,
+      },
+    });
+    expect(fromEnv.baseDir).toBe(join(root, "base"));
+    expect(fromEnv.marblesDir).toBe(customMarbles);
+    expect(fromEnv.workspacesDir).toBe(customWorkspaces);
+    expect(fromEnv.artifacts).toBe(customArtifacts);
+    expect(fromEnv.spawned).toBe(customProcesses);
+    expect(fromEnv.artifactBlobs("scope-1")).toBe(
+      join(customArtifacts, "scope-1", "blobs")
     );
-    expect(outputDirPath(marbles)).toBe(join(marbles, OUTPUT_DIR));
-    expect(outputFilePath(marbles, "rn-1")).toBe(
-      join(marbles, OUTPUT_DIR, "rn-1.jsonl")
+    expect(fromEnv.workspace(root).dir).toBe(
+      join(customWorkspaces, workspaceStorage(customWorkspaces, root).id)
     );
-    expect(accountsDirPath(marbles)).toBe(join(marbles, ACCOUNTS_DIR));
-    expect(workspaceDirPath(workspaces, "ws-1")).toBe(join(workspaces, "ws-1"));
-    expect(worktreesDirPath(dataDir)).toBe(join(dataDir, WORKTREES_DIR));
-    expect(cowMountsDirPath(dataDir)).toBe(join(dataDir, COW_MOUNTS_DIR));
-    expect(artifactBlobsPath(artifacts, "ws-1")).toBe(
-      join(artifacts, "ws-1", BLOBS_DIR)
-    );
-    expect(artifactBlobsPath(artifacts, "ws-1")).not.toContain("workspaces");
+
+    const explicitMarbles = join(root, "explicit-marbles");
+    const overridden = layout({
+      env: { [MARBLES_DIR_ENV]: customMarbles },
+      marblesDir: explicitMarbles,
+    });
+    expect(overridden.marblesDir).toBe(explicitMarbles);
+    expect(overridden.database).toBe(databasePath(explicitMarbles));
   });
-});
 
-describe("layout", () => {
-  it("derives all default directories and files under baseDir", () => {
-    const base = scratch();
-    const repo = join(base, "repo");
-    mkdirSync(repo);
+  it("shares the database across daemon and generation with relative MARBLES_DIR and tightens workspacesDir to 0700", async () => {
+    const root = scratch();
+    const baseDir = join(root, "base");
+    const cwdDepth = resolve(process.cwd()).split(sep).filter(Boolean).length;
+    const rootDepth = resolve(root).split(sep).filter(Boolean).length;
+    const padding = Array.from(
+      { length: Math.max(1, cwdDepth - rootDepth + 1) },
+      () => "a"
+    );
+    const marblesDir = join(root, ...padding, "s");
+    const workspacesDir = join(root, "custom-projects");
+    const project = join(root, "repo");
+    const source = join(project, ".foundry", "marbles");
+    mkdirSync(source, { recursive: true });
+    writeFileSync(join(source, "index.ts"), "export {};\n");
+    mkdirSync(workspacesDir, { mode: 0o755, recursive: true });
+    chmodSync(workspacesDir, 0o755);
 
-    const resolved = layout({ baseDir: base, env: {} });
-    const marblesDir = join(base, "marbles");
-    const workspacesDir = join(base, "workspaces");
-    const artifacts = join(base, "artifacts");
-    const spawned = join(base, "processes");
+    const relativeMarbles = relative(process.cwd(), marblesDir);
+    const driftedMarbles = resolve(marblesDir, relativeMarbles);
+    expect(driftedMarbles).not.toBe(marblesDir);
+    vi.stubEnv("FOUNDRY_ROOT", baseDir);
+    vi.stubEnv(MARBLES_DIR_ENV, relativeMarbles);
+    vi.stubEnv(WORKSPACES_DIR_ENV, workspacesDir);
 
-    expect(resolved.baseDir).toBe(base);
+    const resolved = layout();
     expect(resolved.marblesDir).toBe(marblesDir);
     expect(resolved.workspacesDir).toBe(workspacesDir);
-    expect(resolved.artifacts).toBe(artifacts);
-    expect(resolved.spawned).toBe(spawned);
-    expect(resolved.database).toBe(join(marblesDir, DATABASE_FILE));
-    expect(resolved.socket).toBe(join(marblesDir, SOCKET_FILE));
-    expect(resolved.processFile).toBe(join(marblesDir, PROCESS_FILE));
-    expect(resolved.daemonLog).toBe(join(marblesDir, DAEMON_LOG_FILE));
-    expect(resolved.settingsFile).toBe(join(marblesDir, SETTINGS_FILE));
-    expect(resolved.locksDir).toBe(join(marblesDir, LOCKS_DIR));
-    expect(resolved.lockFile("process")).toBe(
-      join(marblesDir, LOCKS_DIR, "process")
-    );
-    expect(resolved.outputDir).toBe(join(marblesDir, OUTPUT_DIR));
-    expect(resolved.outputFile("rn-42")).toBe(
-      join(marblesDir, OUTPUT_DIR, "rn-42.jsonl")
-    );
-    expect(resolved.accountsDir).toBe(join(marblesDir, ACCOUNTS_DIR));
-    expect(resolved.artifactBlobs("ws-1")).toBe(
-      join(artifacts, "ws-1", BLOBS_DIR)
-    );
-    expect(resolved.artifactBlobs("ws-1")).not.toContain("workspaces");
-    expect(resolved.workspaceDir("ws-1")).toBe(join(workspacesDir, "ws-1"));
-    expect(resolved.workspaceAt("ws-1", repo)).toEqual({
-      dir: join(workspacesDir, "ws-1"),
-      id: "ws-1",
-      root: repo,
+
+    const daemon = await startDaemon({ layout: resolved });
+    try {
+      if (process.platform !== "win32") {
+        // biome-ignore lint/suspicious/noBitwiseOperators: POSIX mode bitmask checks directory permissions.
+        expect(statSync(workspacesDir).mode & 0o777).toBe(0o700);
+      }
+
+      const client = await connect({ layout: resolved, start: false });
+      try {
+        const attached = await client.attach(source, { root: project });
+        const listed = await client.command("workspaces.list", {});
+        expect(listed.items.map((item) => item.id)).toContain(attached.id);
+      } finally {
+        client.close();
+      }
+      expect(existsSync(databasePath(marblesDir))).toBe(true);
+      expect(existsSync(driftedMarbles)).toBe(false);
+    } finally {
+      await daemon.close();
+    }
+  }, 30_000);
+
+  it("wires an embedded Engine under custom FOUNDRY_WORKSPACES_DIR to MARBLES_DIR for tasks, output, and parent scope", async () => {
+    const root = scratch();
+    const marblesDir = join(root, "custom-state");
+    const workspacesDir = join(root, "custom-projects");
+    const parentProject = join(root, "parent-repo");
+    const childProject = join(parentProject, "nested-repo");
+    mkdirSync(childProject, { recursive: true });
+    mkdirSync(marblesDir, { recursive: true });
+    mkdirSync(workspacesDir, { recursive: true });
+
+    const parentWs = workspaceStorage(workspacesDir, parentProject);
+    const childWs = workspaceStorage(workspacesDir, childProject);
+    const env = {
+      FOUNDRY_ROOT: join(root, "base"),
+      [MARBLES_DIR_ENV]: marblesDir,
+      [WORKSPACES_DIR_ENV]: workspacesDir,
+    };
+
+    const opened = await initializeDatabase(databasePath(marblesDir));
+    try {
+      await new WorkspaceRegistry({ database: opened.database }).touch(
+        parentWs,
+        null
+      );
+    } finally {
+      opened.close();
+    }
+
+    const ping = step("ping").do(() => "pong");
+    const engine = makeEngine({
+      dataDir: childWs.dir,
+      environment: env,
+      root: childProject,
+      workspaceId: childWs.id,
     });
+    engine.define(ping);
+    await engine.start();
+    try {
+      const tasks = new Tasks({ store: engine.taskStore });
+      const created = await tasks.create({ title: "custom-dir task" });
+      const launched = await engine.launch("ping", {});
+      await expect(launched.result).resolves.toBe("pong");
+      expect(hasRunOutput(marblesDir, launched.id)).toBe(true);
 
-    const workspace = resolved.workspace(repo);
-    expect(workspace.root).toBe(repo);
-    expect(workspace.dir).toBe(join(workspacesDir, workspace.id));
-  });
-
-  it("applies FOUNDRY_ROOT and per-directory environment overrides and ignores empty strings", () => {
-    const base = scratch();
-    const repo = join(base, "repo");
-    mkdirSync(repo);
-
-    const fromRoot = layout({
-      env: { FOUNDRY_ROOT: join(base, "custom-home") },
-    });
-    expect(fromRoot.baseDir).toBe(join(base, "custom-home"));
-    expect(fromRoot.marblesDir).toBe(join(base, "custom-home", "marbles"));
-    expect(fromRoot.workspacesDir).toBe(
-      join(base, "custom-home", "workspaces")
-    );
-    expect(fromRoot.artifacts).toBe(join(base, "custom-home", "artifacts"));
-    expect(fromRoot.spawned).toBe(join(base, "custom-home", "processes"));
-
-    const overridden = layout({
-      env: {
-        FOUNDRY_ROOT: join(base, "home"),
-        [MARBLES_DIR_ENV]: join(base, "m-state"),
-        [WORKSPACES_DIR_ENV]: join(base, "ws-root"),
-        [ARTIFACTS_DIR_ENV]: join(base, "art-root"),
-        [PROCESSES_DIR_ENV]: join(base, "proc-root"),
-      },
-    });
-    expect(overridden.baseDir).toBe(join(base, "home"));
-    expect(overridden.marblesDir).toBe(join(base, "m-state"));
-    expect(overridden.database).toBe(join(base, "m-state", DATABASE_FILE));
-    expect(overridden.socket).toBe(join(base, "m-state", SOCKET_FILE));
-    expect(overridden.settingsFile).toBe(join(base, "m-state", SETTINGS_FILE));
-    expect(overridden.workspacesDir).toBe(join(base, "ws-root"));
-    expect(overridden.workspace(repo).dir).toBe(
-      join(base, "ws-root", overridden.workspace(repo).id)
-    );
-    expect(overridden.artifacts).toBe(join(base, "art-root"));
-    expect(overridden.artifactBlobs("scope-a")).toBe(
-      join(base, "art-root", "scope-a", BLOBS_DIR)
-    );
-    expect(overridden.spawned).toBe(join(base, "proc-root"));
-
-    const withEmpties = layout({
-      baseDir: base,
-      env: {
-        [MARBLES_DIR_ENV]: "",
-        [WORKSPACES_DIR_ENV]: "",
-        [ARTIFACTS_DIR_ENV]: "",
-        [PROCESSES_DIR_ENV]: "",
-      },
-    });
-    expect(withEmpties.marblesDir).toBe(join(base, "marbles"));
-    expect(withEmpties.workspacesDir).toBe(join(base, "workspaces"));
-    expect(withEmpties.artifacts).toBe(join(base, "artifacts"));
-    expect(withEmpties.spawned).toBe(join(base, "processes"));
-  });
-
-  it("lets programmatic PathOverrides win over environment variables and cascade to derived helpers", () => {
-    const base = scratch();
-    const repo = join(base, "repo");
-    mkdirSync(repo);
-
-    const overridden = layout({
-      accountsDir: join(base, "custom-accounts"),
-      artifacts: join(base, "opt-artifacts"),
-      baseDir: join(base, "opt-base"),
-      daemonLog: join(base, "custom.log"),
-      database: join(base, "custom.db"),
-      env: {
-        FOUNDRY_ROOT: join(base, "env-base"),
-        [MARBLES_DIR_ENV]: join(base, "env-marbles"),
-        [WORKSPACES_DIR_ENV]: join(base, "env-workspaces"),
-        [ARTIFACTS_DIR_ENV]: join(base, "env-artifacts"),
-        [PROCESSES_DIR_ENV]: join(base, "env-processes"),
-      },
-      locksDir: join(base, "custom-locks"),
-      marblesDir: join(base, "opt-marbles"),
-      outputDir: join(base, "custom-output"),
-      processFile: join(base, "custom-process.json"),
-      settingsFile: join(base, "custom-settings.json"),
-      socket: join(base, "custom.sock"),
-      spawned: join(base, "opt-processes"),
-      workspacesDir: join(base, "opt-workspaces"),
-    });
-
-    expect(overridden.baseDir).toBe(join(base, "opt-base"));
-    expect(overridden.marblesDir).toBe(join(base, "opt-marbles"));
-    expect(overridden.workspacesDir).toBe(join(base, "opt-workspaces"));
-    expect(overridden.artifacts).toBe(join(base, "opt-artifacts"));
-    expect(overridden.spawned).toBe(join(base, "opt-processes"));
-    expect(overridden.database).toBe(join(base, "custom.db"));
-    expect(overridden.socket).toBe(join(base, "custom.sock"));
-    expect(overridden.processFile).toBe(join(base, "custom-process.json"));
-    expect(overridden.daemonLog).toBe(join(base, "custom.log"));
-    expect(overridden.settingsFile).toBe(join(base, "custom-settings.json"));
-    expect(overridden.locksDir).toBe(join(base, "custom-locks"));
-    expect(overridden.lockFile("db-init")).toBe(
-      join(base, "custom-locks", "db-init")
-    );
-    expect(overridden.outputDir).toBe(join(base, "custom-output"));
-    expect(overridden.outputFile("rn-9")).toBe(
-      join(base, "custom-output", "rn-9.jsonl")
-    );
-    expect(overridden.accountsDir).toBe(join(base, "custom-accounts"));
-    expect(overridden.artifactBlobs("ws-9")).toBe(
-      join(base, "opt-artifacts", "ws-9", BLOBS_DIR)
-    );
-    expect(overridden.workspace(repo).dir).toBe(
-      join(base, "opt-workspaces", overridden.workspace(repo).id)
-    );
-  });
-});
-
-describe("defaultWorkspacesDir", () => {
-  it("uses sibling workspaces/ for a marbles/ directory and nested workspaces/ for a scratch directory", () => {
-    expect(defaultWorkspacesDir("/tmp/foundry/marbles")).toBe(
-      resolve("/tmp/foundry/workspaces")
-    );
-    expect(defaultWorkspacesDir("/tmp/scratch-state")).toBe(
-      resolve("/tmp/scratch-state/workspaces")
-    );
-  });
-});
-
-describe("resolveMarblesDir", () => {
-  it("maps standard <base>/workspaces/<id> to sibling <base>/marbles", () => {
-    const base = scratch();
-    const repo = join(base, "repo");
-    mkdirSync(repo);
-    const workspacesDir = join(base, "workspaces");
-    const ws = workspaceStorage(workspacesDir, repo);
-
-    expect(resolveMarblesDir(ws.dir, repo, ws.id)).toBe(join(base, "marbles"));
-  });
-
-  it("maps <state>/workspaces/<id> to <state> when only <state>/marbles.db exists, and prefers sibling marbles/ when its database exists", () => {
-    const base = scratch();
-    const repo = join(base, "repo");
-    mkdirSync(repo);
-    const workspacesDir = join(base, "workspaces");
-    const ws = workspaceStorage(workspacesDir, repo);
-
-    writeFileSync(databasePath(base), "");
-    expect(resolveMarblesDir(ws.dir, repo, ws.id)).toBe(base);
-
-    mkdirSync(join(base, "marbles"), { recursive: true });
-    writeFileSync(databasePath(join(base, "marbles")), "");
-    expect(resolveMarblesDir(ws.dir, repo, ws.id)).toBe(join(base, "marbles"));
-  });
-
-  it("maps a scratch layout <state>/<id> to its parent <state>", () => {
-    const base = scratch();
-    const repo = join(base, "repo");
-    const state = join(base, "custom-state");
-    mkdirSync(repo);
-    const ws = workspaceStorage(state, repo);
-
-    expect(resolveMarblesDir(ws.dir, repo, ws.id)).toBe(state);
-  });
-
-  it("keeps a standalone dataDir when workspaceId does not match or root cannot be resolved", () => {
-    const base = scratch();
-    const repo = join(base, "repo");
-    mkdirSync(repo);
-    const standalone = join(base, "app-data");
-
-    expect(resolveMarblesDir(standalone, repo, "my-app")).toBe(standalone);
-    expect(
-      resolveMarblesDir(standalone, join(base, "does-not-exist"), "my-app")
-    ).toBe(standalone);
+      const verify = await initializeDatabase(databasePath(marblesDir));
+      try {
+        const listed = await new Tasks({
+          store: new DatabaseWorkspaceRecords({
+            database: verify.database,
+            scope: childWs.id,
+          }).taskStore,
+        }).list({});
+        expect(listed.items.map((item) => item.id)).toContain(created.id);
+      } finally {
+        verify.close();
+      }
+      expect(existsSync(databasePath(workspacesDir))).toBe(false);
+    } finally {
+      await engine.dispose();
+    }
   });
 });

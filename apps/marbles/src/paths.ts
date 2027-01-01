@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import {
+  FOUNDRY_PROCESSES_DIR_ENV,
   FOUNDRY_ROOT_DIR,
   FOUNDRY_ROOT_ENV,
   resolveFoundryPaths,
@@ -9,22 +10,22 @@ import {
 import type { Workspace } from "~/storage/workspace";
 import { workspaceAt, workspaceStorage } from "~/storage/workspace";
 
-export const DATABASE_FILE = "marbles.db";
+const DATABASE_FILE = "marbles.db";
 export const SOCKET_FILE = "marbles.sock";
-export const PROCESS_FILE = "process.json";
-export const DAEMON_LOG_FILE = "daemon.log";
-export const SETTINGS_FILE = "settings.json";
-export const LOCKS_DIR = "locks";
-export const OUTPUT_DIR = "output";
-export const ACCOUNTS_DIR = "accounts";
-export const WORKTREES_DIR = "worktrees";
-export const COW_MOUNTS_DIR = "cow-mounts";
-export const BLOBS_DIR = "blobs";
+const PROCESS_FILE = "process.json";
+const DAEMON_LOG_FILE = "daemon.log";
+const SETTINGS_FILE = "settings.json";
+const LOCKS_DIR = "locks";
+const OUTPUT_DIR = "output";
+const ACCOUNTS_DIR = "accounts";
+const WORKTREES_DIR = "worktrees";
+const COW_MOUNTS_DIR = "cow-mounts";
+const BLOBS_DIR = "blobs";
 
 export const MARBLES_DIR_ENV = "MARBLES_DIR";
 export const WORKSPACES_DIR_ENV = "FOUNDRY_WORKSPACES_DIR";
 export const ARTIFACTS_DIR_ENV = "FOUNDRY_ARTIFACTS_DIR";
-export const PROCESSES_DIR_ENV = "FOUNDRY_PROCESSES_DIR";
+export const PROCESSES_DIR_ENV = FOUNDRY_PROCESSES_DIR_ENV;
 
 interface PathOverrides {
   readonly accountsDir?: string;
@@ -72,7 +73,7 @@ function nonEmpty(value: string | undefined): string | undefined {
   return value && value.length > 0 ? value : undefined;
 }
 
-export function defaultBaseDir(
+function defaultBaseDir(
   env: Readonly<Record<string, string | undefined>> = process.env
 ): string {
   return resolve(
@@ -92,7 +93,7 @@ export function processFilePath(marblesDir: string): string {
   return join(resolve(marblesDir), PROCESS_FILE);
 }
 
-export function daemonLogPath(marblesDir: string): string {
+function daemonLogPath(marblesDir: string): string {
   return join(resolve(marblesDir), DAEMON_LOG_FILE);
 }
 
@@ -116,7 +117,7 @@ export function outputFilePath(marblesDir: string, runId: string): string {
   return join(outputDirPath(marblesDir), `${runId}.jsonl`);
 }
 
-export function accountsDirPath(marblesDir: string): string {
+function accountsDirPath(marblesDir: string): string {
   return join(resolve(marblesDir), ACCOUNTS_DIR);
 }
 
@@ -124,7 +125,7 @@ export function artifactBlobsPath(artifactsDir: string, scope: string): string {
   return join(resolve(artifactsDir), scope, BLOBS_DIR);
 }
 
-export function workspaceDirPath(workspacesDir: string, id: string): string {
+function workspaceDirPath(workspacesDir: string, id: string): string {
   return join(resolve(workspacesDir), id);
 }
 
@@ -143,10 +144,21 @@ export function defaultWorkspacesDir(marblesDir: string): string {
     : join(resolved, "workspaces");
 }
 
+export function layoutEnvironment(resolved: Layout): Record<string, string> {
+  return {
+    [FOUNDRY_ROOT_ENV]: resolved.baseDir,
+    [MARBLES_DIR_ENV]: resolved.marblesDir,
+    [WORKSPACES_DIR_ENV]: resolved.workspacesDir,
+    [ARTIFACTS_DIR_ENV]: resolved.artifacts,
+    [PROCESSES_DIR_ENV]: resolved.spawned,
+  };
+}
+
 export function resolveMarblesDir(
   dataDir: string,
   root: string,
-  workspaceId: string
+  workspaceId: string,
+  env?: Readonly<Record<string, string | undefined>>
 ): string {
   const dir = resolve(dataDir);
   const parent = dirname(dir);
@@ -154,6 +166,10 @@ export function resolveMarblesDir(
     const placed = workspaceStorage(parent, root);
     if (placed.id !== workspaceId || placed.dir !== dir) {
       return dir;
+    }
+    const configured = layout(env === undefined ? {} : { env });
+    if (parent === configured.workspacesDir) {
+      return configured.marblesDir;
     }
     if (basename(parent) === "workspaces") {
       const base = dirname(parent);
@@ -170,6 +186,30 @@ export function resolveMarblesDir(
   } catch {
     return dir;
   }
+}
+
+export function resolveWorkspacesDir(
+  dataDir: string,
+  root: string,
+  workspaceId: string,
+  marblesDir: string,
+  env?: Readonly<Record<string, string | undefined>>
+): string {
+  const dir = resolve(dataDir);
+  const parent = dirname(dir);
+  try {
+    const placed = workspaceStorage(parent, root);
+    if (placed.id === workspaceId && placed.dir === dir) {
+      return parent;
+    }
+  } catch {
+    // Fall back to configured or default workspaces directory when root cannot be canonicalized.
+  }
+  const configured = layout(env === undefined ? {} : { env });
+  if (resolve(marblesDir) === configured.marblesDir) {
+    return configured.workspacesDir;
+  }
+  return defaultWorkspacesDir(marblesDir);
 }
 
 export function layout(options: LayoutOptions = {}): Layout {

@@ -28,20 +28,24 @@ function machineUsageMarblesDir(
     (options.home === undefined
       ? undefined
       : join(options.home, FOUNDRY_ROOT_DIR));
-  return layout(baseDir === undefined ? {} : { baseDir }).marblesDir;
+  return layout({
+    ...(baseDir === undefined ? {} : { baseDir }),
+    ...(options.environment === undefined ? {} : { env: options.environment }),
+  }).marblesDir;
 }
 
 function derivedUsageMarblesDir(
   options: Pick<
     UsageAccessOptions,
-    "databaseFile" | "dataDir" | "root" | "workspaceId"
+    "databaseFile" | "dataDir" | "environment" | "root" | "workspaceId"
   >
 ): string | undefined {
   if (options.dataDir !== undefined) {
     return resolveMarblesDir(
       options.dataDir,
       options.root,
-      options.workspaceId
+      options.workspaceId,
+      options.environment
     );
   }
   if (

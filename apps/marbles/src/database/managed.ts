@@ -1,4 +1,3 @@
-import { basename, dirname, resolve } from "node:path";
 import type { SessionMessage, SessionRecord } from "@foundry/agents/session";
 import type {
   MessagePageQuery,
@@ -51,7 +50,7 @@ import type { RecordedUsageFact } from "~/lib/usage";
 import type { ListedSessionStore, SessionStamp } from "~/lib/usage/evidence";
 import type { StoredUsage, UsageStore } from "~/lib/usage/store";
 import { storedUsageFact } from "~/lib/usage/store";
-import { defaultWorkspacesDir, resolveMarblesDir } from "~/paths";
+import { resolveMarblesDir, resolveWorkspacesDir } from "~/paths";
 import { isInsideDir, realPathOf } from "~/storage/workspace";
 
 export function localParentScope(
@@ -243,13 +242,15 @@ export interface WorkspaceDatabaseOptions {
 export function withWorkspaceDatabase(
   options: EngineOptions & { readonly dataDir: string }
 ): WorkspaceDatabaseOptions {
-  const { dataDir, root, workspaceId } = options;
-  const marblesDir = resolveMarblesDir(dataDir, root, workspaceId);
-  const parentDir = dirname(resolve(dataDir));
-  const workspacesDir =
-    basename(parentDir) === "workspaces"
-      ? parentDir
-      : defaultWorkspacesDir(marblesDir);
+  const { dataDir, environment, root, workspaceId } = options;
+  const marblesDir = resolveMarblesDir(dataDir, root, workspaceId, environment);
+  const workspacesDir = resolveWorkspacesDir(
+    dataDir,
+    root,
+    workspaceId,
+    marblesDir,
+    environment
+  );
   const database = new LazyDatabase({
     marblesDir,
     workspaceId,
