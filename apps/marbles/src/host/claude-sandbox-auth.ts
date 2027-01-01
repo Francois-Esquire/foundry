@@ -18,6 +18,7 @@ import { allowedMountRoots } from "~/host/mounts";
 import { prepareSandbox } from "~/host/sandbox/prepare";
 import { layout } from "~/layout";
 import { TRUSTED_PREPARE_ENVIRONMENT } from "~/lib/managers/cli-harnesses";
+import { AUTH_LABEL, parseRowSpec } from "~/lib/managers/sandbox-policy";
 import { containerHolder } from "~/lib/sandbox/holders";
 import type {
   ClaudeSandboxLoginMode,
@@ -248,7 +249,27 @@ export async function clearClaudeSandboxLogin(
   return existed;
 }
 
+function mountedAuthAccount(container: Container): string | undefined {
+  const specJson = container.row?.spec;
+  if (!specJson) {
+    return undefined;
+  }
+  const parsed = parseRowSpec(specJson);
+  const label = parsed.labels[AUTH_LABEL];
+  if (!label) {
+    return undefined;
+  }
+  const expectedTarget = claudeSandboxConfigDir(label);
+  const hasMatchingMount = parsed.mounts.some(
+    (mount) =>
+      mount.id === CLAUDE_SANDBOX_AUTH_MOUNT_ID &&
+      mount.target === expectedTarget
+  );
+  return hasMatchingMount ? label : undefined;
+}
+
 export async function resolveClaudeSandboxAuthDir(input: {
+  readonly authAccount?: string;
   readonly container: Container;
   readonly foundryRoot: string | undefined;
   readonly harness: string;
@@ -258,10 +279,14 @@ export async function resolveClaudeSandboxAuthDir(input: {
   if (input.harness !== "claude-code" || input.foundryRoot === undefined) {
     return undefined;
   }
-  if (!hasClaudeSandboxLogin(input.foundryRoot, input.providerInstanceId)) {
+  const account =
+    mountedAuthAccount(input.container) ??
+    input.authAccount ??
+    input.providerInstanceId;
+  if (!hasClaudeSandboxLogin(input.foundryRoot, account)) {
     return undefined;
   }
-  const configDir = claudeSandboxConfigDir(input.providerInstanceId);
+  const configDir = claudeSandboxConfigDir(account);
   const present = await input.container.commands
     .exec(
       [
@@ -684,13 +709,14 @@ export function startClaudeSandboxLogin(
     }
   };
 
+  let settled = false;
   const opener = browserOpenerFor(options.openBrowser);
   const handleFoundUrl = (found: string) => {
     const opened = opener
       ? opener(found).catch(() => false)
       : Promise.resolve(false);
     opened.then((browserOpened) => {
-      if (signal.aborted) {
+      if (signal.aborted || settled) {
         return;
       }
       emit({ browserOpened, phase: "awaiting-code", url: found });
@@ -783,14 +809,17 @@ export function startClaudeSandboxLogin(
           : { providerInstanceId: options.providerInstanceId }),
         signal,
       });
+      settled = true;
       emit({ ...result, phase: "authenticated" });
       return result;
     } catch (error) {
+      settled = true;
       const failure = error instanceof Error ? error : new Error(String(error));
       emit({ message: failure.message, phase: "failed" });
       rejectUrl(failure);
       throw failure;
     } finally {
+      settled = true;
       stopProcessIfRunning(activeProcess);
       activeProcess = undefined;
       if (container !== undefined) {

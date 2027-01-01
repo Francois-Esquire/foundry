@@ -41,6 +41,7 @@ import {
   WORKSPACE_TARGET,
 } from "~/lib/managers/sandbox-policy";
 import { workingDirectory } from "~/lib/runs/scope";
+import { normalizePath } from "~/lib/shared/paths";
 
 const REUSABLE_ROW_STATUSES: ReadonlySet<string> = new Set([
   "running",
@@ -443,9 +444,11 @@ export class SandboxesManager implements Sandboxes {
       if (!REUSABLE_ROW_STATUSES.has(row.status)) {
         continue;
       }
+      const parsed = parseRowSpec(row.spec);
       if (
+        this.#recordedAuthMatches(parsed, sandbox, containers) &&
         persistentRowMatchesSpec(
-          parseRowSpec(row.spec),
+          parsed,
           sandbox,
           key,
           mountTag,
@@ -818,24 +821,53 @@ export class SandboxesManager implements Sandboxes {
 
   #recordedAuthMatches(
     parsed: ReturnType<typeof parseRowSpec>,
-    sandbox: SandboxDefinition | SandboxSpec
+    sandbox: SandboxDefinition | SandboxSpec,
+    containers: Containers
   ): boolean {
     const recordedAuth = parsed.labels[AUTH_LABEL];
-    const hasAuthMount = parsed.mounts.some((m) => m.id === "claude-auth");
+    const recordedAuthMounts = parsed.mounts.filter(
+      (mount) => mount.id === "claude-auth"
+    );
     if (sandbox.auth === undefined) {
-      return recordedAuth === undefined && !hasAuthMount;
+      return recordedAuth === undefined && recordedAuthMounts.length === 0;
     }
-    return recordedAuth === sandbox.auth && hasAuthMount;
+    if (recordedAuth !== sandbox.auth) {
+      return false;
+    }
+    const explicitLocalBind =
+      containers.capabilities.mounts?.includes("host-directory") === true;
+    let expectedMounts: readonly ContainerMount[];
+    try {
+      expectedMounts = this.#resolveAuthMounts(sandbox, explicitLocalBind);
+    } catch {
+      return false;
+    }
+    if (recordedAuthMounts.length !== expectedMounts.length) {
+      return false;
+    }
+    return expectedMounts.every((expected) =>
+      recordedAuthMounts.some(
+        (recorded) =>
+          recorded.id === expected.id &&
+          recorded.target === expected.target &&
+          expected.source.kind === "host-directory" &&
+          recorded.source?.kind === "host-directory" &&
+          typeof recorded.source.path === "string" &&
+          normalizePath(recorded.source.path) ===
+            normalizePath(expected.source.path)
+      )
+    );
   }
 
   #recordedRowMatches(
+    containers: Containers,
     rowId: string,
     specJson: string,
     sandbox: SandboxDefinition | SandboxSpec,
     overrideMountSource?: string
   ): boolean {
     const parsed = parseRowSpec(specJson);
-    if (!this.#recordedAuthMatches(parsed, sandbox)) {
+    if (!this.#recordedAuthMatches(parsed, sandbox, containers)) {
       return false;
     }
     const requestedAccess = resolvedAccessFor(sandbox);
@@ -892,7 +924,13 @@ export class SandboxesManager implements Sandboxes {
     if (
       row === null ||
       !REUSABLE_ROW_STATUSES.has(row.status) ||
-      !this.#recordedRowMatches(row.id, row.spec, sandbox, overrideMountSource)
+      !this.#recordedRowMatches(
+        containers,
+        row.id,
+        row.spec,
+        sandbox,
+        overrideMountSource
+      )
     ) {
       return undefined;
     }

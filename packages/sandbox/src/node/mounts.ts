@@ -43,7 +43,12 @@ export async function resolveHostMountSpecs(
     return Object.freeze([]);
   }
   const hasGeneralMount = mounts.some(
-    (mount) => allowedRootsById?.[mount.id] === undefined
+    (mount) =>
+      !(
+        allowedRootsById !== undefined &&
+        Object.hasOwn(allowedRootsById, mount.id) &&
+        allowedRootsById[mount.id] !== undefined
+      )
   );
   const generalRoots = hasGeneralMount
     ? await resolveTrustedRoots(allowedRoots)
@@ -71,7 +76,11 @@ export async function resolveHostMountSpecs(
         `sandbox mount "${mount.id}" source must be a directory`
       );
     }
-    const perId = allowedRootsById?.[mount.id];
+    const perId =
+      allowedRootsById !== undefined &&
+      Object.hasOwn(allowedRootsById, mount.id)
+        ? allowedRootsById[mount.id]
+        : undefined;
     let roots = generalRoots;
     if (perId !== undefined) {
       const cached = scopedRoots.get(mount.id);

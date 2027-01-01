@@ -72,6 +72,7 @@ type SandboxPrepare = (
 ) => Promise<PreparedSandbox>;
 
 type SandboxAuthDirResolver = (input: {
+  readonly authAccount?: string;
   readonly container: Container;
   readonly harness: string;
   readonly providerInstanceId?: string;
@@ -119,6 +120,7 @@ interface ChildSessionInfo {
 
 export interface SandboxSessionSettings {
   agentId: string;
+  authAccount?: string;
   authoritySessionId?: string;
   autoApprovalHook?: ApprovalHook;
   container: Container;
@@ -371,6 +373,9 @@ async function prepareSandboxForDriver(
     );
   }
   const sandboxAuthDir = await settings.resolveSandboxAuthDir?.({
+    ...(settings.authAccount === undefined
+      ? {}
+      : { authAccount: settings.authAccount }),
     container,
     harness,
     ...(settings.providerInstanceId === undefined

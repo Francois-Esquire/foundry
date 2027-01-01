@@ -28,6 +28,11 @@ export interface MountDirs {
 interface ParsedRowMount {
   readonly access?: string;
   readonly id?: string;
+  readonly source?: {
+    readonly kind?: string;
+    readonly path?: string;
+  };
+  readonly target?: string;
 }
 
 export interface ParsedRowSpec {

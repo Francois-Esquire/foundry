@@ -172,9 +172,9 @@ function providerRowsFor(snapshot: SetupSnapshot): readonly ProviderRow[] {
     kind: "detected" as const,
     label: entry.label,
     plugin: entry.plugin,
-    ...(entry.plugin === "claude-code"
-      ? { sandboxSignedIn: snapshot.providers.claudeSandboxSignedIn }
-      : {}),
+    ...(entry.sandboxSignedIn === undefined
+      ? {}
+      : { sandboxSignedIn: entry.sandboxSignedIn }),
     scope: entry.scope,
     ...(entry.taken === undefined ? {} : { taken: entry.taken }),
   }));
@@ -665,9 +665,12 @@ export function SetupHubView({
     (message: string) => {
       setClaudeLoginTarget(undefined);
       setStatusMessage(message);
-      actions.refresh().then((next) => setSnapshot(next));
+      task.run(async () => {
+        const next = await actions.refresh();
+        setSnapshot(next);
+      });
     },
-    [actions]
+    [actions, task]
   );
 
   const handleClaudeLoginCancel = useCallback(() => {

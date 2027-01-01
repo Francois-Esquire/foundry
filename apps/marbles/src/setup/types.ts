@@ -24,6 +24,7 @@ export interface SetupDetectedProvider {
   readonly id: string;
   readonly label: string;
   readonly plugin: string;
+  readonly sandboxSignedIn?: boolean;
   readonly scope: SetupScope;
   readonly settings?: Readonly<Record<string, unknown>>;
   readonly taken?: string;

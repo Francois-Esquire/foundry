@@ -357,6 +357,21 @@ it("manages ~/.foundry/auth/claude-code layout, login lifecycle, mount resolutio
         ),
         "dedicated claude-auth mount is permitted under its scoped root"
       ).resolves.toHaveLength(1);
+      await expect(
+        resolveHostMountSpecs(
+          [
+            {
+              access: "read-only",
+              id: "constructor",
+              source: { kind: "host-directory", path: workspaceDir },
+              target: "/workspace",
+            },
+          ],
+          [workspaceDir],
+          { [CLAUDE_SANDBOX_AUTH_MOUNT_ID]: [claudeAuthRoot(foundryRoot)] }
+        ),
+        "inherited Object.prototype property names fall back to general roots"
+      ).resolves.toHaveLength(1);
     } finally {
       rmSync(workspaceDir, { force: true, recursive: true });
     }
@@ -370,6 +385,27 @@ it("manages ~/.foundry/auth/claude-code layout, login lifecycle, mount resolutio
     expect(resolvedDir, "resolves mounted sandbox config dir").toBe(
       `${CLAUDE_SANDBOX_AUTH_TARGET}/default`
     );
+    const resolvedFromDigest = await resolveClaudeSandboxAuthDir({
+      authAccount: "claude-code",
+      container: {
+        ...fakeContainer,
+        row: {
+          ...fakeContainer.row,
+          spec: JSON.stringify({
+            labels: { "marbles.sandbox.auth": "claude-code" },
+            mounts: claudeSandboxAuthMounts(foundryRoot, "claude-code"),
+          }),
+        },
+      } as unknown as Container,
+      foundryRoot,
+      harness: "claude-code",
+      providerInstanceId: "claude-code@sha256:0123456789abcdef",
+      signal: new AbortController().signal,
+    });
+    expect(
+      resolvedFromDigest,
+      "mounted sandbox auth takes precedence over config digest providerInstanceId"
+    ).toBe(`${CLAUDE_SANDBOX_AUTH_TARGET}/default`);
 
     const auth = await sandboxAuth("claude-code", {
       sandboxAuthDir: resolvedDir,

@@ -125,6 +125,9 @@ export async function inspectProviderSetup(
       id: proposal.id,
       label: labelFor(plugins, proposal.plugin, proposal.plugin),
       plugin: proposal.plugin,
+      ...(proposal.plugin === "claude-code"
+        ? { sandboxSignedIn: hasClaudeSandboxLogin(foundryRoot, proposal.id) }
+        : {}),
       scope: proposal.scope === "workspace" ? "local" : "global",
       ...(proposal.settings === undefined
         ? {}

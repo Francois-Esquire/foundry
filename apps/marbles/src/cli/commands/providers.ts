@@ -505,7 +505,12 @@ async function runClaudeLogin(
       );
       ctx.io.print(`Saved under ${completed.dir}`);
     }
+  } catch (error) {
+    promptAbort.abort();
+    await session.cancel();
+    throw error;
   } finally {
+    promptAbort.abort();
     process.off("SIGINT", onSignal);
     process.off("SIGTERM", onSignal);
   }
