@@ -7,7 +7,6 @@ import {
   FOUNDRY_ROOT_ENV,
   resolveFoundryPaths,
 } from "@foundry/core/paths";
-import { trySync } from "@foundry/lib/errors";
 import type { Workspace } from "~/storage/workspace";
 import { workspaceAt, workspaceStorage } from "~/storage/workspace";
 
@@ -189,6 +188,17 @@ export function resolveMarblesDir(
   }
 }
 
+function tryWorkspaceStorage(
+  parent: string,
+  root: string
+): Workspace | undefined {
+  try {
+    return workspaceStorage(parent, root);
+  } catch {
+    return undefined;
+  }
+}
+
 export function resolveWorkspacesDir(
   dataDir: string,
   root: string,
@@ -198,7 +208,7 @@ export function resolveWorkspacesDir(
 ): string {
   const dir = resolve(dataDir);
   const parent = dirname(dir);
-  const placed = trySync(() => workspaceStorage(parent, root));
+  const placed = tryWorkspaceStorage(parent, root);
   if (placed?.id === workspaceId && placed.dir === dir) {
     return parent;
   }
