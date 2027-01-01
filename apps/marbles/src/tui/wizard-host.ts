@@ -7,7 +7,10 @@ import type { WizardKnowledgeSource } from "~/wizard/knowledge";
 import type { WizardEffects } from "~/wizard/proposals";
 
 export interface WizardSetupAccess {
-  readonly hub: Pick<SetupHubActions, "applyDetectedProviders">;
+  readonly hub: Pick<
+    SetupHubActions,
+    "applyDetectedProviders" | "startClaudeSandboxLogin"
+  >;
   readonly openSetup: (section: SetupSection) => void;
   readonly refresh: () => Promise<void>;
   readonly setup: () => SetupSnapshot;
@@ -51,6 +54,12 @@ export function wizardHost(
     knowledge,
     ...(access === undefined
       ? {}
-      : { refreshSetup: access.refresh, setup: access.setup }),
+      : {
+          refreshSetup: access.refresh,
+          setup: access.setup,
+          ...(access.hub.startClaudeSandboxLogin === undefined
+            ? {}
+            : { startClaudeSandboxLogin: access.hub.startClaudeSandboxLogin }),
+        }),
   };
 }

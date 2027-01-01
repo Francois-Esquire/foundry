@@ -90,9 +90,11 @@ What blocks them:
   signal. In a container pids restart low, so a stale lock on a volume can
   look alive.
 - Credentials are host-login shaped. Codex reads `auth.json` under the
-  instance's `CODEX_HOME` (default `~/.codex`); Claude Code sandboxes do not
-  read the host Claude login and require an explicit token from
-  `claude setup-token` (such as `CLAUDE_CODE_OAUTH_TOKEN`) or an API key.
+  instance's `CODEX_HOME` (default `~/.codex`); Claude Code sandboxes never
+  read the host Claude login and instead mount a local persistent sandbox login
+  under `~/.foundry/auth/claude-code/`, or accept an API key or explicit
+  `claude setup-token` token. Plan logins must never be forwarded to hosted
+  third-party sandbox backends.
 - Sandboxes need a hypervisor. The microVM backend needs nested
   virtualization, which container hosts do not give, and the in-memory
   backend cannot run a real CLI, so agent steps that use a sandbox fail on

@@ -1816,7 +1816,8 @@ import { join } from "node:path";
 const args = process.argv.slice(2);
 if (args.slice(0,3).join(" ") !== "auth print-api-key --model") process.exit(1);
 const [vendor] = args[3].split("/");
-console.log(JSON.parse(readFileSync(join(process.env.PI_CODING_AGENT_DIR, "auth.json"), "utf8"))[vendor].access);`,
+const entry = JSON.parse(readFileSync(join(process.env.PI_CODING_AGENT_DIR, "auth.json"), "utf8"))[vendor];
+console.log(entry.key ?? entry.access);`,
     { mode: 0o700 }
   );
   const reference = `TEST_${crypto.randomUUID().replaceAll("-", "").toUpperCase()}`;
@@ -1878,12 +1879,17 @@ console.log(JSON.parse(readFileSync(join(process.env.PI_CODING_AGENT_DIR, "auth.
         anthropic: { access: "selected-subscription", type: "oauth" },
       })
     );
+    await expect(start("pi:saved")).rejects.toThrow(
+      "do not forward saved OAuth logins"
+    );
+    writeFileSync(
+      join(root, "auth.json"),
+      JSON.stringify({
+        anthropic: { key: "selected-api-key", type: "api_key" },
+      })
+    );
     await start("pi:saved");
-    expect(keys).toEqual([
-      "selected-key",
-      "selected-key",
-      "selected-subscription",
-    ]);
+    expect(keys).toEqual(["selected-key", "selected-key", "selected-api-key"]);
   } finally {
     await engine.dispose();
     rmSync(root, { force: true, recursive: true });

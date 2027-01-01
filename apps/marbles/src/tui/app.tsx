@@ -6,6 +6,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import type { StartClaudeLogin } from "~/components/blocks/claude-login-dialog";
 import { theme } from "~/components/ui/theme";
 import type { SettingsChange } from "~/model/settings";
 import type { SetupSection, SetupSnapshot } from "~/setup/types";
@@ -44,10 +45,12 @@ interface HostActions {
   readonly inventory?: InventoryLoader;
   readonly launch: Launcher;
   readonly media?: ThreadMedia;
+  readonly onClaudeSandboxLoginComplete?: (message: string) => Promise<void>;
   readonly providerUsage?: ProviderUsageLoader;
   readonly rollSchedule?: (key: string) => Promise<void>;
   readonly runs: RunActions;
   readonly settings?: (changes: SettingsChange) => Promise<void>;
+  readonly startClaudeSandboxLogin?: StartClaudeLogin;
   readonly switchWorkspace?: (id: string) => void;
   readonly wizard?: WizardHost;
 }
@@ -116,6 +119,7 @@ function DashboardApp({
         key={snapshot.workspaceId ?? snapshot.workspace}
         media={host?.media}
         onAnswer={host?.answer}
+        onClaudeSandboxLoginComplete={host?.onClaudeSandboxLoginComplete}
         onClose={onClose}
         onFocusRun={onFocused}
         onLaunch={host?.launch}
@@ -125,6 +129,7 @@ function DashboardApp({
         onSwitchWorkspace={host?.switchWorkspace}
         onWorkspaceRail={setWorkspaceRail}
         snapshot={snapshot}
+        startClaudeSandboxLogin={host?.startClaudeSandboxLogin}
         toolbar={
           ROUTINE_STATUS.has(snapshot.status) ? undefined : (
             <text fg={theme.colors.mutedForeground} wrapMode="none">

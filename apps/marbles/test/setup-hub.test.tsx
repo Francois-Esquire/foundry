@@ -57,6 +57,7 @@ function makeSnapshot(overrides?: Partial<SetupSnapshot>): SetupSnapshot {
     },
     providers: {
       activeScope: "none",
+      claudeSandboxSignedIn: false,
       configured: false,
       detected: [
         {

@@ -1,5 +1,6 @@
 import type {
   Container,
+  ContainerMount,
   ContainerSpecInput,
   Containers,
   CopyOnWriteDiff,
@@ -21,6 +22,7 @@ import type {
 } from "~/lib/definitions/types";
 import { executionArgs } from "~/lib/durable/execution";
 import {
+  AUTH_LABEL,
   assertNotPersistentWorktreeMount,
   assertValidCowSpec,
   MOUNT_ACCESS_LABEL,
@@ -59,6 +61,7 @@ export type CopyOnWriteStager = (
 
 export interface SandboxesDeps {
   readonly containers: () => Promise<Containers>;
+  readonly extraMounts?: (spec: SandboxSpec) => readonly ContainerMount[];
   readonly root: string;
   readonly stageCopyOnWrite?: CopyOnWriteStager;
   readonly trustMount?: (sourcePath: string) => Promise<void>;
@@ -139,6 +142,7 @@ export function constraintsFor(
   options?: {
     readonly bindWorkspace?: boolean;
     readonly extraLabels?: Readonly<Record<string, string>>;
+    readonly extraMounts?: readonly ContainerMount[];
     readonly overrideMountSource?: string;
     readonly persistent?: boolean;
   }
@@ -169,20 +173,23 @@ export function constraintsFor(
     ...passed,
     ...(labels === undefined ? {} : { labels }),
     ...(lifetime === undefined ? {} : { lifetime }),
-    mounts: shouldBind
-      ? [
-          {
-            access: mountAccess,
-            executable: spec.executable ?? false,
-            id: "workspace",
-            source: {
-              kind: "host-directory" as const,
-              path: options?.overrideMountSource ?? mountSource(spec, dirs),
+    mounts: [
+      ...(shouldBind
+        ? [
+            {
+              access: mountAccess,
+              executable: spec.executable ?? false,
+              id: "workspace",
+              source: {
+                kind: "host-directory" as const,
+                path: options?.overrideMountSource ?? mountSource(spec, dirs),
+              },
+              target,
             },
-            target,
-          },
-        ]
-      : [],
+          ]
+        : []),
+      ...(options?.extraMounts ?? []),
+    ],
     workdir: spec.workdir ?? target,
   };
 }
@@ -685,6 +692,33 @@ export class SandboxesManager implements Sandboxes {
       );
   }
 
+  #resolveAuthMounts(
+    sandbox: SandboxDefinition | SandboxSpec,
+    explicitLocalBind: boolean
+  ): readonly ContainerMount[] {
+    if (sandbox.auth === undefined) {
+      return [];
+    }
+    if (!explicitLocalBind) {
+      throw new SandboxError(
+        "unsupported",
+        "sandbox auth requires a local host-directory bind mount"
+      );
+    }
+    if (sandbox.network === undefined || sandbox.network === "none") {
+      throw new Error(
+        'sandbox auth requires network access (for example network: "open")'
+      );
+    }
+    if (this.#deps.extraMounts === undefined) {
+      throw new SandboxError(
+        "unsupported",
+        "sandbox auth is not configured on this engine"
+      );
+    }
+    return this.#deps.extraMounts(sandbox);
+  }
+
   async #bootFresh(
     sandbox: SandboxDefinition | SandboxSpec,
     containers: Containers,
@@ -698,9 +732,10 @@ export class SandboxesManager implements Sandboxes {
     }
   ): Promise<Container> {
     const { workspaceMaterialization } = options;
+    const explicitLocalBind =
+      containers.capabilities.mounts?.includes("host-directory") === true;
     const driverSupportsBind =
-      containers.capabilities.mounts === undefined ||
-      containers.capabilities.mounts.includes("host-directory");
+      containers.capabilities.mounts === undefined || explicitLocalBind;
     const bindWorkspace =
       workspaceMaterialization === undefined
         ? driverSupportsBind
@@ -727,6 +762,7 @@ export class SandboxesManager implements Sandboxes {
         `sandbox access "${requestedAccess}" requires a host-directory bind mount`
       );
     }
+    const extraMounts = this.#resolveAuthMounts(sandbox, explicitLocalBind);
     const staged = await this.#stageCowMount(containers, sandbox, dirs, {
       bindWorkspace,
       ...(options.overrideMountSource === undefined
@@ -739,6 +775,7 @@ export class SandboxesManager implements Sandboxes {
     const mergedLabels: Record<string, string> = {
       ...options.extraLabels,
       [MOUNT_ACCESS_LABEL]: requestedAccess,
+      ...(sandbox.auth === undefined ? {} : { [AUTH_LABEL]: sandbox.auth }),
     };
     let container: Container;
     try {
@@ -746,6 +783,7 @@ export class SandboxesManager implements Sandboxes {
         constraintsFor(sandbox, dirs, {
           bindWorkspace,
           extraLabels: mergedLabels,
+          ...(extraMounts.length > 0 ? { extraMounts } : {}),
           ...(effectiveMountSource === undefined
             ? {}
             : { overrideMountSource: effectiveMountSource }),
@@ -778,17 +816,32 @@ export class SandboxesManager implements Sandboxes {
     return container;
   }
 
+  #recordedAuthMatches(
+    parsed: ReturnType<typeof parseRowSpec>,
+    sandbox: SandboxDefinition | SandboxSpec
+  ): boolean {
+    const recordedAuth = parsed.labels[AUTH_LABEL];
+    const hasAuthMount = parsed.mounts.some((m) => m.id === "claude-auth");
+    if (sandbox.auth === undefined) {
+      return recordedAuth === undefined && !hasAuthMount;
+    }
+    return recordedAuth === sandbox.auth && hasAuthMount;
+  }
+
   #recordedRowMatches(
     rowId: string,
     specJson: string,
     sandbox: SandboxDefinition | SandboxSpec,
     overrideMountSource?: string
   ): boolean {
+    const parsed = parseRowSpec(specJson);
+    if (!this.#recordedAuthMatches(parsed, sandbox)) {
+      return false;
+    }
     const requestedAccess = resolvedAccessFor(sandbox);
     if (requestedAccess === "copy-on-write") {
       return this.#staged.has(rowId);
     }
-    const parsed = parseRowSpec(specJson);
     const { labels, mounts } = parsed;
     const logicalAccess =
       labels[MOUNT_ACCESS_LABEL] ?? labels[PERSISTENT_ACCESS_LABEL];

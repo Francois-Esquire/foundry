@@ -1,5 +1,10 @@
 import { Models } from "@foundry/models";
 import { providerStoreAt } from "~/database/open";
+import {
+  clearClaudeSandboxLogin,
+  foundryRootFrom,
+  hasClaudeSandboxLogin,
+} from "~/host/claude-sandbox-auth";
 import { environmentSnapshot } from "~/host/environment";
 import type { Proposal } from "~/lib/providers";
 import { ProviderConfiguration, proposeProviders } from "~/lib/providers";
@@ -24,6 +29,7 @@ interface ConfiguredProviderSummary {
   readonly id: string;
   readonly label?: string;
   readonly plugin: string;
+  readonly sandboxSignedIn?: boolean;
   readonly scope: ProviderScope;
   readonly workspace?: string;
 }
@@ -147,6 +153,8 @@ export async function inspectProviders(options: {
   const plugins = options.plugins ?? DEFAULT_PROVIDERS;
   const environment = environmentSnapshot();
   const kept = await providerStoreAt(options.rootDir).read();
+  const foundryRoot =
+    foundryRootFrom({ state: options.rootDir }) ?? options.rootDir;
   const labelOf = (pluginId: string) =>
     plugins.find((candidate) => candidate.id === pluginId)?.label;
   const machineProviders = kept.machine?.providers ?? [];
@@ -158,6 +166,9 @@ export async function inspectProviders(options: {
         id: entry.id,
         ...(label === undefined ? {} : { label }),
         plugin: entry.plugin,
+        ...(entry.plugin === "claude-code"
+          ? { sandboxSignedIn: hasClaudeSandboxLogin(foundryRoot, entry.id) }
+          : {}),
         scope: "machine" as const,
       };
     }),
@@ -169,6 +180,11 @@ export async function inspectProviders(options: {
           id: entry.id,
           ...(label === undefined ? {} : { label }),
           plugin: entry.plugin,
+          ...(entry.plugin === "claude-code"
+            ? {
+                sandboxSignedIn: hasClaudeSandboxLogin(foundryRoot, entry.id),
+              }
+            : {}),
           scope: "workspace" as const,
           workspace: workspaceId,
         };
@@ -269,11 +285,17 @@ export async function loadProviderSettings(
     await configuration.read();
     const machineProviders = (await store.read()).machine?.providers ?? [];
     const configuredIds = new Set(machineProviders.map((entry) => entry.id));
+    const foundryRoot =
+      foundryRootFrom({ state: options.rootDir }) ?? options.rootDir;
     const configured: ProviderSettingSnapshot[] = machineProviders.map(
       (entry) => ({
         enabled: entry.enabled,
         id: entry.id,
         label: pluginLabel(plugins, entry.plugin, entry.id),
+        plugin: entry.plugin,
+        ...(entry.plugin === "claude-code"
+          ? { sandboxSignedIn: hasClaudeSandboxLogin(foundryRoot, entry.id) }
+          : {}),
         status: "configured",
       })
     );
@@ -289,6 +311,10 @@ export async function loadProviderSettings(
         enabled: false,
         id: entry.id,
         label: pluginLabel(plugins, entry.plugin, entry.id),
+        plugin: entry.plugin,
+        ...(entry.plugin === "claude-code"
+          ? { sandboxSignedIn: hasClaudeSandboxLogin(foundryRoot, entry.id) }
+          : {}),
         status: "detected",
       }));
     return [...configured, ...detected];
@@ -318,6 +344,16 @@ export async function applyProviderSettingAction(
       throw new Error(result.message);
     }
     return result.message;
+  }
+  if (action.kind === "sandbox-logout") {
+    const foundryRoot = foundryRootFrom({ state: rootDir }) ?? rootDir;
+    const cleared = await clearClaudeSandboxLogin(foundryRoot, action.id);
+    return cleared
+      ? `cleared sandbox sign-in for ${action.id}`
+      : `${action.id} was not signed in for sandboxes`;
+  }
+  if (action.kind === "sandbox-login") {
+    return `sign-in for ${action.id} requires the interactive dialog`;
   }
   const configuration = new ProviderConfiguration({
     environment: environmentSnapshot(),

@@ -94,25 +94,303 @@ it("rejects blank Pi credentials and redacts CLI failures", async () => {
   await expect(failure).rejects.not.toThrow("private-key-in-cli-output");
 });
 
-it("keeps a configured Claude API key with its endpoint and rejects unsupported cloud routes", async () => {
+it("keeps a configured Claude API key with its endpoint and validates cloud routes", async () => {
   const env = {
     ANTHROPIC_API_KEY: "instance-key",
     ANTHROPIC_BASE_URL: "https://claude.example.test",
+    ANTHROPIC_CUSTOM_HEADERS: "X-Org: acme",
     CLAUDE_CODE_OAUTH_TOKEN: "subscription",
   };
   await expect(sandboxAuth("claude-code", { env })).resolves.toEqual({
     apiKey: "instance-key",
     baseURL: env.ANTHROPIC_BASE_URL,
+    customHeaders: "X-Org: acme",
     kind: "apiKey",
   });
   await expect(
     sandboxAuth("claude-code", {
       env: { ...env, CLAUDE_CODE_USE_VERTEX: "true" },
     })
-  ).rejects.toThrow("unsupported");
+  ).rejects.toThrow("Vertex AI is unsupported in sandboxes");
   await expect(
     sandboxAuth("claude-code", { env: { ...env, ANTHROPIC_API_KEY: "" } })
   ).rejects.toThrow("custom Claude Code endpoint");
+  await expect(
+    sandboxAuth("claude-code", {
+      env: {
+        ANTHROPIC_API_KEY: "instance-key",
+        ANTHROPIC_BASE_URL: "http://gateway.corp.example/v1",
+      },
+    }),
+    "rejects non-loopback plaintext HTTP endpoint"
+  ).rejects.toThrow("Use an HTTPS URL");
+  await expect(
+    sandboxAuth("claude-code", {
+      env: {
+        ANTHROPIC_API_KEY: "instance-key",
+        ANTHROPIC_BASE_URL: "https://user:pass@gateway.corp.example/v1",
+      },
+    }),
+    "rejects embedded URL credentials"
+  ).rejects.toThrow("without embedded credentials");
+  await expect(
+    sandboxAuth("claude-code", {
+      env: {
+        ANTHROPIC_API_KEY: "instance-key",
+        ANTHROPIC_BASE_URL: "http://localhost:8080/v1",
+      },
+    }),
+    "allows localhost HTTP for local proxy testing"
+  ).resolves.toEqual({
+    apiKey: "instance-key",
+    baseURL: "http://localhost:8080/v1",
+    kind: "apiKey",
+  });
+});
+
+it("supports corporate bearer gateways, trusted user/managed settings.json precedence, and Bedrock/Foundry sandboxes", async () => {
+  const root = mkdtempSync(join(tmpdir(), "marbles-claude-corp-"));
+  const claudeDir = join(root, "claude-config");
+  const managedPath = join(root, "managed-settings.json");
+  mkdirSync(claudeDir, { recursive: true });
+
+  try {
+    await expect(
+      sandboxAuth("claude-code", {
+        env: {
+          ANTHROPIC_AUTH_TOKEN: "gateway-bearer",
+          ANTHROPIC_BASE_URL: "https://llm.corp.example/v1",
+          ANTHROPIC_CUSTOM_HEADERS: "X-Tenant: core",
+        },
+      }),
+      "direct corporate bearer gateway"
+    ).resolves.toEqual({
+      baseURL: "https://llm.corp.example/v1",
+      customHeaders: "X-Tenant: core",
+      kind: "bearer",
+      token: "gateway-bearer",
+    });
+
+    writeFileSync(
+      join(claudeDir, "settings.json"),
+      JSON.stringify({
+        apiKeyHelper: "printf 'must-not-run\\n'",
+        env: {
+          ANTHROPIC_AUTH_TOKEN: "user-settings-bearer",
+          ANTHROPIC_BASE_URL: "https://user-gw.example",
+          CLAUDE_CODE_OAUTH_TOKEN: "ignored-oauth-from-settings",
+        },
+      })
+    );
+    writeFileSync(
+      managedPath,
+      JSON.stringify({
+        env: {
+          ANTHROPIC_BASE_URL: "https://managed-gw.example",
+          ANTHROPIC_CUSTOM_HEADERS: "X-Managed: true",
+        },
+      })
+    );
+    await expect(
+      sandboxAuth("claude-code", {
+        env: {
+          CLAUDE_CODE_MANAGED_SETTINGS_PATH: managedPath,
+          CLAUDE_CONFIG_DIR: claudeDir,
+        },
+      }),
+      "managed settings override user settings"
+    ).resolves.toEqual({
+      baseURL: "https://managed-gw.example",
+      customHeaders: "X-Managed: true",
+      kind: "bearer",
+      token: "user-settings-bearer",
+    });
+
+    await expect(
+      sandboxAuth("claude-code", {
+        env: {
+          ANTHROPIC_API_KEY: "host-api-key",
+          ANTHROPIC_MODEL: "corp-claude-sonnet",
+          CLAUDE_CODE_MANAGED_SETTINGS_PATH: managedPath,
+          CLAUDE_CONFIG_DIR: claudeDir,
+        },
+      }),
+      "host API key preserves managed gateway URL, custom headers, and model overrides"
+    ).resolves.toEqual({
+      apiKey: "host-api-key",
+      baseURL: "https://managed-gw.example",
+      customHeaders: "X-Managed: true",
+      kind: "apiKey",
+      modelEnv: { ANTHROPIC_MODEL: "corp-claude-sonnet" },
+    });
+
+    await expect(
+      sandboxAuth("claude-code", {
+        env: {
+          ANTHROPIC_API_KEY: "isolated-personal-key",
+          CLAUDE_CODE_MANAGED_SETTINGS_PATH: managedPath,
+          CLAUDE_CONFIG_DIR: claudeDir,
+        },
+        ignoreHostSettings: true,
+      }),
+      "bound personal API account ignores corporate settings.json and managed-settings.json"
+    ).resolves.toEqual({
+      apiKey: "isolated-personal-key",
+      kind: "apiKey",
+    });
+
+    await expect(
+      sandboxAuth("claude-code", {
+        apiKey: "session-override-key",
+        env: {
+          ANTHROPIC_BASE_URL: "https://managed-gw.example",
+          ANTHROPIC_CUSTOM_HEADERS: "Authorization: Bearer unrelated",
+        },
+      }),
+      "per-session API key override does not inherit ambient custom headers"
+    ).resolves.toEqual({
+      apiKey: "session-override-key",
+      baseURL: "https://managed-gw.example",
+      kind: "apiKey",
+    });
+
+    await expect(
+      sandboxAuth("claude-code", {
+        env: {
+          CLAUDE_CODE_MANAGED_SETTINGS_PATH: managedPath,
+          CLAUDE_CONFIG_DIR: claudeDir,
+        },
+        sandboxAuthDir: "/var/lib/foundry/auth/claude/personal",
+      }),
+      "explicit mounted sandboxAuthDir is not hijacked by corporate settings.json"
+    ).resolves.toEqual({
+      configDir: "/var/lib/foundry/auth/claude/personal",
+      kind: "sandbox-login",
+    });
+
+    writeFileSync(
+      join(claudeDir, "settings.json"),
+      JSON.stringify({
+        env: { CLAUDE_CODE_USE_VERTEX: "1" },
+      })
+    );
+    writeFileSync(managedPath, JSON.stringify({}));
+    await expect(
+      sandboxAuth("claude-code", {
+        env: {
+          CLAUDE_CODE_MANAGED_SETTINGS_PATH: managedPath,
+          CLAUDE_CONFIG_DIR: claudeDir,
+        },
+      }),
+      "CLAUDE_CODE_USE_VERTEX in settings.json fails closed"
+    ).rejects.toThrow("Vertex AI is unsupported in sandboxes");
+
+    writeFileSync(
+      join(claudeDir, "settings.json"),
+      JSON.stringify({
+        apiKeyHelper: "printf 'must-not-run\\n'",
+        env: {
+          CLAUDE_CODE_OAUTH_TOKEN: "never-lifted-from-settings",
+        },
+      })
+    );
+    writeFileSync(managedPath, JSON.stringify({}));
+    await expect(
+      sandboxAuth("claude-code", {
+        env: {
+          CLAUDE_CODE_MANAGED_SETTINGS_PATH: managedPath,
+          CLAUDE_CONFIG_DIR: claudeDir,
+        },
+      }),
+      "CLAUDE_CODE_OAUTH_TOKEN and apiKeyHelper in settings.json are ignored"
+    ).rejects.toThrow("Claude Code sandbox is not signed in");
+
+    writeFileSync(
+      join(claudeDir, "settings.json"),
+      JSON.stringify({
+        env: {
+          AWS_BEARER_TOKEN_BEDROCK: "settings-bedrock",
+          AWS_REGION: "us-east-1",
+          CLAUDE_CODE_USE_BEDROCK: "1",
+        },
+      })
+    );
+    await expect(
+      sandboxAuth("claude-code", {
+        env: {
+          CLAUDE_CODE_MANAGED_SETTINGS_PATH: managedPath,
+          CLAUDE_CODE_OAUTH_TOKEN: "explicit-env-oauth",
+          CLAUDE_CONFIG_DIR: claudeDir,
+        },
+      }),
+      "explicit host CLAUDE_CODE_OAUTH_TOKEN is not displaced by settings Bedrock route"
+    ).resolves.toEqual({
+      kind: "oauth",
+      token: "explicit-env-oauth",
+    });
+
+    await expect(
+      sandboxAuth("claude-code", {
+        env: {
+          ANTHROPIC_CUSTOM_HEADERS: "X-Org: bedrock",
+          AWS_ACCESS_KEY_ID: "unused-static-id",
+          AWS_BEARER_TOKEN_BEDROCK: "bedrock-token",
+          AWS_REGION: "us-east-1",
+          AWS_SECRET_ACCESS_KEY: "unused-static-secret",
+          CLAUDE_CODE_USE_BEDROCK: "1",
+        },
+      }),
+      "Bedrock bearer auth preserves custom headers and omits unused static AWS keys"
+    ).resolves.toEqual({
+      env: {
+        ANTHROPIC_CUSTOM_HEADERS: "X-Org: bedrock",
+        AWS_BEARER_TOKEN_BEDROCK: "bedrock-token",
+        AWS_REGION: "us-east-1",
+        CLAUDE_CODE_USE_BEDROCK: "1",
+      },
+      kind: "cloud",
+      provider: "bedrock",
+    });
+    await expect(
+      sandboxAuth("claude-code", {
+        env: { AWS_REGION: "us-east-1", CLAUDE_CODE_USE_BEDROCK: "1" },
+      }),
+      "Bedrock rejects missing credentials"
+    ).rejects.toThrow("AWS_BEARER_TOKEN_BEDROCK");
+
+    await expect(
+      sandboxAuth("claude-code", {
+        env: {
+          ANTHROPIC_CUSTOM_HEADERS: "X-Org: foundry",
+          ANTHROPIC_FOUNDRY_API_KEY: "foundry-key",
+          ANTHROPIC_FOUNDRY_RESOURCE: "corp-foundry",
+          CLAUDE_CODE_USE_FOUNDRY: "1",
+        },
+      }),
+      "Microsoft Foundry auth preserves custom headers"
+    ).resolves.toEqual({
+      env: {
+        ANTHROPIC_CUSTOM_HEADERS: "X-Org: foundry",
+        ANTHROPIC_FOUNDRY_API_KEY: "foundry-key",
+        ANTHROPIC_FOUNDRY_RESOURCE: "corp-foundry",
+        CLAUDE_CODE_USE_FOUNDRY: "1",
+      },
+      kind: "cloud",
+      provider: "foundry",
+    });
+
+    await expect(
+      sandboxAuth("claude-code", {
+        env: {
+          CLAUDE_CODE_USE_BEDROCK: "1",
+          CLAUDE_CODE_USE_FOUNDRY: "1",
+        },
+      }),
+      "rejects multiple cloud providers enabled together"
+    ).rejects.toThrow("Multiple Claude Code cloud providers");
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
 });
 
 it("takes a sandbox's Codex login from the instance's CODEX_HOME, else its HOME", async () => {

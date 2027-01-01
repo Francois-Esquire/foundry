@@ -45,6 +45,13 @@ See [ADR-0001](./docs/adr/0001-package-architecture-and-runtime-boundaries.md), 
 - **Explicit canonical subpaths**: Declare explicit `exports` in `package.json` with no `./*` wildcards. `./testing` is the one entry point for test helpers: it targets `src/test/helpers/index.ts`, a barrel of every helper in that folder. Domain packages use `.`, `./store`, `./store/{memory,sqlite,tables}`, `./testing`, and `./node` (for OS/fs/git/watch/child-process adapters and Node convenience factories). Provider-specific adapters and outputs in any package live at the opt-in `./providers/*`, never under `./node`; `.` never imports them.
 - **`AsyncScope` discipline**: Runtime-conditional `"node"`/`"bun"` vs. `"default"` exports (`@foundry/lib/async-scope`) are permitted only for best-effort diagnostics and guards (such as `Turns` reentrancy errors), never for load-bearing control flow.
 
+## Vendor and harness compliance
+
+- **Unmodified official clients only:** Install and invoke each vendor's official CLI or SDK from its own release. Never strip, disable, or restrict built-in authentication methods.
+- **No private vendor endpoints or client spoofing:** Never call undocumented vendor APIs directly or spoof vendor CLI headers/user-agents. Only use documented public APIs or the vendor's own binary/SDK.
+- **No unauthorized credential extraction or OAuth proxying:** Never extract Claude tokens from the macOS Keychain or `.credentials.json`, never stage raw host GCP application-default credentials into sandboxes, and never intercept/proxy vendor OAuth flows. Use only vendor-documented auth mechanisms or isolated directories that only the vendor's unmodified binary reads and writes.
+- **Local and single-user:** Never forward a user's plan login to a third-party hosted backend, and never implement automatic same-vendor plan account rotation.
+
 ## Code style
 
 Ultracite (Biome) enforces code style and lint rules; run `bun run fix` on the

@@ -1281,6 +1281,15 @@ function trackDelegatedChild(
   });
 }
 
+function sandboxSetupBindings(setup: SandboxSetup | undefined) {
+  return {
+    ...(setup?.prepareSandbox ? { prepareSandbox: setup.prepareSandbox } : {}),
+    ...(setup?.resolveSandboxAuthDir
+      ? { resolveSandboxAuthDir: setup.resolveSandboxAuthDir }
+      : {}),
+  };
+}
+
 async function openSandboxSession(
   deps: AgentsDeps,
   {
@@ -1393,9 +1402,7 @@ async function openSandboxSession(
         ),
         { delegated: true }
       ),
-    ...(deps.sandboxSetup?.prepareSandbox
-      ? { prepareSandbox: deps.sandboxSetup.prepareSandbox }
-      : {}),
+    ...sandboxSetupBindings(deps.sandboxSetup),
     provider: executor.provider,
     ...(providerInstanceId === undefined ? {} : { providerInstanceId }),
     ...(deps.runtimeModeCeiling === undefined

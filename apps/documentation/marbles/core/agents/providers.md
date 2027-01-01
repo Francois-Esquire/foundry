@@ -105,7 +105,7 @@ environment variables. A missing named credential makes that account unavailable
 
 | Provider | Select a subscription or saved login | Select an API account |
 | --- | --- | --- |
-| Claude Code | `auth: "subscription"` uses the `claude` login on the host, or a setup token from `claude setup-token`. Sandbox sessions do not read the host Claude login: set `oauthToken` to the environment variable holding a token you generated with `claude setup-token` (or pass `oauthToken` or `apiKey` to the session). | Set `apiKey` to the key variable. For a custom Messages endpoint, set `baseURL` on that same instance. |
+| Claude Code | `auth: "subscription"` uses the `claude` login on the host. For persistent sandbox sign-in, sign in once via `marbles providers login claude-code` (or from Onboarding, `marbles setup`, or Settings) and opt in per sandbox with `auth: "claude-code"` (or `"claude-code:<id>"`); Claude Code stores and refreshes its own login under `~/.foundry/auth/claude-code/<account>/`. For headless/CI sandboxes, set `oauthToken` to the environment variable holding a `claude setup-token` token. | Set `apiKey` to the key variable. For a custom Messages endpoint, set `baseURL` on that same instance. |
 | Codex | `auth: "subscription"` uses the current Codex login. For multiple logins, set `codexHome` to each account’s absolute Codex home. Sandbox sessions need a file-backed login in that home. | Set `apiKey` to the key variable. The local app-server signs in to a private, ephemeral credential store. |
 | OpenCode | Uses your host OpenCode login (`opencode auth login`) and config by default, or set both absolute `configDir` (`XDG_CONFIG_HOME`) and `dataDir` (`XDG_DATA_HOME`) together for an isolated profile. | Set `apiKey` to the key variable (defaults to `OPENCODE_API_KEY`, or set `upstreamProvider` for an upstream key). Marbles isolates XDG state directories and disables project config per account. |
 | Pi | Set `agentDir` to the absolute Pi directory containing that model vendor’s saved credential. | Set `apiKey` to the key variable. |
@@ -113,13 +113,21 @@ environment variables. A missing named credential makes that account unavailable
 
 With automatic settings, Claude Code and Codex pick up `ANTHROPIC_API_KEY` and
 `OPENAI_API_KEY` respectively. Codex also accepts `CODEX_API_KEY`. With no key,
-they use their native login on the host; Claude Code sandbox sessions never read
-the host Claude login and require an explicit token from `claude setup-token` or
-an API key. When Codex uses an API key on the host, Marbles
-launches its app-server against a private ephemeral `CODEX_HOME` so it never
-reads or overwrites the saved ChatGPT login. Sandbox sessions refuse custom
-Codex endpoint environment variables because sandboxes support only the
-built-in OpenAI route.
+they use their native login on the host. Claude Code sandboxes never read the
+host Claude login: sign in once with `marbles providers login claude-code`
+(uses `network: "open"` during login so SSO/IdP endpoints are not hardcoded;
+supports `--sso`, `--console`, and `--email`, or sign in from Onboarding,
+Setup, or Settings) and pass `auth: "claude-code"` (or `"claude-code:<id>"`) on
+the sandbox to mount only that account's directory under
+`~/.foundry/auth/claude-code/`, or supply an API key, corporate bearer token
+(`ANTHROPIC_AUTH_TOKEN` + `ANTHROPIC_BASE_URL` / `ANTHROPIC_CUSTOM_HEADERS`),
+env-backed Bedrock or Microsoft Foundry settings (`CLAUDE_CODE_USE_BEDROCK` or
+`CLAUDE_CODE_USE_FOUNDRY`), allowlisted non-OAuth `env` entries from trusted
+user or enterprise `managed-settings.json`, or a `claude setup-token` token.
+When Codex uses an API key on the host, Marbles launches its app-server against
+a private ephemeral `CODEX_HOME` so it never reads or overwrites the saved
+ChatGPT login. Sandbox sessions refuse custom Codex endpoint environment
+variables because sandboxes support only the built-in OpenAI route.
 
 Pi uses its native model-specific credentials by default. For an explicit key,
 the host adapter creates a private temporary Pi directory, writes the selected

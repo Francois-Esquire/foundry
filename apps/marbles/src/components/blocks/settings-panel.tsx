@@ -144,6 +144,67 @@ function ScopeTabs({
   );
 }
 
+function ProviderRowControls({
+  entry,
+  onProviderAction,
+}: {
+  readonly entry: ProviderSettingSnapshot;
+  readonly onProviderAction?: (action: ProviderSettingAction) => void;
+}) {
+  if (!onProviderAction) {
+    const sandboxSuffix =
+      entry.sandboxSignedIn === undefined
+        ? ""
+        : ` · sandbox ${entry.sandboxSignedIn ? "signed in" : "not signed in"}`;
+    return (
+      <Text>
+        <span fg={theme.colors.mutedForeground}>
+          {`${entry.enabled ? "Enabled" : "Disabled"}${sandboxSuffix}`}
+        </span>
+      </Text>
+    );
+  }
+  const toggleAction: ProviderSettingAction = {
+    id: entry.id,
+    kind: entry.enabled ? "disable" : "enable",
+  };
+  const sandboxAction: ProviderSettingAction | undefined =
+    entry.plugin === "claude-code"
+      ? {
+          id: entry.id,
+          kind: entry.sandboxSignedIn ? "sandbox-logout" : "sandbox-login",
+        }
+      : undefined;
+  return (
+    <box columnGap={2} flexDirection="row" flexWrap="wrap">
+      {sandboxAction !== undefined && (
+        <Action
+          active={entry.sandboxSignedIn === true}
+          color={
+            entry.sandboxSignedIn ? theme.colors.success : theme.colors.accent
+          }
+          id={`provider:sandbox-auth:${entry.id}`}
+          label={
+            entry.sandboxSignedIn ? "Sandbox signed in" : "Sign in sandbox"
+          }
+          onAction={onProviderAction}
+          value={sandboxAction}
+        />
+      )}
+      <Action
+        active={entry.enabled}
+        color={
+          entry.enabled ? theme.colors.success : theme.colors.mutedForeground
+        }
+        id={`provider:toggle:${entry.id}`}
+        label={entry.enabled ? "Enabled" : "Disabled"}
+        onAction={onProviderAction}
+        value={toggleAction}
+      />
+    </box>
+  );
+}
+
 function ConfiguredProviderRow({
   entry,
   onProviderAction,
@@ -155,10 +216,6 @@ function ConfiguredProviderRow({
 }) {
   const displayName =
     entry.label === entry.id ? entry.label : `${entry.label} (${entry.id})`;
-  const toggleAction: ProviderSettingAction = {
-    id: entry.id,
-    kind: entry.enabled ? "disable" : "enable",
-  };
   return (
     <box
       backgroundColor={selected ? theme.colors.muted : undefined}
@@ -176,24 +233,7 @@ function ConfiguredProviderRow({
         </span>
         {selected ? <strong>{displayName}</strong> : displayName}
       </Text>
-      {onProviderAction ? (
-        <Action
-          active={entry.enabled}
-          color={
-            entry.enabled ? theme.colors.success : theme.colors.mutedForeground
-          }
-          id={`provider:toggle:${entry.id}`}
-          label={entry.enabled ? "Enabled" : "Disabled"}
-          onAction={onProviderAction}
-          value={toggleAction}
-        />
-      ) : (
-        <Text>
-          <span fg={theme.colors.mutedForeground}>
-            {entry.enabled ? "Enabled" : "Disabled"}
-          </span>
-        </Text>
-      )}
+      <ProviderRowControls entry={entry} onProviderAction={onProviderAction} />
     </box>
   );
 }
@@ -260,8 +300,8 @@ function ProvidersSection({
           <Text>
             <span fg={theme.colors.mutedForeground}>
               {entries.length > 1
-                ? "[ ] select provider · p toggle provider"
-                : "p toggle provider"}
+                ? "[ ] select provider · p toggle · l sandbox auth"
+                : "p toggle provider · l sandbox auth"}
             </span>
           </Text>
         )

@@ -12,20 +12,16 @@ export interface ResolvedHostMount {
   readonly target: string;
 }
 
-export async function resolveHostMountSpecs(
-  mounts: readonly ContainerMount[],
+async function resolveTrustedRoots(
   allowedRoots: readonly string[]
-): Promise<readonly ResolvedHostMount[]> {
-  if (mounts.length === 0) {
-    return Object.freeze([]);
-  }
+): Promise<readonly string[]> {
   if (allowedRoots.length === 0) {
     throw new SandboxError(
       "invalid_contract",
       "Host directory mounts require a trusted host-root allowlist"
     );
   }
-  const roots = await Promise.all(
+  return await Promise.all(
     allowedRoots.map(async (root) => {
       if (!isAbsolute(root)) {
         throw new SandboxError(
@@ -36,6 +32,23 @@ export async function resolveHostMountSpecs(
       return realpath(resolve(root));
     })
   );
+}
+
+export async function resolveHostMountSpecs(
+  mounts: readonly ContainerMount[],
+  allowedRoots: readonly string[],
+  allowedRootsById?: Readonly<Record<string, readonly string[]>>
+): Promise<readonly ResolvedHostMount[]> {
+  if (mounts.length === 0) {
+    return Object.freeze([]);
+  }
+  const hasGeneralMount = mounts.some(
+    (mount) => allowedRootsById?.[mount.id] === undefined
+  );
+  const generalRoots = hasGeneralMount
+    ? await resolveTrustedRoots(allowedRoots)
+    : [];
+  const scopedRoots = new Map<string, readonly string[]>();
   const resolved: ResolvedHostMount[] = [];
   for (const mount of mounts) {
     if (mount.source.kind !== "host-directory") {
@@ -57,6 +70,17 @@ export async function resolveHostMountSpecs(
         "invalid_contract",
         `sandbox mount "${mount.id}" source must be a directory`
       );
+    }
+    const perId = allowedRootsById?.[mount.id];
+    let roots = generalRoots;
+    if (perId !== undefined) {
+      const cached = scopedRoots.get(mount.id);
+      if (cached === undefined) {
+        roots = await resolveTrustedRoots(perId);
+        scopedRoots.set(mount.id, roots);
+      } else {
+        roots = cached;
+      }
     }
     if (!roots.some((root) => isWithin(root, source))) {
       throw new SandboxError(

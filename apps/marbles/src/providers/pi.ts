@@ -55,7 +55,6 @@ export const pi = configurableProvider<z.infer<typeof SETTINGS>>(
       "PI_CODING_AGENT_DIR",
       "AI_GATEWAY_API_KEY",
       "ANTHROPIC_API_KEY",
-      "ANTHROPIC_OAUTH_TOKEN",
       "AWS_*",
       "AZURE_*",
       "CEREBRAS_API_KEY",

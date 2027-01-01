@@ -2,7 +2,11 @@ import type { WorkspaceConnection } from "~/model/connection";
 import { needsAutoSetup } from "~/setup/needs";
 import type { StarterKind } from "~/setup/starters";
 import type { SetupSnapshot } from "~/setup/types";
-import { enableDetected, openSetup } from "~/wizard/proposals";
+import {
+  claudeSandboxLoginProposal,
+  enableDetected,
+  openSetup,
+} from "~/wizard/proposals";
 import type { WizardFact, WizardProposal, WizardReport } from "~/wizard/report";
 
 function providerReady(setup: SetupSnapshot): boolean {
@@ -11,6 +15,20 @@ function providerReady(setup: SetupSnapshot): boolean {
 
 function listOr(values: readonly string[], none: string): string {
   return values.length === 0 ? none : values.join(", ");
+}
+
+function hasEnabledClaudeProvider(setup: SetupSnapshot): boolean {
+  return [...setup.providers.local, ...setup.providers.global].some(
+    (entry) => entry.enabled && entry.plugin === "claude-code"
+  );
+}
+
+function hasClaudeProvider(setup: SetupSnapshot): boolean {
+  return [
+    ...setup.providers.local,
+    ...setup.providers.global,
+    ...setup.providers.detected,
+  ].some((entry) => entry.plugin === "claude-code");
 }
 
 function observedSetup(setup: SetupSnapshot): readonly WizardFact[] {
@@ -27,6 +45,16 @@ function observedSetup(setup: SetupSnapshot): readonly WizardFact[] {
         : `none yet at ${workspace.configPath}`,
     },
     { label: "Providers enabled", value: listOr(enabled, "none") },
+    ...(hasClaudeProvider(setup)
+      ? [
+          {
+            label: "Claude sandbox auth",
+            value: providers.claudeSandboxSignedIn
+              ? "signed in"
+              : "not signed in",
+          },
+        ]
+      : []),
     {
       label: "Providers found",
       value: listOr(
@@ -99,13 +127,35 @@ function findings(setup: SetupSnapshot): readonly string[] {
   ];
 }
 
+function firstUnsignedClaudeProviderId(
+  setup: SetupSnapshot
+): string | undefined {
+  const candidates = [
+    ...setup.providers.local,
+    ...setup.providers.global,
+  ].filter((entry) => entry.enabled && entry.plugin === "claude-code");
+  const unsigned = candidates.find((entry) => entry.sandboxSignedIn !== true);
+  if (unsigned === undefined) {
+    return undefined;
+  }
+  return unsigned.id === "claude-code" ? undefined : unsigned.id;
+}
+
 function proposals(setup: SetupSnapshot): readonly WizardProposal[] {
   const starters: readonly StarterKind[] = setup.workspace.hasSource
     ? []
     : ["inventory", ...(providerReady(setup) ? (["agent"] as const) : [])];
+  const needsClaudeSandboxAuth =
+    hasEnabledClaudeProvider(setup) && !setup.providers.claudeSandboxSignedIn;
+  const unsignedClaudeId = needsClaudeSandboxAuth
+    ? firstUnsignedClaudeProviderId(setup)
+    : undefined;
   return [
     ...starters.map((starter) => starterProposal(setup, starter)),
     ...(providerReady(setup) ? [] : enableDetected("providers:enable", setup)),
+    ...(needsClaudeSandboxAuth
+      ? [claudeSandboxLoginProposal("claude:sandbox-login", unsignedClaudeId)]
+      : []),
     ...(setup.skills.installed
       ? []
       : [
