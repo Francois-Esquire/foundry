@@ -1301,7 +1301,6 @@ async function openSandboxSession(
     mcp,
     options,
     prompt,
-    providerInstanceId,
     resolution,
     site,
     skills,
@@ -1404,7 +1403,7 @@ async function openSandboxSession(
       ),
     ...sandboxSetupBindings(deps.sandboxSetup),
     provider: executor.provider,
-    ...(providerInstanceId === undefined ? {} : { providerInstanceId }),
+    providerInstanceId: resolution.provider,
     ...(deps.runtimeModeCeiling === undefined
       ? {}
       : { runtimeModeCeiling: deps.runtimeModeCeiling }),

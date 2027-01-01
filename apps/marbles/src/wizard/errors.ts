@@ -50,21 +50,26 @@ function providerProblem(provider: string | undefined) {
 
 const RULES: readonly ErrorRule[] = [
   {
-    diagnose: () => ({
-      inferred: [
-        "This sandbox tried to run Claude Code without an API key or persistent Claude sandbox sign-in.",
-      ],
-      proposals: [
-        claudeSandboxLoginProposal(),
-        openSetup("claude:setup", "providers", "Open provider setup"),
-        manual("claude:sandbox-cli", "Sign in from the terminal", [
-          'Run `marbles providers login claude-code` once, then pass `auth: "claude-code"` (or `"claude-code:<id>"`) on sandboxes that should use that login.',
-          "Or set `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`.",
-        ]),
-      ],
-    }),
+    diagnose: ([, authRef]) => {
+      const account = authRef?.startsWith("claude-code:")
+        ? authRef.slice("claude-code:".length)
+        : undefined;
+      return {
+        inferred: [
+          "This sandbox tried to run Claude Code without an API key or persistent Claude sandbox sign-in.",
+        ],
+        proposals: [
+          claudeSandboxLoginProposal("claude:sandbox-login", account),
+          openSetup("claude:setup", "providers", "Open provider setup"),
+          manual("claude:sandbox-cli", "Sign in from the terminal", [
+            `Run \`marbles providers login claude-code${account ? ` --id ${account}` : ""}\` once, then pass \`auth: "${authRef ?? "claude-code"}"\` on sandboxes that should use that login.`,
+            "Or set `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`.",
+          ]),
+        ],
+      };
+    },
     id: "claude-sandbox-auth",
-    pattern: /Claude Code sandbox is not signed in/,
+    pattern: /Claude Code sandbox(?:\s+auth\s+"([^"]+)")?\s+is not signed in/,
   },
   {
     diagnose: () => ({

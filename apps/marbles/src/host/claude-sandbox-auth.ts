@@ -3,6 +3,7 @@ import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { chmod, lstat, mkdir, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import { stripVTControlCharacters } from "node:util";
+import { NODE_OWNER_LIVENESS } from "@foundry/lib/node/process-identity";
 import { execFileRecorded } from "@foundry/lib/node/spawn-record";
 import type {
   Container,
@@ -15,7 +16,9 @@ import { createContainers } from "@foundry/sandbox";
 import { MemoryContainerStore } from "@foundry/sandbox/store/memory";
 import { allowedMountRoots } from "~/host/mounts";
 import { prepareSandbox } from "~/host/sandbox/prepare";
+import { layout } from "~/layout";
 import { TRUSTED_PREPARE_ENVIRONMENT } from "~/lib/managers/cli-harnesses";
+import { containerHolder } from "~/lib/sandbox/holders";
 import type {
   ClaudeSandboxLoginMode,
   ClaudeSandboxLoginResult,
@@ -74,18 +77,20 @@ export interface StartClaudeSandboxLoginOptions {
 }
 
 export function foundryRootFrom(options: {
-  readonly home?: string;
-  readonly state?: string;
-}): string | undefined {
-  if (options.home?.trim()) {
-    return resolvePath(options.home.trim());
+  readonly baseDir?: string;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly rootDir?: string;
+}): string {
+  if (options.baseDir?.trim()) {
+    return resolvePath(options.baseDir.trim());
   }
-  const state = options.state?.trim();
-  if (!state) {
-    return undefined;
+  const rootDir = options.rootDir?.trim();
+  if (rootDir) {
+    const resolved = resolvePath(rootDir);
+    return basename(resolved) === "marbles" ? dirname(resolved) : resolved;
   }
-  const resolved = resolvePath(state);
-  return basename(resolved) === "marbles" ? dirname(resolved) : resolved;
+  return layout({ ...(options.env === undefined ? {} : { env: options.env }) })
+    .baseDir;
 }
 
 export function claudeAuthRoot(foundryRoot: string): string {
@@ -447,7 +452,7 @@ async function createDefaultLoginContainers(
     driver: createMicrosandboxDriver({
       allowedMountRoots: () => allowedMountRoots([authRoot]),
     }),
-    holder: `marbles-claude-login-${process.pid}`,
+    holder: containerHolder(NODE_OWNER_LIVENESS),
     instanceLabel: "marbles-claude-login",
     store: new MemoryContainerStore(),
   });

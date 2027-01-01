@@ -53,8 +53,8 @@ function withNodeDefaults(
       ? undefined
       : resolveRootDir(dataDir, options.root, options.workspaceId);
   const foundryRoot = foundryRootFrom({
-    ...(options.home === undefined ? {} : { home: options.home }),
-    ...(rootDir === undefined ? {} : { state: rootDir }),
+    env: environment,
+    ...(rootDir === undefined ? {} : { rootDir }),
   });
   const outputSink =
     options.outputSink ??
@@ -88,12 +88,8 @@ function withNodeDefaults(
     promptSources: workspacePromptSources({ home }),
     readFeedMedia,
     resolveFeedMedia,
-    ...(foundryRoot === undefined
-      ? {}
-      : {
-          sandboxAuthMounts: (spec) =>
-            claudeSandboxAuthMounts(foundryRoot, spec.auth),
-        }),
+    sandboxAuthMounts: (spec) =>
+      claudeSandboxAuthMounts(foundryRoot, spec.auth),
     sandboxSetup: {
       descriptors: SANDBOX_HARNESSES,
       drivers: FIRST_PARTY_DRIVERS,
@@ -147,9 +143,11 @@ export class Engine extends LibEngine {
   readonly #release: () => Promise<void>;
   #disposing: Promise<void> | undefined;
 
-  static claudeAuthRootFor(foundryRootOrState: string): string {
+  static claudeAuthRootFor(foundryRootOrState?: string): string {
     return claudeAuthRoot(
-      foundryRootFrom({ state: foundryRootOrState }) ?? foundryRootOrState
+      foundryRootFrom(
+        foundryRootOrState === undefined ? {} : { rootDir: foundryRootOrState }
+      )
     );
   }
 

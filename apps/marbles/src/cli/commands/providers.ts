@@ -202,14 +202,20 @@ function parseProvidersArgs(positionals: readonly string[]): ProvidersArgs {
     flags.consoleFlag ||
     flags.id !== undefined ||
     flags.email !== undefined;
+  if (flags.yes && action !== "setup") {
+    throw new UsageError("--yes is only valid with setup");
+  }
   if (action === undefined || action === "list") {
-    if (flags.yes || hasAuthFlags || rest.length > 0) {
+    if (hasAuthFlags || rest.length > 0) {
       throw new UsageError("providers list takes no arguments or options");
     }
     return { action: "list" };
   }
   if (action === "setup") {
-    if (hasAuthFlags || rest.length > 0) {
+    if (rest.length > 0) {
+      throw new UsageError("providers setup takes no positional arguments");
+    }
+    if (hasAuthFlags) {
       throw new UsageError("providers setup only accepts --yes (or -y)");
     }
     return { action: "setup", yes: flags.yes };
@@ -380,13 +386,28 @@ async function runSetup(ctx: CliContext, yes: boolean): Promise<void> {
   );
 }
 
-async function askLine(question: string): Promise<string> {
+async function askLine(
+  question: string,
+  signal?: AbortSignal
+): Promise<string> {
   const prompt = createInterface({
     input: process.stdin,
     output: process.stdout,
   });
   try {
-    return (await prompt.question(question)).trim();
+    const answer =
+      signal === undefined
+        ? await prompt.question(question)
+        : await prompt.question(question, { signal });
+    return answer.trim();
+  } catch (error) {
+    if (signal?.aborted) {
+      return "";
+    }
+    if ((error as NodeJS.ErrnoException)?.code === "ERR_USE_AFTER_CLOSE") {
+      return "";
+    }
+    throw error;
   } finally {
     prompt.close();
   }
@@ -406,8 +427,7 @@ async function runClaudeLogin(
       "providers login claude-code requires an interactive terminal"
     );
   }
-  const foundryRoot =
-    foundryRootFrom({ state: ctx.flags.rootDir }) ?? ctx.flags.rootDir;
+  const foundryRoot = foundryRootFrom({ rootDir: ctx.flags.rootDir });
   const session = startClaudeSandboxLogin({
     ...(options.email === undefined ? {} : { email: options.email }),
     foundryRoot,
@@ -422,8 +442,14 @@ async function runClaudeLogin(
     openBrowser: !options.noBrowser,
     ...(options.id === undefined ? {} : { providerInstanceId: options.id }),
   });
-  session.done.catch(() => undefined);
+  const promptAbort = new AbortController();
+  session.done
+    .finally(() => {
+      promptAbort.abort();
+    })
+    .catch(() => undefined);
   const onSignal = () => {
+    promptAbort.abort();
     session.cancel().catch(() => undefined);
   };
   process.once("SIGINT", onSignal);
@@ -445,15 +471,18 @@ async function runClaudeLogin(
       );
       ctx.io.print(`  ${first.info.url}`);
       const next = await Promise.race([
-        askLine("Paste authentication code: ").then((code) => ({
-          code,
-          kind: "code" as const,
-        })),
+        askLine("Paste authentication code: ", promptAbort.signal).then(
+          (code) => ({
+            code,
+            kind: "code" as const,
+          })
+        ),
         session.done.then((loginResult) => ({
           kind: "done" as const,
           result: loginResult,
         })),
       ]);
+      promptAbort.abort();
       if (next.kind === "done") {
         completed = next.result;
       } else {
@@ -511,8 +540,7 @@ export const providersCommand = defineCommand({
       return;
     }
     if (args.action === "logout") {
-      const foundryRoot =
-        foundryRootFrom({ state: ctx.flags.rootDir }) ?? ctx.flags.rootDir;
+      const foundryRoot = foundryRootFrom({ rootDir: ctx.flags.rootDir });
       const cleared = await clearClaudeSandboxLogin(foundryRoot, args.id);
       ctx.output(
         {

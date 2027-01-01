@@ -466,7 +466,7 @@ function containersFor(
   provisionCowMountHome: () => string | undefined,
   trustedWorktreeRoots: () => readonly string[],
   store: ContainerStore | undefined,
-  foundryRoot: string | undefined
+  foundryRoot: string
 ): () => Promise<Containers> {
   const resolveDriver = async (): Promise<Driver> => {
     if (sandboxDriver !== undefined) {
@@ -489,14 +489,10 @@ function containersFor(
           ...declared,
           ...trustedWorktreeRoots(),
         ]),
-      ...(foundryRoot === undefined
-        ? {}
-        : {
-            allowedMountRootsById: {
-              [CLAUDE_SANDBOX_AUTH_MOUNT_ID]: () =>
-                allowedMountRoots([claudeAuthRoot(foundryRoot)]),
-            },
-          }),
+      allowedMountRootsById: {
+        [CLAUDE_SANDBOX_AUTH_MOUNT_ID]: () =>
+          allowedMountRoots([claudeAuthRoot(foundryRoot)]),
+      },
     });
   };
   return async () =>
@@ -563,18 +559,18 @@ function hostRuntimeOptions(
 function resolveEngineRoots(
   options: CreateEngineOptions,
   dataDir: string | undefined
-): { readonly foundryRoot?: string; readonly rootDir?: string } {
+): { readonly foundryRoot: string; readonly rootDir?: string } {
   const rootDir =
     options.rootDir ??
     (dataDir === undefined
       ? undefined
       : resolveRootDir(dataDir, options.root, options.workspaceId));
   const foundryRoot = foundryRootFrom({
-    ...(options.home === undefined ? {} : { home: options.home }),
-    ...(rootDir === undefined ? {} : { state: rootDir }),
+    ...(options.environment === undefined ? {} : { env: options.environment }),
+    ...(rootDir === undefined ? {} : { rootDir }),
   });
   return {
-    ...(foundryRoot === undefined ? {} : { foundryRoot }),
+    foundryRoot,
     ...(rootDir === undefined ? {} : { rootDir }),
   };
 }
@@ -669,12 +665,8 @@ export function createEngine(options: CreateEngineOptions): Engine {
     },
     environment: options.environment ?? environmentSnapshot(),
     root,
-    ...(foundryRoot === undefined
-      ? {}
-      : {
-          sandboxAuthMounts: (spec) =>
-            claudeSandboxAuthMounts(foundryRoot, spec.auth),
-        }),
+    sandboxAuthMounts: (spec) =>
+      claudeSandboxAuthMounts(foundryRoot, spec.auth),
     sandboxSetup: {
       descriptors: SANDBOX_HARNESSES,
       drivers: FIRST_PARTY_DRIVERS,

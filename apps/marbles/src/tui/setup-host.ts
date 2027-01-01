@@ -80,8 +80,7 @@ function setupHubActionsFor(
       return result.message;
     },
     async logoutClaudeSandbox(providerId) {
-      const foundryRoot =
-        foundryRootFrom({ state: args.rootDir }) ?? args.rootDir;
+      const foundryRoot = foundryRootFrom({ rootDir: args.rootDir });
       const cleared = await clearClaudeSandboxLogin(foundryRoot, providerId);
       return cleared
         ? "Cleared Claude Code sandbox sign-in."
@@ -108,8 +107,7 @@ function setupHubActionsFor(
       return result.message;
     },
     startClaudeSandboxLogin({ onState, providerId }) {
-      const foundryRoot =
-        foundryRootFrom({ state: args.rootDir }) ?? args.rootDir;
+      const foundryRoot = foundryRootFrom({ rootDir: args.rootDir });
       return startClaudeSandboxLogin({
         foundryRoot,
         onState,

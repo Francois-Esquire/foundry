@@ -153,8 +153,7 @@ export async function inspectProviders(options: {
   const plugins = options.plugins ?? DEFAULT_PROVIDERS;
   const environment = environmentSnapshot();
   const kept = await providerStoreAt(options.rootDir).read();
-  const foundryRoot =
-    foundryRootFrom({ state: options.rootDir }) ?? options.rootDir;
+  const foundryRoot = foundryRootFrom({ rootDir: options.rootDir });
   const labelOf = (pluginId: string) =>
     plugins.find((candidate) => candidate.id === pluginId)?.label;
   const machineProviders = kept.machine?.providers ?? [];
@@ -285,8 +284,7 @@ export async function loadProviderSettings(
     await configuration.read();
     const machineProviders = (await store.read()).machine?.providers ?? [];
     const configuredIds = new Set(machineProviders.map((entry) => entry.id));
-    const foundryRoot =
-      foundryRootFrom({ state: options.rootDir }) ?? options.rootDir;
+    const foundryRoot = foundryRootFrom({ rootDir: options.rootDir });
     const configured: ProviderSettingSnapshot[] = machineProviders.map(
       (entry) => ({
         enabled: entry.enabled,
@@ -346,7 +344,7 @@ export async function applyProviderSettingAction(
     return result.message;
   }
   if (action.kind === "sandbox-logout") {
-    const foundryRoot = foundryRootFrom({ state: rootDir }) ?? rootDir;
+    const foundryRoot = foundryRootFrom({ rootDir });
     const cleared = await clearClaudeSandboxLogin(foundryRoot, action.id);
     return cleared
       ? `cleared sandbox sign-in for ${action.id}`

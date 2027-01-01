@@ -84,8 +84,7 @@ export async function inspectProviderSetup(
   const kept = await providerStoreAt(options.rootDir).read();
   const loadedSettings = loadSettings(settingsPath(options.rootDir));
 
-  const foundryRoot =
-    foundryRootFrom({ state: options.rootDir }) ?? options.rootDir;
+  const foundryRoot = foundryRootFrom({ rootDir: options.rootDir });
   const machineEntries = kept.machine?.providers ?? [];
   const global: SetupProviderItem[] = machineEntries.map((entry) => ({
     ...(entry.default === undefined ? {} : { default: entry.default }),

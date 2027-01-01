@@ -102,9 +102,13 @@ it("manages ~/.foundry/auth/claude-code layout, login lifecycle, mount resolutio
       "long ids normalize prefix before hashing"
     ).toBe(claudeAccountKey("x".repeat(80)));
     expect(
-      foundryRootFrom({ state: "/Users/me/.foundry/marbles" }),
-      "marbles state directory resolves up to top-level Foundry root"
+      foundryRootFrom({ rootDir: "/Users/me/.foundry/marbles" }),
+      "marbles rootDir resolves up to top-level Foundry base directory"
     ).toBe("/Users/me/.foundry");
+    expect(
+      foundryRootFrom({ env: { FOUNDRY_ROOT: "/custom/foundry" } }),
+      "falls back to FOUNDRY_ROOT via layout()"
+    ).toBe("/custom/foundry");
     expect(claudeAuthRoot(foundryRoot), "auth root under foundry root").toBe(
       join(foundryRoot, "auth", "claude-code")
     );
@@ -412,14 +416,14 @@ it("manages ~/.foundry/auth/claude-code layout, login lifecycle, mount resolutio
       "onboarding proposes Claude sandbox sign-in"
     ).toBe(true);
 
-    const diagnosis = diagnoseError(
-      'Claude Code sandbox is not signed in. Run "marbles providers login claude-code".',
+    const namedDiagnosis = diagnoseError(
+      'Claude Code sandbox auth "claude-code:work" is not signed in. Run "marbles providers login claude-code --id work" first.',
       withClaude
     );
     expect(
-      diagnosis.proposals[0]?.action.kind,
-      "wizard diagnosis proposes one-click sandbox sign-in"
-    ).toBe("claude-sandbox-login");
+      namedDiagnosis.proposals[0]?.action,
+      "wizard diagnosis captures named account id from mount error"
+    ).toEqual({ kind: "claude-sandbox-login", providerId: "work" });
   } finally {
     rmSync(foundryRoot, { force: true, recursive: true });
   }
