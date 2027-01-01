@@ -76,7 +76,6 @@ const remaining = await usage.share("anthropic"); // 0.47 of the weekly window l
   code and zero import-time side effects. Opt-in built-in provider adapters
   live at `@foundry/usage/providers/anthropic` (`anthropic`, `createAnthropic`),
   `@foundry/usage/providers/antigravity` (`antigravity`, `createAntigravity`),
-  `@foundry/usage/providers/cursor` (`cursor`, `createCursor`),
   `@foundry/usage/providers/openai` (`openai`, `createOpenAI`), and
   `@foundry/usage/providers/opencode` (`createOpencode`).
 
@@ -427,7 +426,6 @@ file each time it starts, keeping a few rotating backups under
 |---|---|---|---|---|
 | `anthropic` | `@foundry/usage/providers/anthropic` | `{ auth?, binPath?, catalog?, configDir?, env? }` | `CLAUDE_CONFIG_DIR`, else `~/.claude` | `.credentials.json` is in it, or its account file is there (`~/.claude.json` for `~/.claude`, `<dir>/.claude.json` otherwise), or its `projects` history is |
 | `antigravity` | `@foundry/usage/providers/antigravity` | `{ auth?, authMethod?, binPath?, configDir?, env? }` | `GEMINI_HOME`, else `~/.gemini` | `antigravity-acp` or `antigravity-cli` directory is in it |
-| `cursor` | `@foundry/usage/providers/cursor` | `{ apiEndpoint?, apiKey?, authToken?, env? }` | `CURSOR_AUTH_TOKEN`, `CURSOR_API_KEY`, or `GROK_BUILD_API_KEY` | Any of those environment tokens/keys is set |
 | `openai` | `@foundry/usage/providers/openai` | `{ auth?, binPath?, catalog?, configDir?, env? }` | `CODEX_HOME`, else `~/.codex` | `auth.json` or its `sessions` history is in it |
 | `opencode` | `@foundry/usage/providers/opencode` | `{ auth?, binPath?, configDir?, dataDir?, env? }` | `XDG_DATA_HOME`, else `~/.local/share` | `opencode/auth.json` or `opencode/opencode.db` is in it |
 

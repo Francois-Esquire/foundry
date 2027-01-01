@@ -1,6 +1,10 @@
 import { useKeyboard } from "@opentui/react";
 import { useCallback, useMemo, useState } from "react";
 import { ArgumentForm } from "~/components/blocks/argument-form";
+import {
+  ClaudeSandboxLoginDialog,
+  type StartClaudeLogin,
+} from "~/components/blocks/claude-login-dialog";
 import { QuitDialog } from "~/components/blocks/quit-dialog";
 import { SetupFlow } from "~/components/layouts/setup-flow";
 import { Action } from "~/components/ui/action";
@@ -37,12 +41,14 @@ export interface SetupHubActions {
   ) => Promise<string>;
   readonly installMcp: (targetId: string) => Promise<string>;
   readonly installSkill: (scope: SetupScope) => Promise<string>;
+  readonly logoutClaudeSandbox?: (providerId?: string) => Promise<string>;
   readonly refresh: () => Promise<SetupSnapshot>;
   readonly removeMcp: (targetId: string) => Promise<string>;
   readonly scaffoldWorkspace: (
     draft: SetupDraft,
     starter?: StarterKind
   ) => Promise<string>;
+  readonly startClaudeSandboxLogin?: StartClaudeLogin;
   readonly toggleProvider: (
     id: string,
     enabled: boolean,
@@ -55,6 +61,8 @@ interface ProviderRow {
   readonly id: string;
   readonly kind: "configured" | "detected";
   readonly label: string;
+  readonly plugin: string;
+  readonly sandboxSignedIn?: boolean;
   readonly scope: SetupScope;
   readonly taken?: string;
 }
@@ -140,6 +148,10 @@ function providerRowsFor(snapshot: SetupSnapshot): readonly ProviderRow[] {
       id: entry.id,
       kind: "configured" as const,
       label: entry.label,
+      plugin: entry.plugin,
+      ...(entry.sandboxSignedIn === undefined
+        ? {}
+        : { sandboxSignedIn: entry.sandboxSignedIn }),
       scope: "local" as const,
     })),
     ...snapshot.providers.global.map((entry) => ({
@@ -147,6 +159,10 @@ function providerRowsFor(snapshot: SetupSnapshot): readonly ProviderRow[] {
       id: entry.id,
       kind: "configured" as const,
       label: entry.label,
+      plugin: entry.plugin,
+      ...(entry.sandboxSignedIn === undefined
+        ? {}
+        : { sandboxSignedIn: entry.sandboxSignedIn }),
       scope: "global" as const,
     })),
   ];
@@ -155,6 +171,10 @@ function providerRowsFor(snapshot: SetupSnapshot): readonly ProviderRow[] {
     id: entry.id,
     kind: "detected" as const,
     label: entry.label,
+    plugin: entry.plugin,
+    ...(entry.sandboxSignedIn === undefined
+      ? {}
+      : { sandboxSignedIn: entry.sandboxSignedIn }),
     scope: entry.scope,
     ...(entry.taken === undefined ? {} : { taken: entry.taken }),
   }));
@@ -162,13 +182,18 @@ function providerRowsFor(snapshot: SetupSnapshot): readonly ProviderRow[] {
 }
 
 function providerScopeTag(row: ProviderRow, scope: SetupScope): string {
+  let base: string;
   if (row.kind === "configured") {
-    return row.scope;
+    base = row.scope;
+  } else if (row.taken === undefined) {
+    base = `detected → ${scope}`;
+  } else {
+    base = `reserved by ${row.taken}`;
   }
-  if (row.taken !== undefined) {
-    return `reserved by ${row.taken}`;
+  if (row.sandboxSignedIn === undefined) {
+    return base;
   }
-  return `detected → ${scope}`;
+  return `${base} · sandbox ${row.sandboxSignedIn ? "signed in" : "not signed in"}`;
 }
 
 function mcpTargetDetail(target: McpTargetState): string {
@@ -440,6 +465,65 @@ function SkillsSection({
   );
 }
 
+function ProviderFooterActions({
+  actions,
+  onApplyAll,
+  onLogoutClaude,
+  onStartClaudeLogin,
+  onToggleScope,
+  scope,
+  selectedIsClaude,
+  selectedProvider,
+}: {
+  readonly actions: SetupHubActions;
+  readonly onApplyAll: () => void;
+  readonly onLogoutClaude: () => void;
+  readonly onStartClaudeLogin: () => void;
+  readonly onToggleScope: () => void;
+  readonly scope: SetupScope;
+  readonly selectedIsClaude: boolean;
+  readonly selectedProvider: ProviderRow | undefined;
+}) {
+  return (
+    <>
+      <Action
+        id="setup:apply-all"
+        label="a · Add all detected"
+        onAction={onApplyAll}
+        value="apply-all"
+      />
+      <Action
+        id="setup:scope"
+        label={`s · Scope: ${scope}`}
+        onAction={onToggleScope}
+        value="scope"
+      />
+      {selectedIsClaude && actions.startClaudeSandboxLogin !== undefined && (
+        <Action
+          id="setup:claude-sandbox-login"
+          label={
+            selectedProvider?.sandboxSignedIn
+              ? "l · Re-sign in sandbox"
+              : "l · Sign in for sandboxes"
+          }
+          onAction={onStartClaudeLogin}
+          value="claude-login"
+        />
+      )}
+      {selectedIsClaude &&
+        selectedProvider?.sandboxSignedIn &&
+        actions.logoutClaudeSandbox !== undefined && (
+          <Action
+            id="setup:claude-sandbox-logout"
+            label="x · Sign out sandbox"
+            onAction={onLogoutClaude}
+            value="claude-logout"
+          />
+        )}
+    </>
+  );
+}
+
 export function SetupHubView({
   initialSnapshot,
   initialSection,
@@ -462,6 +546,9 @@ export function SetupHubView({
   const [scope, setScope] = useState<SetupScope>("global");
   const [cursor, setCursor] = useState(0);
   const [statusMessage, setStatusMessage] = useState<string>();
+  const [claudeLoginTarget, setClaudeLoginTarget] = useState<
+    { readonly providerId?: string } | undefined
+  >();
   const [editingWorkspace, setEditingWorkspace] = useState(false);
   const [draft, setDraft] = useState<SetupDraft>(DEFAULT_DRAFT);
   const [createdDraft, setCreatedDraft] = useState<SetupDraft>();
@@ -545,6 +632,50 @@ export function SetupHubView({
   const handleApplyAllProviders = useCallback(() => {
     runMutation(() => actions.applyDetectedProviders(scope));
   }, [actions, runMutation, scope]);
+
+  const selectedProvider =
+    section === "providers" ? providerRows[cursor] : undefined;
+  const selectedIsClaude = selectedProvider?.plugin === "claude-code";
+
+  const handleStartClaudeLogin = useCallback(() => {
+    if (!(actions.startClaudeSandboxLogin && selectedIsClaude)) {
+      return;
+    }
+    setClaudeLoginTarget({
+      ...(selectedProvider === undefined
+        ? {}
+        : { providerId: selectedProvider.id }),
+    });
+  }, [actions.startClaudeSandboxLogin, selectedIsClaude, selectedProvider]);
+
+  const handleLogoutClaude = useCallback(() => {
+    const logout = actions.logoutClaudeSandbox;
+    if (!(logout && selectedIsClaude && selectedProvider?.sandboxSignedIn)) {
+      return;
+    }
+    runMutation(() => logout(selectedProvider.id));
+  }, [
+    actions.logoutClaudeSandbox,
+    runMutation,
+    selectedIsClaude,
+    selectedProvider,
+  ]);
+
+  const handleClaudeLoginComplete = useCallback(
+    (message: string) => {
+      setClaudeLoginTarget(undefined);
+      setStatusMessage(message);
+      task.run(async () => {
+        const next = await actions.refresh();
+        setSnapshot(next);
+      });
+    },
+    [actions, task]
+  );
+
+  const handleClaudeLoginCancel = useCallback(() => {
+    setClaudeLoginTarget(undefined);
+  }, []);
 
   const handleScaffoldWorkspace = useCallback(
     (nextDraft: SetupDraft) => {
@@ -668,6 +799,19 @@ export function SetupHubView({
         handleApplyAllProviders();
         return true;
       }
+      if (name === "l" && section === "providers" && selectedIsClaude) {
+        handleStartClaudeLogin();
+        return true;
+      }
+      if (
+        name === "x" &&
+        section === "providers" &&
+        selectedIsClaude &&
+        selectedProvider?.sandboxSignedIn
+      ) {
+        handleLogoutClaude();
+        return true;
+      }
       if (name === "c" && section === "workspace") {
         handleScaffoldCurrentDraft();
         return true;
@@ -680,15 +824,24 @@ export function SetupHubView({
     },
     [
       handleApplyAllProviders,
+      handleLogoutClaude,
       handleScaffoldCurrentDraft,
+      handleStartClaudeLogin,
       handleStartEditWorkspace,
       section,
+      selectedIsClaude,
+      selectedProvider?.sandboxSignedIn,
       toggleScope,
     ]
   );
 
   useKeyboard((key) => {
-    if (quit.handleKey(key) || task.busy || editingWorkspace) {
+    if (
+      claudeLoginTarget !== undefined ||
+      quit.handleKey(key) ||
+      task.busy ||
+      editingWorkspace
+    ) {
       return;
     }
     const nextSection = SECTION_KEYS[key.name];
@@ -786,20 +939,16 @@ export function SetupHubView({
                   value="done"
                 />
                 {section === "providers" && (
-                  <>
-                    <Action
-                      id="setup:apply-all"
-                      label="a · Add all detected"
-                      onAction={handleApplyAllProviders}
-                      value="apply-all"
-                    />
-                    <Action
-                      id="setup:scope"
-                      label={`s · Scope: ${scope}`}
-                      onAction={toggleScope}
-                      value="scope"
-                    />
-                  </>
+                  <ProviderFooterActions
+                    actions={actions}
+                    onApplyAll={handleApplyAllProviders}
+                    onLogoutClaude={handleLogoutClaude}
+                    onStartClaudeLogin={handleStartClaudeLogin}
+                    onToggleScope={toggleScope}
+                    scope={scope}
+                    selectedIsClaude={selectedIsClaude}
+                    selectedProvider={selectedProvider}
+                  />
                 )}
                 {section === "workspace" && !editingWorkspace && (
                   <>
@@ -827,8 +976,20 @@ export function SetupHubView({
       }
       maxHeight={34}
       overlay={
-        quit.quitting && (
-          <QuitDialog onCancel={quit.cancel} onConfirm={onClose} />
+        claudeLoginTarget !== undefined &&
+        actions.startClaudeSandboxLogin !== undefined ? (
+          <ClaudeSandboxLoginDialog
+            onCancel={handleClaudeLoginCancel}
+            onComplete={handleClaudeLoginComplete}
+            {...(claudeLoginTarget.providerId === undefined
+              ? {}
+              : { providerId: claudeLoginTarget.providerId })}
+            startLogin={actions.startClaudeSandboxLogin}
+          />
+        ) : (
+          quit.quitting && (
+            <QuitDialog onCancel={quit.cancel} onConfirm={onClose} />
+          )
         )
       }
       title="Setup Hub"

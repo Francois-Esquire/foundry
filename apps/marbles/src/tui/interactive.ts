@@ -412,15 +412,31 @@ function remoteSession(
     republish();
   };
 
+  const onClaudeSandboxLoginComplete = async (
+    message: string
+  ): Promise<void> => {
+    local.report(`[settings] ${message}`);
+    await local.refreshProviders();
+    await wizardSetup(true)
+      ?.refresh()
+      .catch(() => undefined);
+    republish();
+  };
+
   const connectActions = (): void => {
     const bound = connection;
+    const startClaudeLogin = wizardSetup(true)?.hub.startClaudeSandboxLogin;
     terminal.connect({
       inventory: clientInventory(client, currentId),
       media: { open: openMedia, readImage },
       ...bound.actions,
+      onClaudeSandboxLoginComplete,
       providerUsage: (options) => bound.providerUsage(options),
       rollSchedule: (key) => rollSchedule(bound, key),
       settings,
+      ...(startClaudeLogin === undefined
+        ? {}
+        : { startClaudeSandboxLogin: startClaudeLogin }),
       switchWorkspace,
       wizard: wizardHost(
         bound,

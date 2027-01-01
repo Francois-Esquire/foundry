@@ -1,6 +1,11 @@
 import { basename } from "node:path";
 import type { GlobalFlags } from "~/cli/context";
 import { loadSettings } from "~/cli/settings";
+import {
+  clearClaudeSandboxLogin,
+  foundryRootFrom,
+  startClaudeSandboxLogin,
+} from "~/host/claude-sandbox-auth";
 import type { WorkspaceConnection } from "~/model/connection";
 import type { LogEntry } from "~/model/log";
 import { defaultWorkspacesDir, settingsPath } from "~/paths";
@@ -75,6 +80,13 @@ function setupHubActionsFor(
       }
       return result.message;
     },
+    async logoutClaudeSandbox(providerId) {
+      const foundryRoot = foundryRootFrom({ marblesDir: args.marblesDir });
+      const cleared = await clearClaudeSandboxLogin(foundryRoot, providerId);
+      return cleared
+        ? "Cleared Claude Code sandbox sign-in."
+        : "Claude Code was not signed in for sandboxes.";
+    },
     refresh() {
       return inspectSetup({
         config: args.config,
@@ -97,6 +109,15 @@ function setupHubActionsFor(
         ...(starter === undefined ? {} : { starter }),
       });
       return result.message;
+    },
+    startClaudeSandboxLogin({ onState, providerId }) {
+      const foundryRoot = foundryRootFrom({ marblesDir: args.marblesDir });
+      return startClaudeSandboxLogin({
+        foundryRoot,
+        onState,
+        ...(providerId === undefined ? {} : { providerInstanceId: providerId }),
+        signal,
+      });
     },
     async toggleProvider(id, enabled, scope) {
       const { providerWorkspace } = currentWorkspace();

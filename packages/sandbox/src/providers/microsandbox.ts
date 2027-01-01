@@ -36,6 +36,9 @@ import { guestStorage } from "./microsandbox/storage";
 
 export interface MicrosandboxDriverOptions {
   readonly allowedMountRoots?: readonly string[] | (() => readonly string[]);
+  readonly allowedMountRootsById?: Readonly<
+    Record<string, readonly string[] | (() => readonly string[])>
+  >;
 }
 
 export function microsandboxRemovalHint(name: string): string {
@@ -93,12 +96,27 @@ export function createMicrosandboxDriver(
     typeof allowedMountRoots === "function"
       ? allowedMountRoots()
       : allowedMountRoots;
+  const resolveAllowedMountRootsById = ():
+    | Readonly<Record<string, readonly string[]>>
+    | undefined => {
+    const byId = options.allowedMountRootsById;
+    if (byId === undefined) {
+      return undefined;
+    }
+    return Object.fromEntries(
+      Object.entries(byId).map(([id, value]) => [
+        id,
+        typeof value === "function" ? value() : value,
+      ])
+    );
+  };
   return {
     capabilities: MICROSANDBOX_CAPABILITIES,
     async create({ spec }) {
       const mounts = await resolveHostMountSpecs(
         spec.mounts,
-        resolveAllowedMountRoots()
+        resolveAllowedMountRoots(),
+        resolveAllowedMountRootsById()
       );
       const ports = await reserveLoopbackPorts(
         spec.expose.map((entry) => entry.port)
@@ -186,7 +204,11 @@ export function createMicrosandboxDriver(
       }
     },
     async validateMounts(mounts) {
-      await resolveHostMountSpecs(mounts, resolveAllowedMountRoots());
+      await resolveHostMountSpecs(
+        mounts,
+        resolveAllowedMountRoots(),
+        resolveAllowedMountRootsById()
+      );
     },
   };
 }

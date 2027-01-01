@@ -7,6 +7,12 @@ import { resolveHostMountSpecs, stageCopyOnWrite } from "@foundry/sandbox/node";
 import { createModelsDevFeed } from "@foundry/usage/pricing";
 import { withWorkspaceDatabase } from "~/database/managed";
 import { installNodeContextRuntime } from "~/host/async-context";
+import {
+  claudeAuthRoot,
+  claudeSandboxAuthMounts,
+  foundryRootFrom,
+  resolveClaudeSandboxAuthDir,
+} from "~/host/claude-sandbox-auth";
 import { commandRunner } from "~/host/command";
 import { prepareCowMountRoot, selectCowMountRoot } from "~/host/cow-mounts";
 import { environmentSnapshot } from "~/host/environment";
@@ -42,13 +48,17 @@ function withNodeDefaults(
   const modelsDevUrl = Object.hasOwn(environment, "FOUNDRY_MODELS_DEV_URL")
     ? environment.FOUNDRY_MODELS_DEV_URL
     : undefined;
+  const marblesDir =
+    dataDir === undefined
+      ? undefined
+      : resolveMarblesDir(dataDir, options.root, options.workspaceId);
+  const foundryRoot = foundryRootFrom({
+    env: environment,
+    ...(marblesDir === undefined ? {} : { marblesDir }),
+  });
   const outputSink =
     options.outputSink ??
-    (dataDir === undefined
-      ? undefined
-      : new FileRunOutputSink(
-          resolveMarblesDir(dataDir, options.root, options.workspaceId)
-        ));
+    (marblesDir === undefined ? undefined : new FileRunOutputSink(marblesDir));
   const worktrees = options.worktrees ?? Engine.worktreesFor(dataDir);
   const extraWorktreeRoots = new Set<string>();
   const priceFeed =
@@ -78,10 +88,14 @@ function withNodeDefaults(
     promptSources: workspacePromptSources({ home }),
     readFeedMedia,
     resolveFeedMedia,
+    sandboxAuthMounts: (spec) =>
+      claudeSandboxAuthMounts(foundryRoot, spec.auth),
     sandboxSetup: {
       descriptors: SANDBOX_HARNESSES,
       drivers: FIRST_PARTY_DRIVERS,
       prepareSandbox,
+      resolveSandboxAuthDir: (input) =>
+        resolveClaudeSandboxAuthDir({ ...input, foundryRoot }),
     },
     skills: skillResolver({ home, workspace: options.root }),
     stageCopyOnWrite: async (source, stageOptions) => {
@@ -128,6 +142,16 @@ export class Engine extends LibEngine {
   readonly #catalogRef: { current: CatalogIdentity | undefined };
   readonly #release: () => Promise<void>;
   #disposing: Promise<void> | undefined;
+
+  static claudeAuthRootFor(foundryRootOrState?: string): string {
+    return claudeAuthRoot(
+      foundryRootFrom(
+        foundryRootOrState === undefined
+          ? {}
+          : { marblesDir: foundryRootOrState }
+      )
+    );
+  }
 
   static cowMountsFor(
     dataDir: string | undefined,

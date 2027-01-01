@@ -255,6 +255,7 @@ describe("the Marbles Wizard", () => {
     expect(ids(agentReady), "ready proposals").toEqual([
       "starter:inventory",
       "starter:agent",
+      "claude:sandbox-login",
       "skill:install",
       "setup:manual",
     ]);

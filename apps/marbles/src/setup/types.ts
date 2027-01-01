@@ -15,6 +15,7 @@ export interface SetupProviderItem {
   readonly id: string;
   readonly label: string;
   readonly plugin: string;
+  readonly sandboxSignedIn?: boolean;
   readonly scope: SetupScope;
   readonly workspace?: string;
 }
@@ -23,6 +24,7 @@ export interface SetupDetectedProvider {
   readonly id: string;
   readonly label: string;
   readonly plugin: string;
+  readonly sandboxSignedIn?: boolean;
   readonly scope: SetupScope;
   readonly settings?: Readonly<Record<string, unknown>>;
   readonly taken?: string;
@@ -36,6 +38,7 @@ export interface SetupUnavailableProvider {
 
 export interface ProvidersSetupState {
   readonly activeScope: "global" | "local" | "none";
+  readonly claudeSandboxSignedIn: boolean;
   readonly configured: boolean;
   readonly detected: readonly SetupDetectedProvider[];
   readonly dismissedOffers: readonly string[];

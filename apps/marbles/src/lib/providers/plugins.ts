@@ -57,6 +57,7 @@ export interface Execution {
   readonly bin?: string;
   readonly env: Readonly<Record<string, string>>;
   readonly harness: string;
+  readonly ignoreHostSettings?: boolean;
   readonly localDriver?: LocalDriver;
   readonly sandbox?: SandboxDescriptor<unknown>;
   readonly sandboxDriver?: SandboxDriver;

@@ -72,6 +72,7 @@ import { engineRuns } from "~/lib/managers/runs";
 import { isStrictAncestorPath } from "~/lib/managers/sandbox-policy";
 import {
   type CopyOnWriteStager,
+  type SandboxesDeps,
   SandboxesManager,
   type WorkspaceMaterialization,
 } from "~/lib/managers/sandboxes";
@@ -178,6 +179,7 @@ export interface EngineOptions {
   readonly root: string;
   readonly runs?: RunStore;
   readonly runtimeModeCeiling?: RuntimeMode;
+  readonly sandboxAuthMounts?: SandboxesDeps["extraMounts"];
   readonly sandboxSetup?: SandboxSetup;
   readonly sessions: SessionStore;
   readonly skills?: (set?: SkillSet, workspace?: string) => Promise<Skill[]>;
@@ -190,6 +192,31 @@ export interface EngineOptions {
   readonly workspaceMaterialization?: WorkspaceMaterialization;
   readonly workspaces?: WorkspaceCatalogue;
   readonly worktrees?: string;
+}
+
+function createSandboxesManager(
+  options: EngineOptions,
+  containers: Containers | (() => Promise<Containers>),
+  root: string,
+  trustMount: (sourcePath: string) => Promise<void>
+): SandboxesManager {
+  return new SandboxesManager({
+    containers:
+      typeof containers === "function"
+        ? containers
+        : () => Promise.resolve(containers),
+    ...(options.sandboxAuthMounts === undefined
+      ? {}
+      : { extraMounts: options.sandboxAuthMounts }),
+    root,
+    ...(options.stageCopyOnWrite === undefined
+      ? {}
+      : { stageCopyOnWrite: options.stageCopyOnWrite }),
+    trustMount,
+    ...(options.workspaceMaterialization === undefined
+      ? {}
+      : { workspaceMaterialization: options.workspaceMaterialization }),
+  });
 }
 
 export class Engine {
@@ -464,21 +491,13 @@ export class Engine {
       this.#publisher,
       this.authorization
     );
-    const sandboxes = new SandboxesManager({
-      containers:
-        typeof containers === "function"
-          ? containers
-          : () => Promise.resolve(containers),
+    const sandboxes = createSandboxesManager(
+      options,
+      containers,
       root,
-      ...(options.stageCopyOnWrite === undefined
-        ? {}
-        : { stageCopyOnWrite: options.stageCopyOnWrite }),
-      trustMount: (sourcePath) =>
-        this.#trustWorktreeMount(sourcePath, options.onTrustWorktreeRoot),
-      ...(options.workspaceMaterialization === undefined
-        ? {}
-        : { workspaceMaterialization: options.workspaceMaterialization }),
-    });
+      (sourcePath) =>
+        this.#trustWorktreeMount(sourcePath, options.onTrustWorktreeRoot)
+    );
     this.sandboxes = sandboxes;
     this.agents = agentsOf(options, {
       activities: this.activities,

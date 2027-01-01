@@ -2,15 +2,6 @@ import { withAbort } from "@foundry/lib/abort";
 
 const MAX_TIMEOUT_MS = 2_147_483_647;
 export const DEFAULT_MAX_RESPONSE_BYTES = 1024 * 1024;
-const BEARER_TOKEN_PATTERN = /^[\x21-\x7e]+$/;
-
-export function bearer(token: string, label = "Authorization token"): string {
-  const trimmed = token.trim();
-  if (!(trimmed && BEARER_TOKEN_PATTERN.test(trimmed))) {
-    throw new Error(`${label} is missing or invalid.`);
-  }
-  return `Bearer ${trimmed}`;
-}
 
 export type UsageFetch = (
   input: Parameters<typeof fetch>[0],

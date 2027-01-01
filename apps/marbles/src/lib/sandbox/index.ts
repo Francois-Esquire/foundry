@@ -71,12 +71,21 @@ type SandboxPrepare = (
   }
 ) => Promise<PreparedSandbox>;
 
+type SandboxAuthDirResolver = (input: {
+  readonly authAccount?: string;
+  readonly container: Container;
+  readonly harness: string;
+  readonly providerInstanceId?: string;
+  readonly signal: AbortSignal;
+}) => Promise<string | undefined>;
+
 export interface SandboxSetup {
   readonly descriptors?: Partial<
     Readonly<Record<string, SandboxDescriptor<unknown>>>
   >;
   readonly drivers?: Partial<Readonly<Record<string, SandboxDriver>>>;
   readonly prepareSandbox?: SandboxPrepare;
+  readonly resolveSandboxAuthDir?: SandboxAuthDirResolver;
 }
 
 const SCHEDULED_PROFILE: HarnessPermissionProfile = {
@@ -111,6 +120,7 @@ interface ChildSessionInfo {
 
 export interface SandboxSessionSettings {
   agentId: string;
+  authAccount?: string;
   authoritySessionId?: string;
   autoApprovalHook?: ApprovalHook;
   container: Container;
@@ -142,6 +152,7 @@ export interface SandboxSessionSettings {
   resolvedProfile?:
     | HarnessPermissionProfile
     | (() => HarnessPermissionProfile | undefined);
+  resolveSandboxAuthDir?: SandboxAuthDirResolver;
   runtimeModeCeiling?: RuntimeMode;
   sessionId: string;
   signal: AbortSignal;
@@ -289,7 +300,11 @@ async function resolveSandboxAuth(
   modelId: string,
   options: SandboxSessionOptions,
   execution: Execution | undefined,
-  signal: AbortSignal
+  signal: AbortSignal,
+  extra?: {
+    readonly providerInstanceId?: string;
+    readonly sandboxAuthDir?: string;
+  }
 ): Promise<unknown> {
   if (descriptor.authenticate === undefined) {
     throw new Error(
@@ -299,7 +314,7 @@ async function resolveSandboxAuth(
   const overridesAccount = Boolean(
     options.apiKey || (!descriptor.ignoresOauthToken && options.oauthToken)
   );
-  if (!overridesAccount) {
+  if (!(overridesAccount || extra?.sandboxAuthDir)) {
     await execution?.assertAccount?.(modelId, { signal });
   }
   const apiKey = overridesAccount ? options.apiKey : execution?.apiKey;
@@ -308,6 +323,13 @@ async function resolveSandboxAuth(
     ...(apiKey === undefined ? {} : { apiKey }),
     ...(execution ? { env: execution.env } : {}),
     ...(execution?.bin ? { bin: execution.bin } : {}),
+    ...(execution?.ignoreHostSettings ? { ignoreHostSettings: true } : {}),
+    ...(extra?.providerInstanceId === undefined
+      ? {}
+      : { providerInstanceId: extra.providerInstanceId }),
+    ...(extra?.sandboxAuthDir === undefined
+      ? {}
+      : { sandboxAuthDir: extra.sandboxAuthDir }),
     modelId,
   });
 }
@@ -350,12 +372,29 @@ async function prepareSandboxForDriver(
       `Sandbox harness "${harness}" requires descriptor.authenticate to be configured.`
     );
   }
+  const sandboxAuthDir = await settings.resolveSandboxAuthDir?.({
+    ...(settings.authAccount === undefined
+      ? {}
+      : { authAccount: settings.authAccount }),
+    container,
+    harness,
+    ...(settings.providerInstanceId === undefined
+      ? {}
+      : { providerInstanceId: settings.providerInstanceId }),
+    signal: settings.signal,
+  });
   const auth = await resolveSandboxAuth(
     descriptor,
     modelId,
     options,
     execution,
-    settings.signal
+    settings.signal,
+    {
+      ...(settings.providerInstanceId === undefined
+        ? {}
+        : { providerInstanceId: settings.providerInstanceId }),
+      ...(sandboxAuthDir === undefined ? {} : { sandboxAuthDir }),
+    }
   );
   const sandbox = await prepare(container, {
     auth,
