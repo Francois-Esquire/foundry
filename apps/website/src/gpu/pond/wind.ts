@@ -1,7 +1,6 @@
 import { WATER_WAVES } from "../shaders/water/spectrum";
 import { WAVE_PHASE } from "../shaders/water/waves";
 
-/** Wind is a forcing source for the water solver, never an extra rendered surface. */
 export function createWind(size: number, columns = size) {
   const cells = columns * size;
   return {
@@ -33,8 +32,6 @@ export function configureWind(
     const [kx, kz, , amplitude] = wave;
     const samples =
       (2 * Math.PI) / Math.max(Math.abs(kx) * cellX, Math.abs(kz) * cellZ);
-    // Fade wavelengths the current grid cannot resolve instead of aliasing
-    // tiny decorative waves that the hull would never be able to feel.
     const resolved = Math.max(0, Math.min(1, (samples - 3) / 3));
     const mode = wind.modes[index];
     for (let z = 0; z < size; z += 1) {
@@ -56,7 +53,6 @@ export function configureWind(
   wind.strength = 0;
 }
 
-/** Spatial phases are cached; each step needs only two trig calls per mode. */
 export function sampleWind(
   wind: Wind,
   output: Float32Array,

@@ -28,7 +28,6 @@ export function createBounds(
     ? Math.max(viewHeight(aspect), Math.min(8.4, aspect * 2.8))
     : viewHeight(aspect);
   const halfWidth = (height * aspect) / 2;
-  // Look across the park pond at 45°. Keep the original angle for the research sketch.
   const projection = fullCanvas ? Math.SQRT1_2 : WATER_PROJECTION;
   const elevation = Math.sqrt(1 - projection ** 2);
   const topInset = fullCanvas ? height * 0.43 : 1.75;
@@ -39,8 +38,6 @@ export function createBounds(
     height,
     maxX: halfWidth - 0.8 - TURN_BUFFER,
     maxZ: (height / 2 - 0.7 - WATER_OFFSET) / projection - TURN_BUFFER,
-    // Reserve room for the whole projected boat, including the mast, then
-    // inset destinations again so a reversal can use the turning buffer.
     minX: -halfWidth + 0.8 + TURN_BUFFER,
     minZ: (-height / 2 + topInset - WATER_OFFSET) / projection + TURN_BUFFER,
     projection,

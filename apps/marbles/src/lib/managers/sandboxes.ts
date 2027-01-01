@@ -1,3 +1,4 @@
+import { tryAsync } from "@foundry/lib/errors";
 import type {
   Container,
   ContainerSpecInput,
@@ -474,12 +475,10 @@ export class SandboxesManager implements Sandboxes {
       options.specHash
     );
     if (existingId !== undefined) {
-      try {
-        const reopened = await containers.open(existingId);
+      const reopened = await tryAsync(() => containers.open(existingId));
+      if (reopened) {
         this.#started.add(reopened.id);
         return reopened;
-      } catch {
-        // Fall through and boot a fresh persistent container if reattach fails
       }
     }
     return await this.#bootFresh(sandbox, containers, dirs, {

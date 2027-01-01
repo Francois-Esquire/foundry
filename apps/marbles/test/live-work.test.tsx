@@ -16,9 +16,7 @@ import { flush, mount, press, unmount } from "./helpers/render";
 
 afterEach(unmount);
 
-function close() {
-  // Quitting is covered in dashboard-quit.test.tsx.
-}
+const close = () => undefined;
 
 const record: RunRecord = {
   error: null,

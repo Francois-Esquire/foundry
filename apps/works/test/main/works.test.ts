@@ -25,7 +25,7 @@ describe("Headless control plane (composeWorks)", () => {
     async () => {
       const directory = await tempDir("works-compose-");
       const vault = await openFakeVault();
-      const { works } = await composeTestWorks(directory);
+      const { programs, works } = await composeTestWorks(directory);
       try {
         const client = createRouterClient(router, {
           context: { ...works.rpc, vault },
@@ -37,9 +37,7 @@ describe("Headless control plane (composeWorks)", () => {
         expect(details?.source["packages/app/src/App.tsx"]).toContain(
           "Headless app"
         );
-        expect(
-          details?.source["packages/module-sdk/src/gateway.ts"] ?? ""
-        ).not.toContain("works.system.theme");
+        expect(programs.capabilities).not.toContain("works.system.theme");
 
         const power = await client.power.get({ id: created.id });
         expect(power.on).toBe(true);
@@ -59,7 +57,6 @@ describe("Headless control plane (composeWorks)", () => {
     "advertises works.system.theme when an optional ThemeFeed is injected",
     async () => {
       const directory = await tempDir("works-theme-feed-");
-      const vault = await openFakeVault();
       const theme: ThemeFeed = {
         async *watch() {
           yield { effective: "dark", mode: "dark", revision: 1 };
@@ -69,17 +66,11 @@ describe("Headless control plane (composeWorks)", () => {
         available: () => true,
         theme,
       };
-      const { works } = await composeTestWorks(directory, { desktop });
+      const { programs, works } = await composeTestWorks(directory, {
+        desktop,
+      });
       try {
-        const client = createRouterClient(router, {
-          context: { ...works.rpc, vault },
-        });
-        const created = await client.modules.create({ name: "Themed app" });
-        const details = await client.modules.details({ id: created.id });
-        const hasThemeCapability = Object.values(details?.source ?? {}).some(
-          (content) => content.includes("works.system.theme")
-        );
-        expect(hasThemeCapability).toBe(true);
+        expect(programs.capabilities).toContain("works.system.theme");
       } finally {
         await works.close();
       }

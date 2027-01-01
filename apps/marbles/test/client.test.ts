@@ -412,13 +412,10 @@ describe("connecting to the Marbles process", () => {
           }
           if (method === "runs.list") {
             idleQueries.push(params);
-            // Queued and suspended runs are excluded by status: ["running"],
-            // so total is 0 and idle upgrade proceeds cleanly.
             return Promise.resolve({ items: [], total: 0 });
           }
           if (method === "shutdown") {
             if (shuttingDown) {
-              // Simulate a concurrent caller whose socket closes mid-shutdown.
               setImmediate(() => socket.destroy());
               return new Promise(() => undefined);
             }
@@ -1155,13 +1152,10 @@ it("persists --no-triggers across manual trigger, dashboard attach, source reloa
       "manual trigger succeeds under --no-triggers"
     ).toEqual({ ok: true, revision: 1 });
 
-    // Dashboard-style attach omits triggers and must preserve --no-triggers.
     const client = await connect({ layout: home.layout, start: false });
     try {
       await client.attach(source, { root });
 
-      // Seed an orphaned running workflow owned by a dead PID and verify
-      // orphan recovery still runs while triggers are disabled.
       const at = new Date(Date.now() - 2000).toISOString();
       await writeDatabase(home.layout.database, (database) =>
         seedExecution(
@@ -1195,7 +1189,6 @@ it("persists --no-triggers across manual trigger, dashboard attach, source reloa
         "orphan recovery still runs while triggers are disabled"
       ).toBe("failed");
 
-      // Edit source file and trigger a reload; --no-triggers must survive reload.
       writeWorkspace(2);
       await client.reload(startedInfo.id);
     } finally {
@@ -1243,7 +1236,6 @@ it("evaluates no_providers_configured per workspace from enabled store entries w
   const sourceB = join(rootB, "marbles.ts");
   writeFileSync(sourceA, 'import "@foundry.sh/marbles";\n');
   writeFileSync(sourceB, 'import "@foundry.sh/marbles";\n');
-  // Strip developer PATH entries while keeping bun's own binary directory.
   const isolatedEnv = {
     ...home.env,
     PATH: join(process.execPath, ".."),
@@ -1269,7 +1261,6 @@ it("evaluates no_providers_configured per workspace from enabled store entries w
   const client = await connect({ layout: home.layout, start: false });
   const providers = providerStoreAt(home.layout.rootDir);
   try {
-    // 0 providers configured -> both workspaces warn.
     const emptyList = await client.command("workspaces.list", {});
     expect(
       emptyList.items.find((w) => w.id === idA)?.warnings,
@@ -1280,7 +1271,6 @@ it("evaluates no_providers_configured per workspace from enabled store entries w
       "workspaces.get warns with 0 providers"
     ).toEqual(["no_providers_configured"]);
 
-    // Disabled-only machine provider -> still warns.
     await providers.update(undefined, () => ({
       machine: {
         providers: [{ enabled: false, id: "codex", plugin: "codex" }],
@@ -1292,7 +1282,6 @@ it("evaluates no_providers_configured per workspace from enabled store entries w
       "disabled-only machine provider still warns"
     ).toEqual(["no_providers_configured"]);
 
-    // Workspace-scoped enabled provider on B only -> B clears warning, A still warns.
     await providers.update(idB, () => ({
       workspace: {
         providers: [{ enabled: true, id: "codex-b", plugin: "codex" }],
@@ -1309,7 +1298,6 @@ it("evaluates no_providers_configured per workspace from enabled store entries w
       "workspace B omits warnings when it has an enabled workspace provider"
     ).not.toHaveProperty("warnings");
 
-    // Enabled machine provider -> both workspaces omit warnings.
     await providers.update(undefined, () => ({
       machine: {
         providers: [{ enabled: true, id: "codex", plugin: "codex" }],

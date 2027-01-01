@@ -14,8 +14,6 @@ const middle = (a: Point, b: Point) => ({
   y: (a.y + b.y) / 2,
 });
 
-// Camera space, with a focal length of one scene height. The ground is a
-// separate illustration. Its knot is at (1187, 115) on the 1440 × 450 plate.
 export function createFlight(width: number, height: number, bank: Point) {
   const narrow = width <= 740;
   const scale = Math.min(height, width * (narrow ? 0.93 : 0.79));
@@ -77,7 +75,6 @@ export function createFlight(width: number, height: number, bank: Point) {
         ((target[axis] - pos[axis]) * stiffness - vel[axis] * damping) * dt;
       pos[axis] = moving ? pos[axis] + vel[axis] * dt : target[axis];
     }
-    // A tug can carry the spring past its target, even between grabs.
     pos.z = clamp(pos.z, nearestDepth, 1.25);
     pos.x = clamp(
       pos.x,
@@ -103,7 +100,6 @@ export function createFlight(width: number, height: number, bank: Point) {
       0.22 + 0.14 * Math.sin(time * 1.63) + clamp(vel.y, -0.55, 0.55);
     const c = Math.cos(roll),
       s = Math.sin(roll);
-    // Rotate the bowed cross spar and bridle about the spine, then project.
     function local(u: number, v: number, depth = 0) {
       const z = depth + v * Math.sin(pitch);
       const x = u * Math.cos(yaw) + z * Math.sin(yaw);

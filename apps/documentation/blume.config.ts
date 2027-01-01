@@ -85,7 +85,6 @@ export default defineConfig({
           updateConfig({
             markdown: {
               shikiConfig: {
-                // Shiki needs the host grammars when it registers an injection.
                 langs: [
                   ...typescript,
                   ...tsx,

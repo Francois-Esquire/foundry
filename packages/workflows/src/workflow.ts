@@ -1,9 +1,9 @@
 import type { Scope } from "effect";
-
 import {
   Deferred,
   Effect,
   Exit,
+  Function as Fn,
   Stream as FxStream,
   PubSub,
   Scope as ScopeMod,
@@ -362,7 +362,7 @@ export abstract class Workflow<
   }
 
   setRunId(_runId: string): void {
-    // Retained for host compatibility; run identity is owned by the queue.
+    Fn.constVoid();
   }
 
   static create<Input, Output, Context extends BaseContext = BaseContext>(

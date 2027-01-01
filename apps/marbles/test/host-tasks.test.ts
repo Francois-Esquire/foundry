@@ -296,7 +296,6 @@ export const add = step("add")
     return titles();
   });
 export const list = step("list").do(titles);
-// revision ${String(revision)}
 `;
 }
 

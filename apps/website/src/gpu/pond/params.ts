@@ -1,7 +1,6 @@
 type WaterMode = "Circular pond" | "Full canvas";
 
 export interface PondSettings {
-  /** sRGB hex matching the surrounding warm paper background. */
   baseColor: string;
   damping: number;
   debugBounds: boolean;

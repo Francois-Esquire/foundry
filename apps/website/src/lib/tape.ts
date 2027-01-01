@@ -25,7 +25,6 @@ function tapeSvg({ color, opacity = 0.36, roughness = 1.5, seed }: TapeParams) {
   const bottomRight = round(28.2 + next() * 1.8);
   const bottomLeft = round(28.2 + next() * 1.8);
 
-  // Irregular serrated tear along the right edge (stays inside x = 111..119)
   const rightEdge: string[] = [];
   const rightSteps = 6;
   for (let i = 1; i < rightSteps; i += 1) {
@@ -36,7 +35,6 @@ function tapeSvg({ color, opacity = 0.36, roughness = 1.5, seed }: TapeParams) {
     rightEdge.push(`L${x} ${y}`);
   }
 
-  // Irregular serrated tear along the left edge (stays inside x = 1..9)
   const leftEdge: string[] = [];
   const leftSteps = 6;
   for (let i = leftSteps - 1; i >= 1; i -= 1) {

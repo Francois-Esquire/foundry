@@ -82,7 +82,6 @@ export function releaseWorkspace(
   frame: Frame,
   workspace: HeightWorkspace
 ): void {
-  // Submission replaces the resolved frame.done placeholder after this callback.
   queueMicrotask(() => {
     frame.done.then(() => workspace.dispose());
   });

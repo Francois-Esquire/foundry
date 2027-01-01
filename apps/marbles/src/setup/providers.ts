@@ -344,7 +344,6 @@ export async function toggleSetupProvider(
       "Local provider scope requires a workspace."
     );
   }
-  // Scope configuration strictly to the requested scope so dual-scoped IDs edit the right entry.
   const configuration = createConfiguration({
     ...(options.env === undefined ? {} : { env: options.env }),
     ...(options.plugins === undefined ? {} : { plugins: options.plugins }),

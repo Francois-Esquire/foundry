@@ -3,9 +3,7 @@ import { COASTS_RESOLUTION, MAX_BANK_ISLANDS } from "./map-data";
 import type { MapParams } from "./map-params";
 import { MAP_MARGIN, type MapFrame, mapFrame } from "./map-uniforms";
 
-// Match RING_BITS in height.wgsl and water.wgsl.
 const RING_BITS = 48;
-// Match BANKS_PER_PAGE in height.wgsl and selection-resolve.wgsl.
 const BANKS_PER_PAGE = 128;
 const MAX_BANKS = 65_534;
 

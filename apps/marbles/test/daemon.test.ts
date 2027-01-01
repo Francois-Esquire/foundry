@@ -1027,7 +1027,6 @@ export const hold = step("hold").do(async () => {
     const fakeSocket = join(home, "fake-steward.sock");
     await new Promise<void>((resolve) => server.listen(fakeSocket, resolve));
     try {
-      // 1. Stdin token ending with newline, without closing stdin (no EOF)
       const stdinChild = spawn(
         process.execPath,
         [realGenerationEntry, "--socket", fakeSocket],
@@ -1043,7 +1042,6 @@ export const hold = step("hold").do(async () => {
       stdinChild.stdin.end();
       expect(stdinExit).toBe(0);
 
-      // 2. Legacy --token argv fallback (old steward during in-place upgrade)
       const legacyChild = spawn(
         process.execPath,
         [realGenerationEntry, "--socket", fakeSocket, "--token", expectedToken],

@@ -399,7 +399,6 @@ it("observes AI SDK turns across multi-step partial failures, 429 retries, first
     inputSchema: z.object({}),
   });
 
-  // 1. Multi-step partial failure: step 1 succeeds (100/10), step 2 fails with 500
   let step2Calls = 0;
   const partialHarness = new SessionHarness({
     authorization,
@@ -457,7 +456,6 @@ it("observes AI SDK turns across multi-step partial failures, 429 retries, first
   });
   expect(JSON.stringify(latest()[0])).not.toContain("secret-500");
 
-  // 2. 429 retry then success -> counts only the succeeded request
   let retryCalls = 0;
   const retryHarness = new SessionHarness({
     instructions: "x",
@@ -507,7 +505,6 @@ it("observes AI SDK turns across multi-step partial failures, 429 retries, first
     },
   });
 
-  // 3. First call fails -> no fabricated usage
   const firstFailHarness = new SessionHarness({
     instructions: "x",
     maxRetries: 0,
@@ -530,7 +527,6 @@ it("observes AI SDK turns across multi-step partial failures, 429 retries, first
   });
   expect((latest()[2] as ModelTurnObservation).usage).toBeUndefined();
 
-  // 4. Cancellation mid-stream
   const controller = new AbortController();
   const cancelHarness = new SessionHarness({
     instructions: "x",

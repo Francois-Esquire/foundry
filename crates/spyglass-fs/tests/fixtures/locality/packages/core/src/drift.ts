@@ -1,4 +1,3 @@
-// The model stays here; most behavior producing it has accumulated in store and app.
 export interface Drift {
   d: number;
 }

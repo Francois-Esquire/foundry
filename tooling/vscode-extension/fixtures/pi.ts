@@ -1,7 +1,5 @@
 import { prompts } from "./prompts";
 
-// Pi loads a skill with `/skill:name`; any other `/name` is a prompt template
-// unless it is a built-in command.
 export const skill = prompts.pi`/skill:review the diff`;
 export const command = prompts.pi`/compact`;
 export const template = prompts.pi`/draft a release note`;

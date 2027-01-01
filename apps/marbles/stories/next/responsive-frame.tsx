@@ -7,10 +7,6 @@ interface ResponsiveFrameOptions {
   readonly padded?: boolean;
 }
 
-/**
- * Fills 100% of the Textbook viewport so stories resize live with the canvas
- * instead of being pinned to a static width/height box.
- */
 export function renderResponsive(
   renderer: CliRenderer,
   content: ReactNode,

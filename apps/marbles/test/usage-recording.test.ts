@@ -229,9 +229,7 @@ it("turns outside a run are recorded as direct: their agent and session, no run 
   const session = await engine.agents.session(helper);
   await session.generate("direct generate");
   const streamed = session.stream("direct stream");
-  for await (const _event of streamed) {
-    // Drain the stream; its finish commits the turn.
-  }
+  await Array.fromAsync(streamed);
   await streamed.message;
   await engine.agents.turns().generate(helper, "one-turn call");
 

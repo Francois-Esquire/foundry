@@ -11,6 +11,7 @@ import type {
   SessionUsage,
   TurnEnding,
 } from "@foundry/agents/session";
+import { tryAsync } from "@foundry/lib/errors";
 import { isPrompt, type Prompt } from "@foundry/prompts";
 import type { InferGenerateOutput, InferStreamOutput, Output } from "ai";
 import { normalizeOutput } from "~/lib/definitions/output";
@@ -392,12 +393,11 @@ export function wrapAgentSession<DEFAULT extends Output.Output = never>(
         if (lastEnding !== undefined) {
           return lastEnding;
         }
-        if (currentStream !== undefined) {
-          try {
-            return await currentStream.ending;
-          } catch {
-            // Fall through to synthesized ending when the underlying stream's ending rejected.
-          }
+        const activeStream = currentStream;
+        const streamEnding =
+          activeStream && (await tryAsync(() => activeStream.ending));
+        if (streamEnding !== undefined) {
+          return streamEnding;
         }
         const err = error instanceof Error ? error : new Error(String(error));
         const cancelled =

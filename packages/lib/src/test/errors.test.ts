@@ -1,6 +1,27 @@
 import { DomainError, hasErrorCode } from "@foundry/core/errors";
-import { defineDomainErrors } from "@foundry/lib/errors";
+import { defineDomainErrors, tryAsync, trySync } from "@foundry/lib/errors";
 import { expect, it } from "vitest";
+
+it("returns the operation result or undefined after a synchronous failure", () => {
+  expect(trySync(() => false)).toBe(false);
+  expect(
+    trySync(() => {
+      throw new Error("unavailable");
+    })
+  ).toBeUndefined();
+});
+
+it("preserves a resolved value and handles both throws and rejections", async () => {
+  await expect(tryAsync(() => Promise.resolve(0))).resolves.toBe(0);
+  await expect(
+    tryAsync(() => Promise.reject(new Error("offline")))
+  ).resolves.toBeUndefined();
+  await expect(
+    tryAsync(() => {
+      throw new Error("unavailable");
+    })
+  ).resolves.toBeUndefined();
+});
 
 type WidgetCode =
   | "conflict"

@@ -1,5 +1,6 @@
 import { type FSWatcher, realpathSync, watch as watchFs } from "node:fs";
 import { resolve as resolvePath } from "node:path";
+import { trySync } from "@foundry/lib/errors";
 import { z } from "zod";
 import {
   FileDigests,
@@ -237,11 +238,7 @@ export class SourceWatcher {
     clearTimeout(this.#watchTriggerTimer);
     this.#watchTriggerTimer = undefined;
     for (const watcher of this.#fsWatchers.values()) {
-      try {
-        watcher.close();
-      } catch {
-        // Ignore close errors during teardown.
-      }
+      trySync(() => watcher.close());
     }
     this.#fsWatchers.clear();
     this.#dirtyRoots.clear();
@@ -281,11 +278,7 @@ export class SourceWatcher {
     }
     for (const [root, watcher] of this.#fsWatchers) {
       if (!desired.has(root)) {
-        try {
-          watcher.close();
-        } catch {
-          // Ignore close errors.
-        }
+        trySync(() => watcher.close());
         this.#fsWatchers.delete(root);
         this.#dirtyRoots.delete(root);
         this.#rootEventSeq.delete(root);
@@ -295,7 +288,7 @@ export class SourceWatcher {
       if (this.#fsWatchers.has(root)) {
         continue;
       }
-      try {
+      trySync(() => {
         const watcher = watchFs(
           root,
           { persistent: false, recursive: true },
@@ -308,21 +301,14 @@ export class SourceWatcher {
           }
         );
         watcher.on("error", () => {
-          try {
-            watcher.close();
-          } catch {
-            // Ignore close errors.
-          }
+          trySync(() => watcher.close());
           this.#fsWatchers.delete(root);
           this.#markRootDirty(root);
         });
         this.#fsWatchers.set(root, watcher);
-        // Verify once after attaching in case a file changed during load before fs.watch started.
         this.#markRootDirty(root);
         this.#scheduleFsPoll();
-      } catch {
-        // Platform or filesystem does not support recursive fs.watch; fallback polling covers this root.
-      }
+      });
     }
   }
 

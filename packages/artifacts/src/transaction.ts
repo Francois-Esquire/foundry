@@ -1,7 +1,7 @@
 import type { Page } from "@foundry/core/pagination";
 import type { StorageNode } from "@foundry/core/storage";
-
 import { isStoragePath, withParentDirectories } from "@foundry/core/storage";
+import { tryAsync } from "@foundry/lib/errors";
 import { canonicalizeJson } from "@foundry/lib/json";
 import {
   INITIAL_REVISION,
@@ -121,19 +121,13 @@ async function discardPublished(
   files: BlobFiles | undefined,
   published: ReadonlySet<string>
 ): Promise<void> {
-  // Without a store transaction we cannot hold off concurrent attaches between
-  // the ownership check and unlink; leave published files for recover().
   if (files === undefined || store.transaction === undefined) {
     return;
   }
   for (const path of published) {
-    try {
-      await store.transaction((view) =>
-        removeUnownedBlobPath(view, files, path)
-      );
-    } catch {
-      // Leave unverified files for recovery.
-    }
+    await tryAsync(async () =>
+      store.transaction?.((view) => removeUnownedBlobPath(view, files, path))
+    );
   }
 }
 

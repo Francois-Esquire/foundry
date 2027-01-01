@@ -1,8 +1,5 @@
-// Gradient (Perlin) noise on a seeded lattice: quintic fade, one hashed
-// gradient per corner, roughly [-1, 1]. See lattice.wgsl for the origin.
 import { LatticeOrigin, latticeAt, latticeHash } from "./lattice.wgsl";
 
-// Octave k (frequency 2^k) at origin + v.
 export fn gradientNoise(origin: LatticeOrigin, k: i32, v: vec3f, seed: u32, salt: u32) -> f32 {
   let l = latticeAt(origin, k, v);
   let f = l.local;

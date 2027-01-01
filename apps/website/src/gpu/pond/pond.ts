@@ -61,8 +61,6 @@ export function startPond(
 
   const start = async () => {
     const device = await init();
-    // Strict Mode can unmount while init is pending. A stale start must never
-    // configure this canvas: disposing it would unconfigure the replacement.
     if (disposed) {
       device.dispose();
       return;
@@ -221,7 +219,6 @@ export function startPond(
       const x = (u - 0.5) * height * aspect;
       const flatZ = ((v - 0.5) * height - WATER_OFFSET) / projection;
       let z = flatZ;
-      // Invert the same displaced orthographic surface used by the shader.
       for (let i = 0; i < 5; i += 1) {
         const water = simulation.sample(x, z);
         z -=
@@ -242,8 +239,6 @@ export function startPond(
     };
 
     const trail = (x: number, z: number, dragging: boolean) => {
-      // Steer on every drag event. A finger skimming the surface displaces
-      // less water than a tap, regardless of the device's pointer frequency.
       if (dragging) {
         setDestination(boat, x, z, simulation.bounds);
       }

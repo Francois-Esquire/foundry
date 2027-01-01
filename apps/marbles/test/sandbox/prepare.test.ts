@@ -695,7 +695,6 @@ describe("sandbox CLI preparation", () => {
             "mid-batch copyIn failure still invalidates cached executable generation"
           ).rejects.toThrow("does not match expected version 2.0.0");
 
-          // Concurrent upload overlapping prebaked validation must not leave stale cache populated
           sharedVersion = "2.0.0";
           const uploadEntered = Promise.withResolvers<void>();
           const releaseUpload = Promise.withResolvers<void>();

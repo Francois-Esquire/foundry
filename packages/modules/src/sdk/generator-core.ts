@@ -62,7 +62,6 @@ export function generateModuleGatewayClient(input: {
   });
 
   return [
-    "/* This file is generated from foundry.module.json and the host development catalog. */",
     'import type { GatewayClient } from "@foundry/module-sdk";',
     "",
     "export interface ModuleGateway {",

@@ -5,6 +5,7 @@ import type { ArtifactSubstrate } from "@foundry/artifacts";
 import type { Authorization } from "@foundry/authorization";
 import type { AuthorizationStore } from "@foundry/authorization/store";
 import { withAbort } from "@foundry/lib/abort";
+import { tryAsync } from "@foundry/lib/errors";
 import type { ProcessIdentity } from "@foundry/lib/process-identity";
 import type { Models } from "@foundry/models";
 import type { RecoverySummary } from "@foundry/queue";
@@ -563,23 +564,17 @@ export class Engine {
     if (repoGit === undefined) {
       return;
     }
-    try {
+    await tryAsync(async () => {
       const opened = await repoGit.openWorktree(sourcePath, {
         sameRepository: true,
       });
       await this.#trustVerifiedWorktreeRoot(opened.root, onTrust);
-    } catch {
-      // Not a linked/primary worktree of this repository; leave mount trust unchanged.
-    }
+    });
   }
 
   async #emitWorktreeEvent(event: WorktreeEvent): Promise<void> {
     const key = sourceKey(WORKTREES) ?? "worktrees";
-    try {
-      await this.#records.record?.(key, [event]);
-    } catch {
-      // Best-effort delivery recording; never abort worktree lifecycle operations.
-    }
+    await tryAsync(async () => this.#records.record?.(key, [event]));
   }
 
   #removeRun(run: ExecutionRun): void {
