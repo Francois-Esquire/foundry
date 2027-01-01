@@ -1,0 +1,6 @@
+interface:
+  display_name: "Documentation"
+  short_description: "Explain bounded code and systems"
+  default_prompt: "Use $documentation to explain a bounded code slice from its intent, behavior, ownership, use, and proof."
+policy:
+  allow_implicit_invocation: true

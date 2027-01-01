@@ -1,0 +1,6 @@
+interface:
+  display_name: "Specification"
+  short_description: "Define contracts and acceptance"
+  default_prompt: "Use $specification to define public contracts and observable acceptance from accepted behavior and architecture."
+policy:
+  allow_implicit_invocation: true

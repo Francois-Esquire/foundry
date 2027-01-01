@@ -1,0 +1,6 @@
+interface:
+  display_name: "Modeling"
+  short_description: "Model valid behavior and change over time"
+  default_prompt: "Use $modeling to build a technology-neutral model of concepts, behavior, rules, boundaries, failure, and recovery in model.md."
+policy:
+  allow_implicit_invocation: true

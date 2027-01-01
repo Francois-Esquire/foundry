@@ -1,0 +1,6 @@
+interface:
+  display_name: "Planning"
+  short_description: "Sequence accepted work for delivery"
+  default_prompt: "Use $plan to turn accepted specifications and the current workspace into plan.md and sequential Step files."
+policy:
+  allow_implicit_invocation: true

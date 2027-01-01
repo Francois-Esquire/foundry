@@ -1,0 +1,6 @@
+interface:
+  display_name: "Chronicles Charter"
+  short_description: "Map broad product direction into bounded Orders"
+  default_prompt: "Use $charter to define product.md, charter.md, subject Visions, and bounded Orders before Requirements."
+policy:
+  allow_implicit_invocation: true

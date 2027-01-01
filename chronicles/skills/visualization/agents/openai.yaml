@@ -1,0 +1,6 @@
+interface:
+  display_name: "Visualization"
+  short_description: "Render established material clearly"
+  default_prompt: "Use $visualization to render established requirements, designs, plans, or evidence as one navigable view."
+policy:
+  allow_implicit_invocation: true

@@ -1,0 +1,30 @@
+{
+  "author": {
+    "name": "Foundry"
+  },
+  "description": "Orchestrated workflow that charters broad initiatives into bounded Orders, reduces consequential uncertainty through Research or Prototype when needed, and carries bounded work from requirements through implementation.",
+  "keywords": [
+    "foundry",
+    "chronicles",
+    "charter",
+    "orders",
+    "roadmap",
+    "vision",
+    "research",
+    "prototype",
+    "requirements",
+    "ontology",
+    "modeling",
+    "architecture",
+    "specification",
+    "plan",
+    "implementation",
+    "audit",
+    "visualization",
+    "documentation"
+  ],
+  "license": "MIT",
+  "name": "chronicles",
+  "repository": "https://github.com/Francois-Esquire/foundry",
+  "version": "0.2.1"
+}
