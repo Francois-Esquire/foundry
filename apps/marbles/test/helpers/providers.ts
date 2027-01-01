@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { gc } from "bun";
 import { initializeDatabase } from "~/database/open";
 import { DatabaseProviderStore } from "~/database/providers";
-import { databasePath } from "~/layout";
+import { databasePath } from "~/paths";
 import { fakeAntigravity } from "./antigravity";
 import { fakeClaude } from "./claude";
 import { fakeCodex } from "./codex";

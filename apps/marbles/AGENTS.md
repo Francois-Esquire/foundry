@@ -236,8 +236,8 @@ Source responsibilities and dependency boundaries:
   `claudeCode`, `codex`, `pi`, `antigravity`, `hermes`, `cursor`, `opencode`).
   A workspace's plugins are the defaults and what its source passes to
   `defineProvider`, collected in its catalog; `createEngine` merges them.
-- `src/database/` is the Marbles database: one SQLite file at the root
-  directory, `<rootDir>/marbles.db`, that every process on the machine opens at
+- `src/database/` is the Marbles database: one SQLite file in the Marbles
+  directory, `<marblesDir>/marbles.db`, that every process on the machine opens at
   once. `open.ts` has one way in per role: `initializeDatabase`, serialized
   across processes under `locks/db-init` through `openHostDatabase` and
   `writeAsHost` in `open.ts` (while non-daemon callers refuse to migrate when
@@ -281,11 +281,11 @@ Source responsibilities and dependency boundaries:
   Marbles' own (`tables.ts`) and each domain package's
   `@foundry/<pkg>/store/tables`, one `export *` line per package. Marbles' own
   stores sit beside the tables. `stores.ts` provides portable
-  `assembleSqliteWorkspaceStores`; `local-artifacts.ts` provides
-  `artifactBlobs`. `WorkspaceRegistry` in `workspaces.ts` accepts an optional
-  `acceptWorkspace` predicate; local hosts pass `isInsideRootDir` to exclude linked
+  `assembleSqliteWorkspaceStores`; artifact blob paths come from
+  `artifactBlobsPath` in `src/paths.ts`. `WorkspaceRegistry` in `workspaces.ts` accepts an optional
+  `acceptWorkspace` predicate; local hosts pass `isInsideDir` to exclude linked
   workspace directories (and operational callers such as `status` and
-  `resolveWorkspaceTarget` apply `isInsideRootDir` directly).
+  `resolveWorkspaceTarget` apply `isInsideDir` directly).
   Other stores include `changes.ts`, a workspace's normalized delivery store
   (`DatabaseDeliveryStore`): persisted observers (`marbles_observers`), synced
   scopes (`marbles_observer_scopes`), expiring scope delivery leases
@@ -314,12 +314,12 @@ Source responsibilities and dependency boundaries:
   container row names its holder itself, which Marbles makes its process
   identity (`lib/sandbox/holders.ts`), so a start takes back the rows a
   gone process left. Artifact blob files stay on disk, under
-  `<artifacts>/workspaces/<id>/blobs`. `runs.ts` is a workspace's run queue: `@foundry/queue`'s
+  `<artifacts>/<scope>/blobs`. `runs.ts` is a workspace's run queue: `@foundry/queue`'s
   `SqliteQueueStore` scoped by the workspace id, attaching what the run's
   scope recorded (ledger, literals, and session id) under the `marbles` key
   of each run's `checkpoint`, so a later
   attempt in another process opens its scope from it. Each run's output stays
-  a log file on disk, `<rootDir>/output/<run>.jsonl`. `triggers.ts`
+  a log file on disk, `<marblesDir>/output/<run>.jsonl`. `triggers.ts`
   is a workspace's trigger state: each monitor's state by the trigger's
   key (`marbles_monitor_states`), and `@foundry/scheduling`'s
   `SqliteScheduleStore` scoped by the workspace id, whose occurrence
@@ -355,7 +355,7 @@ Source responsibilities and dependency boundaries:
   (which reads package tables for cross-scope attribution, workspace discovery,
   and counts) and loading records through each owner's package store;
   operational callers such as `status` and `resolveWorkspaceTarget` apply
-  `isInsideRootDir` to exclude linked workspace directories. `status`, the
+  `isInsideDir` to exclude linked workspace directories. `status`, the
   resource listings and the dashboard's Feed read through it, and the
   dashboard's lists of other workspaces' runs and triggers
   (`workspace/others.ts`, with `storedSchedules` in `triggers.ts`). Every writer handle goes through `guard.ts`, which
@@ -367,7 +367,7 @@ Source responsibilities and dependency boundaries:
   A store takes `{ database }` (`StoreDatabase`, the type a package store
   declares too), the database or one of its transactions; a package store
   also takes `scope`, which is the workspace id. Open one handle per process
-  and pass it down. It imports `lib/`, `layout.ts`, and third-party packages;
+  and pass it down. It imports `lib/`, `paths.ts`, and third-party packages;
   every tier above `lib/` may import it.
 - `src/authoring/` owns definition instance methods and runtime routing as
   well as the module-authoring sugar; it collects into the `catalog` in
@@ -458,10 +458,10 @@ Source responsibilities and dependency boundaries:
   Marbles process is one of these: it loads every registered workspace up
   to engines not yet started (`stageRegistered`) and starts them when it
   takes over. It imports `lib/`,
-  `authoring/`, `database/`, `layout.ts` and `model/`; never `cli/` or
+  `authoring/`, `database/`, `paths.ts` and `model/`; never `cli/` or
   `process/`.
 - `src/process/` is the Marbles process: one stateless steward daemon per
-  machine (`daemon.ts`) that claims `locks/process` at the root directory, listens
+  machine (`daemon.ts`) that claims `locks/process` in the Marbles directory, listens
   on the layout's Unix socket, and supervises one current engine subprocess at a
   time plus any retiring generations (`generation.ts`, which opens SQLite and
   loads workspace engines). The steward imports zero SQLite, Drizzle, domain
@@ -574,11 +574,20 @@ Source responsibilities and dependency boundaries:
   `src/mcp/resource-specs.ts` remain browser-portable with zero `node:*`
   imports.
 
-`src/layout.ts` decides where things live, all of it under the base
-directory (`$FOUNDRY_ROOT`, else `~/.foundry`): the Marbles root directory, the
-Marbles database and the process socket in that root, the shared
-artifact store, and the process recovery records. Nothing moves on its own; the daemon hands its generations the
-base directory in `FOUNDRY_ROOT`. The README lists the final layout on disk. `src/model/` holds the plain data
+`src/paths.ts` is the single centralized, configurable paths module
+(`PathOverrides`, `LayoutOptions`, `layout()`, `databasePath`, `settingsPath`,
+`artifactBlobsPath`, `defaultWorkspacesDir`, `resolveMarblesDir`, etc.) that
+decides where things live under the base directory (`$FOUNDRY_ROOT`, else
+`~/.foundry`): the Marbles directory (`marblesDir`, overridable via
+`MARBLES_DIR`) holding `marbles.db`, `marbles.sock`, `process.json`,
+`daemon.log`, `settings.json`, `locks/`, `output/<runId>.jsonl`, and
+`accounts/`; the workspaces directory (`workspacesDir`, overridable via
+`FOUNDRY_WORKSPACES_DIR`) holding per-workspace `worktrees/` and `cow-mounts/`;
+the top-level artifact store (`artifacts`, overridable via
+`FOUNDRY_ARTIFACTS_DIR`) with `<scope>/blobs/`; and crash-recovery spawn records
+(`spawned`, overridable via `FOUNDRY_PROCESSES_DIR`). Nothing moves on its own;
+the daemon hands its generations the base directory in `FOUNDRY_ROOT`. The
+README lists the final layout on disk. `src/model/` holds the plain data
 types the tiers share (snapshots, the `WorkspaceConnection`, run status,
 task commands). `model/errors.ts` defines `RunNotFoundError` (former
 `NotHostedError`, `NotReadyError`, and `RecordsHeldError` were replaced by

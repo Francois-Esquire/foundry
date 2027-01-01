@@ -9,7 +9,7 @@ import { defineProvider } from "~/authoring/providers";
 import { dispose } from "~/authoring/runtime";
 import { initializeDatabase } from "~/database/open";
 import { DatabaseProviderStore } from "~/database/providers";
-import { databasePath } from "~/layout";
+import { databasePath } from "~/paths";
 import { claudeCode } from "~/providers/claude-code";
 import { codex } from "~/providers/codex";
 import { vercel } from "~/providers/vercel";
@@ -129,7 +129,7 @@ async function inProcess(
 const report = {};
 const hosted = await HostedWorkspaces.open({
   artifacts: ${JSON.stringify(join(root, "artifacts"))},
-  rootDir: ${JSON.stringify(join(root, "state"))},
+  marblesDir: ${JSON.stringify(join(root, "state"))},
 });
 const problems = (host) =>
   Object.fromEntries(host.engine.providers.list().map((entry) => [entry.id, entry.problem ?? entry.state]));
@@ -296,7 +296,7 @@ export const byModelStep = step("by-model").do(async () => (await (await byModel
 it("fails a run through the Marbles process that asks for a saved provider the workspace does not define, saying what to add", async () => {
   const root = await scratch();
   const home = testHome({ providers: false });
-  const opened = await initializeDatabase(databasePath(home.layout.rootDir));
+  const opened = await initializeDatabase(databasePath(home.layout.marblesDir));
   try {
     await new DatabaseProviderStore({ database: opened.database }).update(
       undefined,

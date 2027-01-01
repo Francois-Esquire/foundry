@@ -2,9 +2,40 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { defineCommand } from "~/cli/command";
 import { UsageError } from "~/cli/errors";
+import { defaultWorkspacesDir } from "~/paths";
 import { inspectProviderSetup } from "~/setup/providers";
 import { realPathOf, workspaceAt } from "~/storage/workspace";
 import { DEFAULT_SOURCE } from "~/workspace/source";
+
+async function providerSetupHint(
+  flags: {
+    readonly marblesDir: string;
+    readonly workspacesDir?: string;
+  },
+  id: string,
+  root: string
+): Promise<string | undefined> {
+  try {
+    const workspacesDir =
+      flags.workspacesDir ?? defaultWorkspacesDir(flags.marblesDir);
+    const providers = await inspectProviderSetup({
+      marblesDir: flags.marblesDir,
+      workspace: workspaceAt(workspacesDir, id, root),
+    });
+    if (providers.hasActiveProvider) {
+      return undefined;
+    }
+    const detected = providers.detected
+      .filter((entry) => entry.taken === undefined)
+      .map((entry) => entry.id);
+    const detectedHint =
+      detected.length > 0 ? ` (detected: ${detected.join(", ")})` : "";
+    return `No model providers configured${detectedHint}. Run 'marbles setup' to configure providers.`;
+  } catch {
+    // Non-fatal: do not fail `marbles start` if provider inspection cannot read state.
+    return undefined;
+  }
+}
 
 export const startCommand = defineCommand({
   flags: {
@@ -52,25 +83,13 @@ export const startCommand = defineCommand({
             );
           }
 
-          try {
-            const providers = await inspectProviderSetup({
-              rootDir: ctx.flags.rootDir,
-              workspace: workspaceAt(ctx.flags.rootDir, result.id, result.root),
-            });
-            if (!providers.hasActiveProvider) {
-              const detected = providers.detected
-                .filter((entry) => entry.taken === undefined)
-                .map((entry) => entry.id);
-              const detectedHint =
-                detected.length > 0
-                  ? ` (detected: ${detected.join(", ")})`
-                  : "";
-              hints.push(
-                `No model providers configured${detectedHint}. Run 'marbles setup' to configure providers.`
-              );
-            }
-          } catch {
-            // Non-fatal: do not fail `marbles start` if provider inspection cannot read state.
+          const providerHint = await providerSetupHint(
+            ctx.flags,
+            result.id,
+            result.root
+          );
+          if (providerHint !== undefined) {
+            hints.push(providerHint);
           }
         }
 

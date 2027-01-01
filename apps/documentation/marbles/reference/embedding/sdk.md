@@ -102,8 +102,8 @@ worker, decides when work runs and when it is retried:
 - **A killed worker's leftovers are cleaned up first.** Its agents and commands
   are stopped and its sandboxes removed before its runs are retried. Marbles
   finds them through `$FOUNDRY_ROOT/processes` (`~/.foundry/processes` by
-  default), so workers that share a store on one machine need the same
-  `FOUNDRY_ROOT`. Something a command started itself can outlive that command.
+  default, overridable via `FOUNDRY_PROCESSES_DIR`), so workers that share a store on one machine need the same
+  `FOUNDRY_ROOT` (or `FOUNDRY_PROCESSES_DIR`). Something a command started itself can outlive that command.
 
 Return `launched.id` from the outside system's task when a workflow's results
 may be large, and read the output later with `runs.get(id)`. A task's output

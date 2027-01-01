@@ -11,8 +11,8 @@ import { Catalog } from "~/authoring/catalog";
 import { run } from "~/authoring/run";
 import { watchRun } from "~/cli/watch";
 import { initializeDatabase } from "~/database/open";
-import { databasePath } from "~/layout";
 import { type OutputRecord, RunOutputError } from "~/lib/runs/output";
+import { databasePath } from "~/paths";
 import { type RunHolding, RunOutput, readRunOutput } from "~/storage/output";
 import { BackgroundRuns } from "~/workspace/background-runs";
 import { cliArgs } from "./helpers/cli";
@@ -49,7 +49,7 @@ it("uses real engine run IDs for agents and exposes their output to a separate C
   const root = await mkdtemp(join(tmpdir(), "marbles-watch-agent-"));
   const home = testHome();
   const engine = testEngine({
-    dataDir: home.layout.rootDir,
+    dataDir: home.layout.marblesDir,
     reply: () => "agent answer 🌿",
   });
   const runs = new BackgroundRuns(engine, new Catalog());

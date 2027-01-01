@@ -2,6 +2,7 @@ import { defineCommand, isFlag } from "~/cli/command";
 import { askYes } from "~/cli/commands/providers";
 import type { CliContext } from "~/cli/context";
 import { UsageError } from "~/cli/errors";
+import { defaultWorkspacesDir } from "~/paths";
 import { inspectSetup, runNonInteractiveSetup } from "~/setup/index";
 import { installMcpTarget, removeMcpTarget } from "~/setup/mcp";
 import { needsAutoSetup } from "~/setup/needs";
@@ -279,7 +280,7 @@ function formatSetupStatus(snapshot: SetupSnapshot): string {
   const lines: string[] = [
     "Marbles Setup Status",
     `Workspace: ${workspace.root}`,
-    `Root directory: ${snapshot.rootDir}`,
+    `Marbles directory: ${snapshot.marblesDir}`,
     "",
     ...formatProviderLines(snapshot),
     "",
@@ -313,20 +314,23 @@ async function runSetupProviders(
   args: SetupArgs
 ): Promise<void> {
   const scope: SetupScope = args.scope ?? "global";
+  const workspacesDir =
+    ctx.flags.workspacesDir ?? defaultWorkspacesDir(ctx.flags.marblesDir);
   const snapshot = await inspectSetup({
     config: ctx.flags.config,
     directory: ctx.flags.directory,
-    rootDir: ctx.flags.rootDir,
+    marblesDir: ctx.flags.marblesDir,
+    workspacesDir,
   });
   const providerWorkspace = workspaceAt(
-    ctx.flags.rootDir,
+    workspacesDir,
     snapshot.workspace.workspaceId,
     snapshot.workspace.root
   );
 
   if (args.yes) {
     const result = await applyDetectedProviders({
-      rootDir: ctx.flags.rootDir,
+      marblesDir: ctx.flags.marblesDir,
       scope,
       workspace: providerWorkspace,
     });
@@ -379,7 +383,7 @@ async function runSetupProviders(
     )
   ) {
     const result = await applyDetectedProviders({
-      rootDir: ctx.flags.rootDir,
+      marblesDir: ctx.flags.marblesDir,
       scope,
       workspace: providerWorkspace,
     });
@@ -399,7 +403,10 @@ async function runSetupWorkspace(
   const snapshot = await inspectSetup({
     config: ctx.flags.config,
     directory: ctx.flags.directory,
-    rootDir: ctx.flags.rootDir,
+    marblesDir: ctx.flags.marblesDir,
+    ...(ctx.flags.workspacesDir === undefined
+      ? {}
+      : { workspacesDir: ctx.flags.workspacesDir }),
   });
   const draft = {
     instructions: args.instructions ?? DEFAULT_DRAFT.instructions,
@@ -421,7 +428,10 @@ async function runSetupMcp(ctx: CliContext, args: SetupArgs): Promise<void> {
   const snapshot = await inspectSetup({
     config: ctx.flags.config,
     directory: ctx.flags.directory,
-    rootDir: ctx.flags.rootDir,
+    marblesDir: ctx.flags.marblesDir,
+    ...(ctx.flags.workspacesDir === undefined
+      ? {}
+      : { workspacesDir: ctx.flags.workspacesDir }),
   });
   const { root } = snapshot.workspace;
 
@@ -468,7 +478,10 @@ async function runSetupSkills(ctx: CliContext, args: SetupArgs): Promise<void> {
   const snapshot = await inspectSetup({
     config: ctx.flags.config,
     directory: ctx.flags.directory,
-    rootDir: ctx.flags.rootDir,
+    marblesDir: ctx.flags.marblesDir,
+    ...(ctx.flags.workspacesDir === undefined
+      ? {}
+      : { workspacesDir: ctx.flags.workspacesDir }),
   });
   if (!args.yes && (!ctx.interactive || ctx.flags.json)) {
     throw new UsageError(
@@ -522,7 +535,10 @@ export const setupCommand = defineCommand({
       const snapshot = await inspectSetup({
         config: ctx.flags.config,
         directory: ctx.flags.directory,
-        rootDir: ctx.flags.rootDir,
+        marblesDir: ctx.flags.marblesDir,
+        ...(ctx.flags.workspacesDir === undefined
+          ? {}
+          : { workspacesDir: ctx.flags.workspacesDir }),
       });
       ctx.io.print(formatSetupStatus(snapshot));
       return;
@@ -554,7 +570,10 @@ export const setupCommand = defineCommand({
       const snapshot = await inspectSetup({
         config: ctx.flags.config,
         directory: ctx.flags.directory,
-        rootDir: ctx.flags.rootDir,
+        marblesDir: ctx.flags.marblesDir,
+        ...(ctx.flags.workspacesDir === undefined
+          ? {}
+          : { workspacesDir: ctx.flags.workspacesDir }),
       });
       ctx.output(
         { ...snapshot, needsAutoSetup: needsAutoSetup(snapshot) },
@@ -566,8 +585,11 @@ export const setupCommand = defineCommand({
       const result = await runNonInteractiveSetup({
         config: ctx.flags.config,
         directory: ctx.flags.directory,
-        rootDir: ctx.flags.rootDir,
+        marblesDir: ctx.flags.marblesDir,
         ...(args.scope === undefined ? {} : { scope: args.scope }),
+        ...(ctx.flags.workspacesDir === undefined
+          ? {}
+          : { workspacesDir: ctx.flags.workspacesDir }),
       });
       ctx.output(result, (value) => {
         const mcpLines =
@@ -588,7 +610,10 @@ export const setupCommand = defineCommand({
     const snapshot = await inspectSetup({
       config: ctx.flags.config,
       directory: ctx.flags.directory,
-      rootDir: ctx.flags.rootDir,
+      marblesDir: ctx.flags.marblesDir,
+      ...(ctx.flags.workspacesDir === undefined
+        ? {}
+        : { workspacesDir: ctx.flags.workspacesDir }),
     });
     ctx.output({ ...snapshot, needsAutoSetup: needsAutoSetup(snapshot) }, () =>
       formatSetupStatus(snapshot)

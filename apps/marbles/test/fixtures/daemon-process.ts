@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { layout } from "~/layout";
+import { layout } from "~/paths";
 import { startDaemon } from "~/process/daemon";
 
 const daemon = await startDaemon({

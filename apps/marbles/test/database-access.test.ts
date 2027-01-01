@@ -1,6 +1,7 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -21,7 +22,7 @@ import {
   writeDatabase,
 } from "~/database/open";
 import { marblesWorkspaces } from "~/database/tables";
-import { databasePath } from "~/layout";
+import { databasePath } from "~/paths";
 import { recordSpawned } from "~/process/spawned";
 import { workspaceStorage } from "~/storage/workspace";
 import { cliArgs } from "./helpers/cli";
@@ -336,7 +337,7 @@ describe("the CLI on the Marbles database", () => {
   it("says in one line that a database is newer, and leaves it alone", async () => {
     const work = scratch();
     const home = testHome();
-    const { rootDir: state } = home.layout;
+    const { marblesDir: state } = home.layout;
     await exited(
       await processWith(
         work,
@@ -357,9 +358,10 @@ describe("the CLI on the Marbles database", () => {
   it("clears the record of a workspace whose state links out, without following the link", async () => {
     const root = scratch();
     const home = testHome();
-    const { rootDir: state } = home.layout;
-    const workspace = workspaceStorage(state, root);
+    const { marblesDir: state, workspacesDir } = home.layout;
+    const workspace = workspaceStorage(workspacesDir, root);
     await touchWorkspace(state, workspace, null, { hosted: true });
+    mkdirSync(workspacesDir, { recursive: true });
     const outside = scratch();
     symlinkSync(outside, workspace.dir);
     const detached = marbles(home, root, "stop", "--workspace");
@@ -385,8 +387,8 @@ describe("the CLI on the Marbles database", () => {
   it("clears a hosted record when it detaches with no Marbles process running", async () => {
     const root = scratch();
     const home = testHome();
-    const { rootDir: state } = home.layout;
-    const workspace = workspaceStorage(state, root);
+    const { marblesDir: state, workspacesDir } = home.layout;
+    const workspace = workspaceStorage(workspacesDir, root);
     await touchWorkspace(state, workspace, null, { hosted: true });
     const detached = marbles(home, root, "stop", "--workspace");
     expect(detached.status, detached.stderr).toBe(0);

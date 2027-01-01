@@ -28,7 +28,7 @@ import { DatabaseSessionStore } from "~/database/sessions";
 import { workspaceStores } from "~/database/stores";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
 import { WorkspaceRegistry } from "~/database/workspaces";
-import { databasePath } from "~/layout";
+import { databasePath } from "~/paths";
 import { readStatus } from "~/process/status";
 import { workspaceStorage } from "~/storage/workspace";
 import { putRun } from "./helpers/queue-runs";

@@ -1,10 +1,10 @@
 import type { Triggers } from "~/create";
-import { type Layout, layout as resolveLayout } from "~/layout";
 import type {
   TaskCommand,
   TaskCommandKind,
   TaskCommandResult,
 } from "~/model/tasks";
+import { type Layout, layout as resolveLayout } from "~/paths";
 import type { AttachToProcessOptions, Hosted } from "~/process/access";
 import { attachToProcess } from "~/process/access";
 import { connect, type MarblesClient } from "~/process/client";

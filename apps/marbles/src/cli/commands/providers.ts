@@ -181,8 +181,8 @@ async function runSetup(ctx: CliContext, yes: boolean): Promise<void> {
     );
   }
   const setup = await discoverProviderSetup({
+    marblesDir: ctx.flags.marblesDir,
     recheck: true,
-    rootDir: ctx.flags.rootDir,
   });
   const reserved = setup.reserved.map((entry) => ({
     id: entry.id,
@@ -252,7 +252,9 @@ export const providersCommand = defineCommand({
   parse: parseProvidersArgs,
   async run(ctx, args) {
     if (args.action === "list") {
-      const report = await inspectProviders({ rootDir: ctx.flags.rootDir });
+      const report = await inspectProviders({
+        marblesDir: ctx.flags.marblesDir,
+      });
       ctx.output(report, formatProvidersReport);
       return;
     }
@@ -263,7 +265,7 @@ export const providersCommand = defineCommand({
     const result = await setProviderEnabled({
       enabled: args.action === "enable",
       id: args.id,
-      rootDir: ctx.flags.rootDir,
+      marblesDir: ctx.flags.marblesDir,
     });
     ctx.output(
       result,

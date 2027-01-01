@@ -23,10 +23,10 @@ import type { MarblesDatabase } from "~/database/open";
 import { initializeDatabase } from "~/database/open";
 import { DatabaseProviderStore } from "~/database/providers";
 import { marblesProviderConfigurations } from "~/database/tables";
-import { databasePath } from "~/layout";
 import type { Engine } from "~/lib/engine";
 import { ProviderConfiguration } from "~/lib/providers";
 import type { ProviderPlugin } from "~/lib/providers/plugins";
+import { databasePath } from "~/paths";
 import { gateway as gatewayPlugin } from "~/providers/gateway";
 import { vercel } from "~/providers/vercel";
 import { pluginOf } from "./helpers/plugins";
@@ -357,10 +357,10 @@ it("lists the gateway's models when the engine starts", async () => {
   const engine = createEngine({
     catalog: new Catalog(),
     environment: ENV,
+    marblesDir: state,
     plugins: [pluginOf(gatewayPlugin), pluginOf(other)],
     print: () => undefined,
     root: state,
-    rootDir: state,
     workspaceId: "ws",
   });
   try {
@@ -394,10 +394,10 @@ function engineOver(print: (line: string) => void): Engine {
   return createEngine({
     catalog: new Catalog(),
     environment: ENV,
+    marblesDir: state,
     plugins: [pluginOf(gatewayPlugin), pluginOf(other)],
     print,
     root: state,
-    rootDir: state,
     workspaceId: "ws",
   });
 }
@@ -456,9 +456,9 @@ it("lists the gateway's models for definitions called outside a run", async () =
   vi.stubEnv("GW_KEY", "secret");
   const engine = createEngine({
     catalog: Catalog.collect([defineProvider(gatewayPlugin)]),
+    marblesDir: join(home, "marbles"),
     print: () => undefined,
     root: state,
-    rootDir: join(home, "marbles"),
     workspaceId: "ws",
   });
   try {

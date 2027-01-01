@@ -19,7 +19,7 @@ import { anotherStart } from "@foundry/lib/testing";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { expect, it, vi } from "vitest";
 
-import { layout } from "~/layout";
+import { layout } from "~/paths";
 import { daemonAlive } from "~/process/client";
 import { readProcess, readProcessGenerations } from "~/process/instance";
 import { recordSpawned, SPAWN_RECORD_ENV, startedAt } from "~/process/spawned";
@@ -959,11 +959,11 @@ it("records the Marbles process a test's CLI starts in the test's home", async (
   const recorded = readdirSync(records).map((name) =>
     JSON.parse(readFileSync(join(records, name), "utf8"))
   );
-  const daemonPid = readProcess(home.layout.rootDir)?.pid;
+  const daemonPid = readProcess(home.layout.marblesDir)?.pid;
   const daemon = recorded.find((record) => record.pid === daemonPid);
   expect(daemon?.group).toBe(true);
   expect(daemon?.started).toBe(startedAt(daemon?.pid));
-  const [generation] = readProcessGenerations(home.layout.rootDir);
+  const [generation] = readProcessGenerations(home.layout.marblesDir);
   expect(generation?.role).toBe("current");
   expect(
     recorded.find((record) => record.pid === generation?.pid)

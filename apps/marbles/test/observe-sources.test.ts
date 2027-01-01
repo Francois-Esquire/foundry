@@ -168,10 +168,10 @@ describe("an engine that does not record a source", () => {
     const engine = createEngine({
       artifacts: machine.root,
       catalog,
+      marblesDir: machine.root,
       print: (line) => lines.push(line),
       providers: [],
       root: machine.root,
-      rootDir: machine.root,
       workspaceId: "dry",
     });
     await engine.dispose();

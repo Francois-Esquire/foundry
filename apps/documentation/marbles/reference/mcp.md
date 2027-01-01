@@ -103,7 +103,7 @@ selector as `id` (or resolves the active workspace when `id` is omitted). When
 MCP client roots, or the server's working directory (including subdirectories
 and git worktrees); ID-first `get` lookups for `task`, `run`, `session`,
 `artifact`, and `sandbox` resolve directly by ID when unambiguous. Durable
-reads reach any workspace recorded in the daemon's root directory; live
+reads reach any workspace recorded in the daemon's Marbles directory; live
 definitions, dispatch, cancellation, and task mutations require the workspace
 to be hosted and `ready` (`not_hosted` or `not_ready` otherwise).
 

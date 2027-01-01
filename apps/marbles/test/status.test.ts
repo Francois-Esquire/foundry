@@ -10,7 +10,7 @@ import { initializeDatabase } from "~/database/open";
 import { DatabaseSessionStore } from "~/database/sessions";
 import { marblesMonitorStates } from "~/database/tables";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
-import { databasePath, SOCKET_FILE } from "~/layout";
+import { databasePath, SOCKET_FILE } from "~/paths";
 import { Channel, socketTransport } from "~/process/channel";
 import { claimProcess } from "~/process/instance";
 import { DAEMON_METHODS } from "~/process/protocol";
@@ -62,8 +62,8 @@ describe("readStatus", () => {
     const state = temporaryDirectory("marbles-status-");
     expect(await readStatus(join(state, "nope"))).toEqual({
       generations: [],
+      marblesDir: join(state, "nope"),
       process: null,
-      rootDir: join(state, "nope"),
       workspaces: [],
     });
     expect((await readStatus(state)).workspaces).toEqual([]);

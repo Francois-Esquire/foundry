@@ -43,10 +43,10 @@ async function arranged() {
       artifacts,
       catalog: new Catalog(),
       database: machine.database.database,
+      marblesDir: machine.root,
       print: () => undefined,
       providers: [],
       root,
-      rootDir: machine.root,
       workspaceId,
     });
     engines.push(built);
@@ -61,10 +61,10 @@ describe("an engine with no database handle", () => {
     const built = createEngine({
       artifacts,
       catalog: new Catalog(),
+      marblesDir: machine.root,
       print: () => undefined,
       providers: [],
       root,
-      rootDir: machine.root,
       workspaceId: "ws",
     });
     engines.push(built);
@@ -95,7 +95,7 @@ describe("an engine over the Marbles database", () => {
     ).toBeNull();
     expect(existsSync(join(artifacts, "records.json"))).toBe(false);
     expect(
-      readdirSync(join(artifacts, "workspaces", "ws", "blobs")).filter(
+      readdirSync(join(artifacts, "ws", "blobs")).filter(
         (name) => !name.startsWith(".")
       )
     ).toHaveLength(1);

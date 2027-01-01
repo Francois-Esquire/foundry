@@ -36,8 +36,8 @@ import {
   type GlobalFlags,
 } from "~/cli/context";
 import { isActionableError, UsageError } from "~/cli/errors";
-import { layout } from "~/layout";
 import { ConfigurationError } from "~/lib/providers/store";
+import { layout } from "~/paths";
 import { setupProviders } from "~/workspace/provider-setup";
 import { DEFAULT_SOURCE } from "~/workspace/source";
 import { version } from "../../package.json";
@@ -157,7 +157,7 @@ process it replaces on a source edit, and keeps their triggers running after the
 closes; marbles, start, and trigger start it when none runs. Everything lives under the
 base directory ($FOUNDRY_ROOT, else ~/.foundry): every workspace's record, tasks, agent
 sessions, runs and providers are in marbles/marbles.db. Run transcripts are in marbles/output/,
-workspace worktrees are in marbles/<id>/worktrees/, and artifact files are under artifacts/.`;
+workspace worktrees are in workspaces/<id>/worktrees/, and artifact files are under artifacts/.`;
 
 function usageEntriesOf(command: AnyCommand): readonly UsageEntry[] {
   return typeof command.usage === "string"
@@ -335,14 +335,15 @@ function scanArgv(argv: readonly string[]): ScannedArgs {
     }
   }
 
-  const { artifacts, rootDir } = layout();
+  const { artifacts, marblesDir, workspacesDir } = layout();
   const flags: GlobalFlags = {
     artifacts,
     config: config ?? DEFAULT_SOURCE,
     directory: process.cwd(),
     json,
-    rootDir,
+    marblesDir,
     ...(config === undefined ? {} : { sourceExplicit: true }),
+    workspacesDir,
   };
   return { command, flags, help, positional, showVersion };
 }
@@ -434,8 +435,8 @@ export async function runCli(
       const { workspace } = ctx.findWorkspace();
       await setupProviders({
         confirm: askYes,
+        marblesDir: args.marblesDir,
         print: ctx.io.print,
-        rootDir: args.rootDir,
         workspace: {
           dir: workspace.dir,
           id: workspace.id,

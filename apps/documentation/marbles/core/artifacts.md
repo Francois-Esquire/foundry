@@ -105,9 +105,9 @@ reference or version ID:
 
 ## Storage and events
 
-Artifact content lives in `$FOUNDRY_ROOT/artifacts/` (default
-`~/.foundry/artifacts/`), separate from workspace run and session records in
-`marbles/marbles.db`.
+Artifact content lives in `$FOUNDRY_ROOT/artifacts/<scope>/blobs/` (default
+`~/.foundry/artifacts/`, overridable via `FOUNDRY_ARTIFACTS_DIR`), separate from
+workspace run and session records in `marbles/marbles.db`.
 
 Read a file's current content from the CLI with
 `marbles artifacts get <id> --file <path>`. See the

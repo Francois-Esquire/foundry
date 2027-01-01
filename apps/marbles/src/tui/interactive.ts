@@ -1,13 +1,13 @@
 import { basename } from "node:path";
 import type { GlobalFlags } from "~/cli/context";
-import { loadSettings, saveSettings, settingsPath } from "~/cli/settings";
+import { loadSettings, saveSettings } from "~/cli/settings";
 import { openMedia, readImage } from "~/host/media";
-import { layout } from "~/layout";
 import type { WorkspaceConnection, WorkspaceSummary } from "~/model/connection";
 import type { DashboardSnapshot } from "~/model/dashboard";
 import type { LogEntry } from "~/model/log";
 import { isActive } from "~/model/run-status";
 import type { ProviderSettingSnapshot, SettingsChange } from "~/model/settings";
+import { layout, settingsPath } from "~/paths";
 import { reconnectProcess } from "~/process/access";
 import { connect, type MarblesClient } from "~/process/client";
 import { inspectSetup } from "~/setup/index";
@@ -47,7 +47,10 @@ export async function runInteractive(args: GlobalFlags): Promise<void> {
   const snapshot = await inspectSetup({
     config: args.config,
     directory: args.directory,
-    rootDir: args.rootDir,
+    marblesDir: args.marblesDir,
+    ...(args.workspacesDir === undefined
+      ? {}
+      : { workspacesDir: args.workspacesDir }),
   });
   const terminal = await openDashboard(
     basename(snapshot.workspace.root),
@@ -82,7 +85,7 @@ interface LocalState {
 }
 
 function localState(args: GlobalFlags): LocalState {
-  let loaded = loadSettings(settingsPath(args.rootDir));
+  let loaded = loadSettings(settingsPath(args.marblesDir));
   let providers: readonly ProviderSettingSnapshot[] | undefined;
   applyTheme(loaded.settings.theme);
   const diagnostics = new Diagnostics();
@@ -91,7 +94,7 @@ function localState(args: GlobalFlags): LocalState {
   }
   const refreshProviders = async (): Promise<void> => {
     try {
-      providers = await loadProviderSettings({ rootDir: args.rootDir });
+      providers = await loadProviderSettings({ marblesDir: args.marblesDir });
     } catch (error) {
       diagnostics.add(
         `[settings] could not load providers: ${String(error)}`,
@@ -132,7 +135,7 @@ function localState(args: GlobalFlags): LocalState {
         try {
           const message = await applyProviderSettingAction({
             action: changes.providerAction,
-            rootDir: args.rootDir,
+            marblesDir: args.marblesDir,
           });
           diagnostics.add(`[settings] ${message}`);
         } finally {

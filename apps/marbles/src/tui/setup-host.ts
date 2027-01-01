@@ -1,8 +1,9 @@
 import { basename } from "node:path";
 import type { GlobalFlags } from "~/cli/context";
-import { loadSettings, settingsPath } from "~/cli/settings";
+import { loadSettings } from "~/cli/settings";
 import type { WorkspaceConnection } from "~/model/connection";
 import type { LogEntry } from "~/model/log";
+import { defaultWorkspacesDir, settingsPath } from "~/paths";
 import { inspectSetup, recordProviderSetupDismissed } from "~/setup/index";
 import { installMcpTarget, removeMcpTarget } from "~/setup/mcp";
 import { needsAutoSetup } from "~/setup/needs";
@@ -37,7 +38,7 @@ function setupHubActionsFor(
     return {
       configPath: found.configPath,
       providerWorkspace: workspaceAt(
-        args.rootDir,
+        args.workspacesDir ?? defaultWorkspacesDir(args.marblesDir),
         found.workspace.id,
         found.workspace.root
       ),
@@ -49,7 +50,7 @@ function setupHubActionsFor(
       const { providerWorkspace } = currentWorkspace();
       const result = await applyDetectedProviders({
         ...(ids === undefined ? {} : { ids }),
-        rootDir: args.rootDir,
+        marblesDir: args.marblesDir,
         scope,
         workspace: providerWorkspace,
       });
@@ -78,7 +79,10 @@ function setupHubActionsFor(
       return inspectSetup({
         config: args.config,
         directory: args.directory,
-        rootDir: args.rootDir,
+        marblesDir: args.marblesDir,
+        ...(args.workspacesDir === undefined
+          ? {}
+          : { workspacesDir: args.workspacesDir }),
       });
     },
     removeMcp(targetId) {
@@ -99,7 +103,7 @@ function setupHubActionsFor(
       const result = await toggleSetupProvider({
         enabled,
         id,
-        rootDir: args.rootDir,
+        marblesDir: args.marblesDir,
         scope,
         workspace: providerWorkspace,
       });
@@ -133,12 +137,15 @@ export async function runAutoSetup(
   const after = await inspectSetup({
     config: args.config,
     directory: args.directory,
-    rootDir: args.rootDir,
+    marblesDir: args.marblesDir,
+    ...(args.workspacesDir === undefined
+      ? {}
+      : { workspacesDir: args.workspacesDir }),
   });
   if (!(after.providers.hasActiveProvider || after.providers.configured)) {
     try {
       recordProviderSetupDismissed(
-        args.rootDir,
+        args.marblesDir,
         initialSetup.providers.detected
           .filter((entry) => entry.taken === undefined)
           .map((entry) => entry.id)
@@ -214,12 +221,15 @@ export function wizardAccess(
 
 export async function runSetupHub(args: GlobalFlags): Promise<void> {
   const controller = new AbortController();
-  const loaded = loadSettings(settingsPath(args.rootDir));
+  const loaded = loadSettings(settingsPath(args.marblesDir));
   applyTheme(loaded.settings.theme);
   const snapshot = await inspectSetup({
     config: args.config,
     directory: args.directory,
-    rootDir: args.rootDir,
+    marblesDir: args.marblesDir,
+    ...(args.workspacesDir === undefined
+      ? {}
+      : { workspacesDir: args.workspacesDir }),
   });
   const terminal = await openDashboard(
     basename(snapshot.workspace.root),

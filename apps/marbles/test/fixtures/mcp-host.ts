@@ -1,10 +1,10 @@
 import "./echo-providers";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { layout } from "~/layout";
 import type { DaemonCommand } from "~/mcp/resources";
 import { createMcpServer } from "~/mcp/server";
 import type { WorkspaceSummary } from "~/model/connection";
 import { RunNotFoundError } from "~/model/errors";
+import { layout } from "~/paths";
 import {
   type CommandMethod,
   type CommandResult,
@@ -16,13 +16,13 @@ const [source] = process.argv.slice(2);
 if (source === undefined || process.env.FOUNDRY_ROOT === undefined) {
   throw new Error("usage: FOUNDRY_ROOT=<dir> bun mcp-host.ts <source>");
 }
-const { artifacts, rootDir } = layout();
+const { artifacts, marblesDir } = layout();
 const host = await hostWorkspace({
   artifacts,
   askable: false,
   directory: process.cwd(),
+  marblesDir,
   print: (line) => process.stderr.write(`${line}\n`),
-  rootDir,
   source,
 });
 

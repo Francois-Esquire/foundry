@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { onTestFinished } from "vitest";
-import { type Layout, layout } from "~/layout";
+import { type Layout, layout } from "~/paths";
 import { stopProcess } from "~/process/client";
 import { SPAWN_RECORD_ENV } from "~/process/spawned";
 import { recordProcess, stopRecorded, unrecordedMarked } from "./processes";
@@ -45,7 +45,7 @@ export function testHome(options: TestHomeOptions = {}): TestHome {
     },
   };
   if (options.providers !== false) {
-    configureProviders(home.layout.rootDir);
+    configureProviders(home.layout.marblesDir);
   }
   onTestFinished(() => tearDown(home, root, records), TEARDOWN_MS);
   return home;

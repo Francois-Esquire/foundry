@@ -112,7 +112,7 @@ function laterHosts(root: string): string {
   const later = await Later.open({
     artifacts: ${JSON.stringify(join(root, "artifacts"))},
     env: "require",
-    rootDir: ${JSON.stringify(join(root, "state"))},
+    marblesDir: ${JSON.stringify(join(root, "state"))},
   });
   const gate = () => ({ entered: Promise.withResolvers(), released: Promise.withResolvers() });`;
 }
@@ -132,7 +132,7 @@ const report = {};
 const environment = { ...process.env };
 const hosted = await HostedWorkspaces.open({
   artifacts: ${JSON.stringify(join(root, "artifacts"))},
-  rootDir: ${JSON.stringify(join(root, "state"))},
+  marblesDir: ${JSON.stringify(join(root, "state"))},
 });
 const titles = async (id) =>
   (await hostTasks(hosted.get(id).engine).list()).items.map((task) => task.title).sort();
@@ -281,7 +281,7 @@ export const helped = step("helped").do(() => "helped");
   await first.close();
   const again = await HostedWorkspaces.open({
     artifacts: ${JSON.stringify(join(root, "artifacts"))},
-    rootDir: ${JSON.stringify(join(root, "state"))},
+    marblesDir: ${JSON.stringify(join(root, "state"))},
   });
   try {
     const second = await again.register(registration);
@@ -321,7 +321,7 @@ export const reviewer = agent({ prompt: "Review alpha." });
   await first.close();
   const again = await HostedWorkspaces.open({
     artifacts: ${JSON.stringify(join(root, "artifacts"))},
-    rootDir: ${JSON.stringify(join(root, "state"))},
+    marblesDir: ${JSON.stringify(join(root, "state"))},
   });
   try {
     report.second = await names(await again.register(registration));
@@ -350,7 +350,7 @@ it("keeps where a workspace was registered to work when a later host names nowhe
   await first.close();
   const again = await HostedWorkspaces.open({
     artifacts: ${JSON.stringify(join(root, "artifacts"))},
-    rootDir: ${JSON.stringify(join(root, "state"))},
+    marblesDir: ${JSON.stringify(join(root, "state"))},
   });
   try {
     const alpha = await again.register({ config: ${JSON.stringify(a.source)}, root: ${JSON.stringify(a.dir)} });
@@ -385,7 +385,7 @@ it("ignores unexported side-effect calls during load and keeps each workspace's 
     root,
     `const { openWorkspace } = await import(${JSON.stringify(join(SRC, "workspace/open.ts"))});
   const open = (dir, source) => openWorkspace(
-    { artifacts: ${JSON.stringify(join(root, "artifacts"))}, config: source, directory: dir, rootDir: ${JSON.stringify(join(root, "state"))} },
+    { artifacts: ${JSON.stringify(join(root, "artifacts"))}, config: source, directory: dir, marblesDir: ${JSON.stringify(join(root, "state"))} },
     { print: () => undefined }
   );
   const alpha = await open(${JSON.stringify(a.dir)}, ${JSON.stringify(a.source)});
@@ -456,7 +456,7 @@ it("loads every registered workspace again, reports each that fails, and fires a
   await Bun.write(${JSON.stringify(b.source)}, 'throw new Error("beta is broken");');
   const again = await HostedWorkspaces.open({
     artifacts: ${JSON.stringify(join(root, "artifacts"))},
-    rootDir: ${JSON.stringify(join(root, "state"))},
+    marblesDir: ${JSON.stringify(join(root, "state"))},
   });
   try {
     report.loads = (await again.loadRegistered()).map((load) =>
@@ -540,7 +540,7 @@ it("fails a registered workspace whose source is gone, loads one registered with
   rmSync(${JSON.stringify(a.source)});
   const open = () => HostedWorkspaces.open({
     artifacts: ${JSON.stringify(join(root, "artifacts"))},
-    rootDir: ${JSON.stringify(join(root, "state"))},
+    marblesDir: ${JSON.stringify(join(root, "state"))},
   });
   const again = await open();
   try {
@@ -616,7 +616,7 @@ const report = {};
 const hosted = await HostedWorkspaces.open({
   artifacts: ${JSON.stringify(join(root, "artifacts"))},
   spawned: ${JSON.stringify(spawned)},
-  rootDir: ${JSON.stringify(state)},
+  marblesDir: ${JSON.stringify(state)},
 });
 const records = () =>
   existsSync(${JSON.stringify(spawned)})
@@ -819,7 +819,7 @@ it("keeps a workspace registered when it is registered again while an unregister
   await hosted.close();
   const next = await HostedWorkspaces.open({
     artifacts: ${JSON.stringify(join(root, "artifacts"))},
-    rootDir: ${JSON.stringify(join(root, "state"))},
+    marblesDir: ${JSON.stringify(join(root, "state"))},
   });
   try {
     report.registered = (await next.loadRegistered()).map((load) => load.root);
@@ -855,7 +855,7 @@ it("keeps a workspace registered again after a second unregister, while the firs
   await hosted.close();
   const next = await HostedWorkspaces.open({
     artifacts: ${JSON.stringify(join(root, "artifacts"))},
-    rootDir: ${JSON.stringify(join(root, "state"))},
+    marblesDir: ${JSON.stringify(join(root, "state"))},
   });
   try {
     report.registered = (await next.loadRegistered()).map((load) => load.root);
@@ -892,7 +892,7 @@ it("unregisters a workspace registered again while an unregister closes its host
   await hosted.close();
   const next = await HostedWorkspaces.open({
     artifacts: ${JSON.stringify(join(root, "artifacts"))},
-    rootDir: ${JSON.stringify(join(root, "state"))},
+    marblesDir: ${JSON.stringify(join(root, "state"))},
   });
   try {
     report.registered = (await next.loadRegistered()).map((load) => load.root);

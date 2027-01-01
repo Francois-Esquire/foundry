@@ -88,9 +88,9 @@ export interface SkillsSetupState {
 }
 
 export interface SetupSnapshot {
+  readonly marblesDir: string;
   readonly mcp: McpSetupState;
   readonly providers: ProvidersSetupState;
-  readonly rootDir: string;
   readonly settingsPath: string;
   readonly settingsProblem?: string;
   readonly skills: SkillsSetupState;
@@ -102,8 +102,9 @@ export interface InspectSetupOptions {
   readonly directory: string;
   readonly env?: Readonly<Record<string, string>>;
   readonly homeDir?: string;
+  readonly marblesDir: string;
   readonly plugins?: readonly ProviderPlugin[];
-  readonly rootDir: string;
+  readonly workspacesDir?: string;
 }
 
 export interface WorkspaceScaffoldResult {

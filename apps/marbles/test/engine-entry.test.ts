@@ -9,12 +9,12 @@ import { fileIdentity, queuedFiles } from "~/database/client";
 import { openWorkspaceRecords } from "~/database/managed";
 import { providerStoreAt } from "~/database/open";
 import { Engine } from "~/entries/engine";
-import { databasePath } from "~/layout";
 import { Engine as PortableEngine } from "~/lib/engine";
 import { MemoryWorkspaceRecords } from "~/lib/events/records";
 import { Engine as LibEntryEngine } from "~/lib/index";
+import { databasePath, settingsPath } from "~/paths";
 import { claimProcess, readProcess } from "~/process/instance";
-import { saveSettings, settingsPath } from "~/storage/settings";
+import { saveSettings } from "~/storage/settings";
 import { workspaceStorage } from "~/storage/workspace";
 import { testInstances } from "./helpers/engine";
 
@@ -73,8 +73,10 @@ describe("the published Engine", () => {
   });
 
   it("keeps the tasks of an engine over a Marbles workspace dir in its state root's database, the CLI's", async () => {
-    const stateRoot = join(scratch(), "marbles");
-    const workspace = workspaceStorage(stateRoot, scratch());
+    const base = scratch();
+    const stateRoot = join(base, "marbles");
+    const workspacesDir = join(base, "workspaces");
+    const workspace = workspaceStorage(workspacesDir, scratch());
     mkdirSync(workspace.dir, { recursive: true });
     const { read } = await across(() =>
       published(workspace.dir, workspace.id, { root: workspace.root })
@@ -85,8 +87,10 @@ describe("the published Engine", () => {
   });
 
   it("saves an embedded workspace run's transcript beside the shared database", async () => {
-    const stateRoot = scratch();
-    const workspace = workspaceStorage(stateRoot, scratch());
+    const base = scratch();
+    const stateRoot = join(base, "marbles");
+    const workspacesDir = join(base, "workspaces");
+    const workspace = workspaceStorage(workspacesDir, scratch());
     const engine = published(workspace.dir, workspace.id, {
       root: workspace.root,
     });
@@ -172,7 +176,7 @@ describe("the published Engine", () => {
     const make = () =>
       published(undefined, "hosted", {
         records: openWorkspaceRecords({
-          rootDir: stateRoot,
+          marblesDir: stateRoot,
           workspaceId: "hosted",
         }),
       });

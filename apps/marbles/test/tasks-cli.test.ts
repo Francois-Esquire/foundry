@@ -29,7 +29,7 @@ describe("tasks CLI", { timeout: 30_000 }, () => {
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), "marbles-tasks-"));
     home = testHome({ providers: false });
-    ({ rootDir: state } = home.layout);
+    ({ marblesDir: state } = home.layout);
   });
 
   afterEach(async () => {
@@ -216,14 +216,17 @@ describe("tasks CLI", { timeout: 30_000 }, () => {
     expect(usage.stderr).toContain("tasks update <id>");
   });
 
-  it("refuses the tasks when the workspace's state links out of the state root", async () => {
+  it("refuses the tasks when the workspace's state links out of the workspaces directory", async () => {
     const outside = join(root, "outside");
-    await mkdir(state, { recursive: true });
+    await mkdir(home.layout.workspacesDir, { recursive: true });
     await mkdir(outside);
-    await symlink(outside, workspaceStorage(state, root).dir);
+    await symlink(
+      outside,
+      workspaceStorage(home.layout.workspacesDir, root).dir
+    );
     const refused = marbles("tasks", "create", "Outside");
     expect(refused.status).toBe(1);
-    expect(refused.stderr).toContain("links out of the root directory");
+    expect(refused.stderr).toContain("links out of the workspaces directory");
     expect(await readdir(outside)).toEqual([]);
   });
 
@@ -299,7 +302,7 @@ describe("tasks CLI", { timeout: 30_000 }, () => {
     const source = join(root, ".foundry", "marbles");
     await mkdir(source, { recursive: true });
     await writeFile(join(source, "index.ts"), "export {};\n");
-    const { id } = workspaceStorage(state, root);
+    const { id } = workspaceStorage(home.layout.workspacesDir, root);
     const database = await openHostDatabase(state);
     const records = new DatabaseWorkspaceRecords({
       database: database.database,

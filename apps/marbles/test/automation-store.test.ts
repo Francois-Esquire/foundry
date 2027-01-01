@@ -4,12 +4,12 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { DatabaseAutomationStore } from "~/database/automations";
 import { initializeDatabase, readAutomations } from "~/database/open";
-import { databasePath } from "~/layout";
 import type { AutomationRecord } from "~/lib/automation";
 import {
   type AutomationStore,
   MemoryAutomationStore,
 } from "~/lib/automation/store";
+import { databasePath } from "~/paths";
 
 interface AutomationStoreFixture {
   close(): Promise<void>;

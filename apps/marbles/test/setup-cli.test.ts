@@ -232,7 +232,7 @@ describe("marbles setup CLI", () => {
   it("surfaces zero-provider warning and worktree hint on marbles start without altering --json", async () => {
     const { startCommand } = await import("~/cli/commands/start");
     const { createCliContext } = await import("~/cli/context");
-    const { layout } = await import("~/layout");
+    const { layout } = await import("~/paths");
     const { DEFAULT_SOURCE } = await import("~/workspace/source");
 
     const mainDir = join(root, "main-checkout");
@@ -247,7 +247,7 @@ describe("marbles setup CLI", () => {
       readonly sourceExplicit?: boolean;
     }) => {
       const captured = captureIo();
-      const { artifacts, rootDir } = layout();
+      const { artifacts, marblesDir, workspacesDir } = layout();
       const ctx = createCliContext({
         argv: ["start"],
         flags: {
@@ -255,7 +255,8 @@ describe("marbles setup CLI", () => {
           config: DEFAULT_SOURCE,
           directory: options.directory,
           json: options.json,
-          rootDir,
+          marblesDir,
+          workspacesDir,
           ...(options.sourceExplicit ? { sourceExplicit: true } : {}),
         },
         interactive: false,

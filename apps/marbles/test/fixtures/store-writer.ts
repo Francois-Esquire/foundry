@@ -5,18 +5,17 @@ import { blobFiles } from "@foundry/artifacts/node";
 import { createContainers } from "@foundry/sandbox/node";
 import { createFakeDriver } from "@foundry/sandbox/testing";
 import { WorkspaceConflictError } from "@foundry/workspaces";
-import { artifactBlobs } from "~/database/local-artifacts";
 import { openDatabase } from "~/database/open";
 import { workspaceStores } from "~/database/stores";
 import { localWorkspaces } from "~/host/workspaces";
-import { databasePath } from "~/layout";
+import { artifactBlobsPath, databasePath } from "~/paths";
 
 const SCOPE = "ws";
 
-const [rootDir, artifacts, name, count, roots, shared, go] =
+const [marblesDir, artifacts, name, count, roots, shared, go] =
   process.argv.slice(2);
 if (
-  rootDir === undefined ||
+  marblesDir === undefined ||
   artifacts === undefined ||
   name === undefined ||
   count === undefined ||
@@ -25,18 +24,18 @@ if (
   go === undefined
 ) {
   throw new Error(
-    "usage: bun store-writer.ts <rootDir> <artifacts> <name> <count> <roots> <shared> <go>"
+    "usage: bun store-writer.ts <marblesDir> <artifacts> <name> <count> <roots> <shared> <go>"
   );
 }
-const opened = await openDatabase(databasePath(rootDir), {
+const opened = await openDatabase(databasePath(marblesDir), {
   busyTimeout: 30_000,
 });
 if (opened === undefined) {
-  throw new Error(`no Marbles database under ${rootDir}`);
+  throw new Error(`no Marbles database under ${marblesDir}`);
 }
 const stores = workspaceStores(opened.database, SCOPE);
 const manager = new Artifacts({
-  files: blobFiles(artifactBlobs(artifacts, SCOPE)),
+  files: blobFiles(artifactBlobsPath(artifacts, SCOPE)),
   store: stores.artifacts,
 });
 const containers = createContainers({

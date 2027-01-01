@@ -5,8 +5,8 @@ import { Models } from "@foundry/models";
 import { expect, it, vi } from "vitest";
 import { initializeDatabase } from "~/database/open";
 import { DatabaseProviderStore } from "~/database/providers";
-import { databasePath } from "~/layout";
 import { ProviderConfiguration } from "~/lib/providers";
+import { databasePath } from "~/paths";
 import { vercel as vercelPlugin } from "~/providers/vercel";
 import { pluginOf } from "./helpers/plugins";
 

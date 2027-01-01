@@ -8,6 +8,7 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { SandboxError } from "@foundry/sandbox";
+import { cowMountsDirPath } from "~/paths";
 
 const STICKY_BIT_MASK = 0o1000;
 const WORLD_WRITE_MASK = 0o002;
@@ -75,7 +76,7 @@ function isWithinPath(root: string, candidate: string): boolean {
 }
 
 function cowMountCandidates(
-  state: string | undefined,
+  dataDir: string | undefined,
   excludedRoots: readonly string[]
 ): readonly string[] {
   const canonicalExcluded = excludedRoots.map(resolveCanonicalSync);
@@ -83,7 +84,7 @@ function cowMountCandidates(
     typeof process.getuid === "function" ? `-${String(process.getuid())}` : "";
   const tempName = `marbles-cow-mounts${uidSuffix}`;
   const raw = [
-    ...(state === undefined ? [] : [join(state, "cow-mounts")]),
+    ...(dataDir === undefined ? [] : [cowMountsDirPath(dataDir)]),
     join(homedir(), ".cache", "marbles", "cow-mounts"),
     join(tmpdir(), tempName),
     ...(process.platform === "win32"
@@ -100,10 +101,10 @@ function cowMountCandidates(
 }
 
 export function selectCowMountRoot(
-  state: string | undefined,
+  dataDir: string | undefined,
   excludedRoots: readonly string[] = []
 ): string {
-  const [candidate] = cowMountCandidates(state, excludedRoots);
+  const [candidate] = cowMountCandidates(dataDir, excludedRoots);
   if (candidate === undefined) {
     throw new SandboxError(
       "invalid_contract",
@@ -114,10 +115,10 @@ export function selectCowMountRoot(
 }
 
 export function tryPrepareCowMountRoot(
-  state: string | undefined,
+  dataDir: string | undefined,
   excludedRoots: readonly string[] = []
 ): string | undefined {
-  for (const candidate of cowMountCandidates(state, excludedRoots)) {
+  for (const candidate of cowMountCandidates(dataDir, excludedRoots)) {
     try {
       mkdirSync(candidate, { mode: 0o700, recursive: true });
     } catch {
@@ -131,10 +132,10 @@ export function tryPrepareCowMountRoot(
 }
 
 export function prepareCowMountRoot(
-  state: string | undefined,
+  dataDir: string | undefined,
   excludedRoots: readonly string[] = []
 ): string {
-  const prepared = tryPrepareCowMountRoot(state, excludedRoots);
+  const prepared = tryPrepareCowMountRoot(dataDir, excludedRoots);
   if (prepared === undefined) {
     throw new SandboxError(
       "invalid_contract",

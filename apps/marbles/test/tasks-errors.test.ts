@@ -8,7 +8,7 @@ import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { initializeDatabase } from "~/database/open";
 import { TaskStorageError } from "~/database/tasks";
-import { databasePath } from "~/layout";
+import { databasePath } from "~/paths";
 import { cliArgs } from "./helpers/cli";
 import { type TestHome, testHome } from "./helpers/home";
 import { RecordedStdioTransport } from "./helpers/mcp-stdio";
@@ -55,7 +55,7 @@ async function newerDatabase(state: string): Promise<void> {
 }
 
 async function holdWriteLock(home: TestHome): Promise<() => Promise<void>> {
-  const { rootDir: state } = home.layout;
+  const { marblesDir: state } = home.layout;
   (await initializeDatabase(databasePath(state))).close();
   const holder = spawn(
     "bun",
@@ -202,7 +202,7 @@ describe("a task command the database refuses", { timeout: 60_000 }, () => {
 
   it("says a newer Marbles migrated the database, in one line", async () => {
     const home = testHome();
-    await newerDatabase(home.layout.rootDir);
+    await newerDatabase(home.layout.marblesDir);
     for (const argv of [
       ["tasks", "list"],
       ["tasks", "create", "Refused"],

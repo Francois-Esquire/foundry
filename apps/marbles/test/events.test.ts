@@ -1375,11 +1375,11 @@ it("reclaims and resumes delivery after losing the claim mid-run", async () => {
 it("wakes standalone ManagedWorkspaceRecords across separate handles on the same database", async () => {
   const { root } = machine;
   const owner = openWorkspaceRecords({
-    rootDir: root,
+    marblesDir: root,
     workspaceId: "ws-m-owner",
   });
   const writer = openWorkspaceRecords({
-    rootDir: root,
+    marblesDir: root,
     workspaceId: "ws-m-writer",
   });
   let wakes = 0;

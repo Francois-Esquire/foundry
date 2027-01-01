@@ -5,9 +5,9 @@ import { expect, it } from "vitest";
 import { initializeDatabase } from "~/database/open";
 import { marblesUsageFacts } from "~/database/tables";
 import { DatabaseUsageStore } from "~/database/usage";
-import { databasePath } from "~/layout";
 import { UsageLedger } from "~/lib/usage";
 import { MemoryUsageStore } from "~/lib/usage/store";
+import { databasePath } from "~/paths";
 import { describeUsageStore, directFact, runFact } from "./helpers/usage-store";
 
 describeUsageStore(

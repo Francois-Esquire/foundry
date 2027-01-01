@@ -1,27 +1,25 @@
 import { dirname, join, resolve } from "node:path";
 import { FOUNDRY_ROOT_DIR, FOUNDRY_ROOT_ENV } from "@foundry/core/paths";
 import { createUsage, type Usage, type UsageOptions } from "@foundry/usage";
-import { layout } from "~/layout";
 import { gateUsage } from "~/lib/usage/gate";
+import { layout, resolveMarblesDir, settingsPath } from "~/paths";
 import {
   isUsageAccessAllowed,
   loadSettings,
   readUsageAccessSetting,
-  settingsPath,
 } from "~/storage/settings";
-import { resolveRootDir } from "~/storage/workspace";
 
 export interface UsageAccessOptions {
   readonly databaseFile?: string;
   readonly dataDir?: string;
   readonly environment?: Readonly<Record<string, string | undefined>>;
   readonly home?: string;
+  readonly marblesDir?: string;
   readonly root: string;
-  readonly rootDir?: string;
   readonly workspaceId: string;
 }
 
-function machineUsageRootDir(
+function machineUsageMarblesDir(
   options: Pick<UsageAccessOptions, "environment" | "home">
 ): string {
   const baseDir =
@@ -30,17 +28,21 @@ function machineUsageRootDir(
     (options.home === undefined
       ? undefined
       : join(options.home, FOUNDRY_ROOT_DIR));
-  return layout(baseDir === undefined ? {} : { baseDir }).rootDir;
+  return layout(baseDir === undefined ? {} : { baseDir }).marblesDir;
 }
 
-function derivedUsageRootDir(
+function derivedUsageMarblesDir(
   options: Pick<
     UsageAccessOptions,
     "databaseFile" | "dataDir" | "root" | "workspaceId"
   >
 ): string | undefined {
   if (options.dataDir !== undefined) {
-    return resolveRootDir(options.dataDir, options.root, options.workspaceId);
+    return resolveMarblesDir(
+      options.dataDir,
+      options.root,
+      options.workspaceId
+    );
   }
   if (
     options.databaseFile !== undefined &&
@@ -52,28 +54,28 @@ function derivedUsageRootDir(
 }
 
 function isUsageAccessAllowedForOptions(options: UsageAccessOptions): boolean {
-  if (options.rootDir !== undefined) {
+  if (options.marblesDir !== undefined) {
     return isUsageAccessAllowed(
-      loadSettings(settingsPath(resolve(options.rootDir)))
+      loadSettings(settingsPath(resolve(options.marblesDir)))
     );
   }
-  const derived = derivedUsageRootDir(options);
+  const derived = derivedUsageMarblesDir(options);
   if (derived !== undefined) {
     const decision = readUsageAccessSetting(derived);
     if (decision !== "unset") {
       return decision === "allowed";
     }
   }
-  const engineMachineRoot = machineUsageRootDir(options);
-  const engineDecision = readUsageAccessSetting(engineMachineRoot);
+  const engineMachineDir = machineUsageMarblesDir(options);
+  const engineDecision = readUsageAccessSetting(engineMachineDir);
   if (engineDecision !== "unset") {
     return engineDecision === "allowed";
   }
-  const defaultMachineRoot = layout().rootDir;
-  if (resolve(engineMachineRoot) !== resolve(defaultMachineRoot)) {
-    return isUsageAccessAllowed(loadSettings(settingsPath(defaultMachineRoot)));
+  const defaultMachineDir = layout().marblesDir;
+  if (resolve(engineMachineDir) !== resolve(defaultMachineDir)) {
+    return isUsageAccessAllowed(loadSettings(settingsPath(defaultMachineDir)));
   }
-  return isUsageAccessAllowed(loadSettings(settingsPath(engineMachineRoot)));
+  return isUsageAccessAllowed(loadSettings(settingsPath(engineMachineDir)));
 }
 
 export function createGatedUsage(

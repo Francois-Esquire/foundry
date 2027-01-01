@@ -18,7 +18,7 @@ import {
   readStoredSchedules,
   recordedWorkspaces,
 } from "~/database/open";
-import { databasePath } from "~/layout";
+import { databasePath } from "~/paths";
 import { connect, type MarblesClient } from "~/process/client";
 import { type Daemon, type DaemonOptions, startDaemon } from "~/process/daemon";
 import { readProcessGenerations } from "~/process/instance";
@@ -176,7 +176,7 @@ function setUp({
     moduleText(fixture, 0, { defaultLimit, ticking }),
     {
       ...daemon,
-      print: trackSpawnPrint(fixture.machine.rootDir, daemon.print),
+      print: trackSpawnPrint(fixture.machine.marblesDir, daemon.print),
     },
     (started) => daemons.push(started)
   );
@@ -186,8 +186,9 @@ const stored = async (
   fixture: Pick<Fixture, "machine">,
   id: string
 ): Promise<boolean | undefined> =>
-  (await recordedWorkspaces(fixture.machine.rootDir)).find((e) => e.id === id)
-    ?.hosted;
+  (await recordedWorkspaces(fixture.machine.marblesDir)).find(
+    (e) => e.id === id
+  )?.hosted;
 
 async function crashableDaemon(options: Parameters<typeof moduleText>[2] = {}) {
   const home = testHome({ providers: false });
@@ -215,7 +216,7 @@ async function crash(child: ReturnType<typeof spawn>): Promise<void> {
 }
 
 const numbered = (fixture: Pick<Fixture, "machine">): number =>
-  spawnedCounts.get(fixture.machine.rootDir) ?? 0;
+  spawnedCounts.get(fixture.machine.marblesDir) ?? 0;
 
 const switchFrom = (
   fixture: Fixture & { readonly client: MarblesClient },
@@ -283,27 +284,30 @@ const openEntry = (
 
 async function executions(fixture: Pick<Fixture, "machine">, scope: string) {
   return (
-    (await readDatabase(databasePath(fixture.machine.rootDir), async (db) => {
-      const runs = await db
-        .select({ id: queueRuns.id })
-        .from(queueRuns)
-        .where(eq(queueRuns.scope, scope));
-      const found = await Promise.all(
-        runs.map((run) => readExecution(db, run.id, scope))
-      );
-      return found.flatMap((run) =>
-        run === null
-          ? []
-          : [
-              {
-                id: run.id,
-                name: run.name,
-                ownerPid: run.owner?.pid,
-                status: run.status,
-              },
-            ]
-      );
-    })) ?? []
+    (await readDatabase(
+      databasePath(fixture.machine.marblesDir),
+      async (db) => {
+        const runs = await db
+          .select({ id: queueRuns.id })
+          .from(queueRuns)
+          .where(eq(queueRuns.scope, scope));
+        const found = await Promise.all(
+          runs.map((run) => readExecution(db, run.id, scope))
+        );
+        return found.flatMap((run) =>
+          run === null
+            ? []
+            : [
+                {
+                  id: run.id,
+                  name: run.name,
+                  ownerPid: run.owner?.pid,
+                  status: run.status,
+                },
+              ]
+        );
+      }
+    )) ?? []
   );
 }
 
@@ -335,7 +339,7 @@ async function scheduleState(
   scope: string,
   key: string
 ) {
-  const s = (await readStoredSchedules(fixture.machine.rootDir, scope)).find(
+  const s = (await readStoredSchedules(fixture.machine.marblesDir, scope)).find(
     (e) => e.key === key
   );
   return s && { lastStatus: s.lastStatus ?? null, ownerPid: s.running };
@@ -381,7 +385,7 @@ function provedGeneration(
   pid: number,
   state: "current" | "retiring"
 ): void {
-  const [record] = readProcessGenerations(fixture.machine.rootDir).filter(
+  const [record] = readProcessGenerations(fixture.machine.marblesDir).filter(
     (generation) => generation.pid === pid
   );
   expect(record?.role).toBe(state);
@@ -700,7 +704,7 @@ describe("engine generations", () => {
     await daemons.pop()?.close();
     expect(processAlive(first)).toBe(false);
     expect(processAlive(second)).toBe(false);
-    expect(readProcessGenerations(fixture.machine.rootDir)).toEqual([]);
+    expect(readProcessGenerations(fixture.machine.marblesDir)).toEqual([]);
   }, 150_000);
 
   it("delivers each task change once and only once across a retirement", async () => {
@@ -748,7 +752,7 @@ describe("engine generations", () => {
     await new Promise((resolve) => setTimeout(resolve, 2500));
     expect(await fixture.daemon.idle()).toEqual({ scheduled: false });
     expect(
-      readProcessGenerations(fixture.machine.rootDir).map((g) => g.pid)
+      readProcessGenerations(fixture.machine.marblesDir).map((g) => g.pid)
     ).toEqual([fixture.summary.pid]);
   }, 60_000);
 
@@ -800,7 +804,9 @@ describe("engine generations", () => {
     const daemon = await startDaemon({
       clock,
       layout: home.layout,
-      print: trackSpawnPrint(home.layout.rootDir, (line) => lines.push(line)),
+      print: trackSpawnPrint(home.layout.marblesDir, (line) =>
+        lines.push(line)
+      ),
     });
     daemons.push(daemon);
     const client = await connect({ layout: home.layout, start: false });
@@ -949,7 +955,7 @@ describe("engine generations", () => {
     });
     const at = new Date().toISOString();
     await withExecutions(
-      fixture.machine.rootDir,
+      fixture.machine.marblesDir,
       (seeds) =>
         seedExecution(seeds, {
           id: "rn-unrunnable",
@@ -1674,7 +1680,7 @@ describe("engine generations", () => {
         },
         { interval: 200, timeout: 60_000 }
       );
-      const status = await readStatus(fixture.machine.rootDir);
+      const status = await readStatus(fixture.machine.marblesDir);
       expect(
         status.workspaces.find((each) => each.id === fixture.summary.id)
       ).toMatchObject({ alive: true, host: "generation", pid });

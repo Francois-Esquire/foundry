@@ -60,14 +60,15 @@ describe("parseArgs", () => {
     }
   });
 
-  it("defaults to the authoring folder and the home state dir", () => {
+  it("defaults to the authoring folder and the default directories", () => {
     expect(parseArgs([])).toEqual({
       artifacts: join(foundryRoot(), "artifacts"),
       command: "dashboard",
       config: "./.foundry/marbles",
       directory: process.cwd(),
       json: false,
-      rootDir: join(foundryRoot(), "marbles"),
+      marblesDir: join(foundryRoot(), "marbles"),
+      workspacesDir: join(foundryRoot(), "workspaces"),
     });
   });
 

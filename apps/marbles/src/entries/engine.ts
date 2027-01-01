@@ -27,8 +27,8 @@ import {
 import type { CatalogIdentity, EngineOptions } from "~/lib/engine";
 import { Engine as LibEngine } from "~/lib/engine";
 import { inTurn } from "~/lib/shared/in-turn";
+import { resolveMarblesDir, worktreesDirPath } from "~/paths";
 import { FileRunOutputSink } from "~/storage/output";
-import { resolveRootDir } from "~/storage/workspace";
 
 installNodeContextRuntime();
 
@@ -47,7 +47,7 @@ function withNodeDefaults(
     (dataDir === undefined
       ? undefined
       : new FileRunOutputSink(
-          resolveRootDir(dataDir, options.root, options.workspaceId)
+          resolveMarblesDir(dataDir, options.root, options.workspaceId)
         ));
   const worktrees = options.worktrees ?? Engine.worktreesFor(dataDir);
   const extraWorktreeRoots = new Set<string>();
@@ -137,7 +137,7 @@ export class Engine extends LibEngine {
   }
 
   static override worktreesFor(dataDir: string | undefined): string {
-    return join(dataDir ?? join(tmpdir(), "marbles"), "worktrees");
+    return worktreesDirPath(dataDir ?? join(tmpdir(), "marbles"));
   }
 
   constructor(options: EngineOptions) {

@@ -9,6 +9,7 @@ export const FOUNDRY_PATHS = {
   processes: "{FOUNDRY_ROOT}/processes",
   skills: "{FOUNDRY_ROOT}/skills",
   spyglass: "{FOUNDRY_ROOT}/spyglass",
+  workspaces: "{FOUNDRY_ROOT}/workspaces",
 } as const;
 
 export type FoundryPaths = {

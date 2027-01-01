@@ -72,7 +72,7 @@ async function failures(closing: Promise<void>): Promise<string[]> {
 it("reports the records' cleanup and the handle's close when both fail", async () => {
   failingClose(DatabaseWorkspaceRecords.prototype, "records cleanup failed");
   const records = openWorkspaceRecords({
-    rootDir: scratch(),
+    marblesDir: scratch(),
     workspaceId: "records",
   });
   await records.claimDelivery();

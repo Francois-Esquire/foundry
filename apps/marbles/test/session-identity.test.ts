@@ -91,10 +91,10 @@ function build(environment: Record<string, string>) {
     catalog: new Catalog(),
     dataDir: workspaceDir,
     environment: { ACCOUNT_HOME: "/accounts/personal", ...environment },
+    marblesDir: state,
     plugins: [cli],
     print: () => undefined,
     root: process.cwd(),
-    rootDir: state,
     workspaceId: "ws1",
   });
 }

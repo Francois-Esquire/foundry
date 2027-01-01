@@ -6,11 +6,11 @@ import {
   isUsageAccessEnabled,
   loadSettings,
   saveSettings,
-  settingsPath,
 } from "~/cli/settings";
 import { BUILTIN_PROVIDER_EXPORTS } from "~/lib/providers/builtins";
 import { ENV_NAME } from "~/lib/providers/store";
 import { isTheme, THEME_NAMES, type ThemeName } from "~/model/settings";
+import { settingsPath } from "~/paths";
 
 const SETTING_KEYS = ["theme", "usageAccess"] as const;
 type SettingKey = (typeof SETTING_KEYS)[number];
@@ -196,7 +196,7 @@ export const settingsCommand = defineCommand({
       ctx.output({ themes: THEME_NAMES }, ({ themes }) => themes.join("\n"));
       return;
     }
-    const path = settingsPath(ctx.flags.rootDir);
+    const path = settingsPath(ctx.flags.marblesDir);
     if (args.action === "set") {
       try {
         if (args.key === "usageAccess") {

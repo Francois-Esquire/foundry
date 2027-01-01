@@ -2,9 +2,9 @@ import { isAbsolute, join, resolve as resolvePath } from "node:path";
 import { KeyedQueue } from "@foundry/lib/keyed-queue";
 import { thisProcess } from "@foundry/lib/node/process-identity";
 import { z } from "zod";
-import type { Layout } from "~/layout";
 import type { Engine } from "~/lib/engine";
 import type { WorkspaceSummary } from "~/model/connection";
+import type { Layout } from "~/paths";
 import { DaemonCommandError } from "~/process/contract";
 import {
   type SetupDraftParams,
@@ -34,7 +34,7 @@ import {
 } from "~/process/routes/workspaces";
 import { errorMessage } from "~/process/transport";
 import {
-  isInsideRootDir,
+  isInsideDir,
   type Workspace,
   type WorkspaceRecord,
 } from "~/storage/workspace";
@@ -106,13 +106,17 @@ export class WorkspaceCoordinator {
   }
 
   readonly acceptWorkspace = (id: string): boolean =>
-    isInsideRootDir(this.#machine.rootDir, id);
+    isInsideDir(this.#machine.workspacesDir, id);
   get artifactsRoot(): string {
     return this.#machine.artifacts;
   }
 
-  get rootDir(): string {
-    return this.#machine.rootDir;
+  get marblesDir(): string {
+    return this.#machine.marblesDir;
+  }
+
+  get workspacesDir(): string {
+    return this.#machine.workspacesDir;
   }
   liveHost(id: string): GenerationHost | undefined {
     return this.#hosted?.find(id);
@@ -139,6 +143,7 @@ export class WorkspaceCoordinator {
       artifacts: this.#machine.artifacts,
       askable: true,
       daemonOwned: true,
+      marblesDir: this.#machine.marblesDir,
       prepare: (engine: Engine) => registerSetupStep(engine),
       print: (root, line) =>
         this.#runtime.forwardLine(this.idForRoot(root), line),
@@ -148,8 +153,8 @@ export class WorkspaceCoordinator {
           this.#watcher.recordOutsideRead(id, file, Date.now());
         }
       },
-      rootDir: this.#machine.rootDir,
       spawned: this.#machine.spawned,
+      workspacesDir: this.#machine.workspacesDir,
     }).then(
       (opened) => {
         this.#hosted = opened;
@@ -340,7 +345,8 @@ export class WorkspaceCoordinator {
     }
     const placement = canonicalWorkspacePlacement(source, root, {
       ...(exactSource ? { exactSource: true } : {}),
-      rootDir: this.#machine.rootDir,
+      marblesDir: this.#machine.marblesDir,
+      workspacesDir: this.#machine.workspacesDir,
     });
     const workspace = this.#machine.workspace(placement.root);
     return this.#queue.run(workspace.id, async () => {
@@ -571,7 +577,7 @@ export class WorkspaceCoordinator {
     }
     if (!this.acceptWorkspace(workspace.id)) {
       throw new Error(
-        `the state of workspace ${workspace.id} at ${workspace.dir} links out of the root directory; it is not hosted`
+        `the state of workspace ${workspace.id} at ${workspace.dir} links out of the workspaces directory; it is not hosted`
       );
     }
   }

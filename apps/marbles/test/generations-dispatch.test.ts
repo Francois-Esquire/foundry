@@ -308,7 +308,7 @@ describe("a dispatched run that moves between engine generations", () => {
     expect(started.status).toBe("queued");
 
     const second = await switchFrom(fixture, first, 1);
-    const generations = readProcessGenerations(fixture.machine.rootDir);
+    const generations = readProcessGenerations(fixture.machine.marblesDir);
     const retired = generations.find((generation) => generation.pid === first);
     expect(retired?.role).toBe("retiring");
 
@@ -318,7 +318,7 @@ describe("a dispatched run that moves between engine generations", () => {
     await vi.waitFor(
       () =>
         expect(
-          readProcessGenerations(fixture.machine.rootDir).map((g) => g.pid)
+          readProcessGenerations(fixture.machine.marblesDir).map((g) => g.pid)
         ).not.toContain(first),
       { interval: 50, timeout: 30_000 }
     );

@@ -22,10 +22,10 @@ import { openWorkspaceDatabase } from "~/database/managed";
 
 import { readResourceView } from "~/database/open";
 import { DatabaseSessionStore } from "~/database/sessions";
-import { databasePath } from "~/layout";
 import type { DomainEvent } from "~/lib/events/source";
 import type { ListedSessionStore } from "~/lib/usage/evidence";
 import { listsSessions } from "~/lib/usage/evidence";
+import { databasePath } from "~/paths";
 import { workspaceStorage } from "~/storage/workspace";
 import type { TestMachine } from "./helpers/records";
 import { testMachine } from "./helpers/records";
@@ -92,7 +92,7 @@ const KINDS: readonly {
         state,
         stores: perScope((workspaceId) => {
           const database = openWorkspaceDatabase({
-            rootDir: state,
+            marblesDir: state,
             workspaceId,
           });
           opened.push(database);
@@ -409,7 +409,7 @@ describe("the sessions of an engine that opens its own database", () => {
   it("owns a write from the call, though the database is still to open", async () => {
     const state = temporaryDirectory("marbles-sessions-owned-");
     const database = openWorkspaceDatabase({
-      rootDir: state,
+      marblesDir: state,
       workspaceId: "ws",
     });
     opened.push(database);
@@ -434,7 +434,7 @@ describe("the sessions of an engine that opens its own database", () => {
   it("keeps the handle for a session written after its records close, and closes it with the rest", async () => {
     const state = temporaryDirectory("marbles-sessions-order-");
     const database = openWorkspaceDatabase({
-      rootDir: state,
+      marblesDir: state,
       workspaceId: "ws",
     });
     await database.records.taskStore.list();
@@ -452,7 +452,7 @@ describe("the sessions of an engine that opens its own database", () => {
   it("forwards pushdown query methods (listActiveMessages, getMessages, listMessagesPage) on ManagedSessionStore", async () => {
     const state = temporaryDirectory("marbles-sessions-pushdown-");
     const database = openWorkspaceDatabase({
-      rootDir: state,
+      marblesDir: state,
       workspaceId: "ws",
     });
     opened.push(database);
@@ -502,9 +502,9 @@ describe("an engine Marbles creates over a workspace's state", () => {
       engine: createEngine({
         catalog: new Catalog(),
         dataDir: workspace.dir,
+        marblesDir: stateRoot,
         print: () => undefined,
         root: workspace.root,
-        rootDir: stateRoot,
         workspaceId: workspace.id,
       }),
       workspace,
@@ -565,6 +565,7 @@ describe("a program hosting a workspace itself", () => {
     mkdirSync(workspace);
     writeFileSync(join(workspace, "marbles.ts"), "");
     const state = join(root, "state");
+    const workspacesDir = join(root, "workspaces");
     const script = join(root, "host.ts");
     const src = resolve("src");
     const agentsSessions = fileURLToPath(
@@ -577,11 +578,12 @@ import { hostWorkspace } from ${JSON.stringify(join(src, "workspace/host.ts"))};
 let sessions;
 const host = await hostWorkspace({
   artifacts: ${JSON.stringify(join(root, "artifacts"))},
+  marblesDir: ${JSON.stringify(state)},
   prepare: (engine) => {
     sessions = engine.sessions;
   },
   source: ${JSON.stringify(join(workspace, "marbles.ts"))},
-  rootDir: ${JSON.stringify(state)},
+  workspacesDir: ${JSON.stringify(workspacesDir)},
 });
 const written = new Sessions({ store: sessions });
 await written.createSession({ id: "hosted" });
@@ -595,7 +597,7 @@ await host.close();
       timeout: 60_000,
     });
     expect(hosted.status, hosted.stderr).toBe(0);
-    const { dir, id } = workspaceStorage(state, workspace);
+    const { dir, id } = workspaceStorage(workspacesDir, workspace);
     return readResourceView(
       state,
       async (view) => {

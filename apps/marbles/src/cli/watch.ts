@@ -16,14 +16,14 @@ import {
 const QUEUED_POLL_MS = 250;
 
 async function queuedEnd(
-  rootDir: string,
+  marblesDir: string,
   runId: string,
   signal: AbortSignal | undefined,
   queued: () => void
 ): Promise<EndRecord | undefined> {
   let told = false;
   for (;;) {
-    const record = await storedRun(rootDir, runId);
+    const record = await storedRun(marblesDir, runId);
     if (
       record?.status === "queued" &&
       record.owner !== undefined &&
@@ -35,7 +35,7 @@ async function queuedEnd(
     }
     const holding = holdingOf(record);
     if (holding.kind === "settled") {
-      return hasRunOutput(rootDir, runId) ? undefined : holding.end;
+      return hasRunOutput(marblesDir, runId) ? undefined : holding.end;
     }
     if (record?.status !== "queued") {
       return;
@@ -49,7 +49,7 @@ async function queuedEnd(
 }
 
 export async function watchRun(
-  rootDir: string,
+  marblesDir: string,
   runId: string,
   {
     write,
@@ -64,7 +64,7 @@ export async function watchRun(
     write(`${text}\n`);
     newline = true;
   };
-  const ended = await queuedEnd(rootDir, runId, signal, () =>
+  const ended = await queuedEnd(marblesDir, runId, signal, () =>
     line(`[run] ${runId} waits in its queue`)
   );
   if (ended !== undefined) {
@@ -75,10 +75,10 @@ export async function watchRun(
     return ended.status;
   }
   for await (const record of readRunOutput(
-    rootDir,
+    marblesDir,
     runId,
     signal,
-    databaseRunHolder(rootDir, runId)
+    databaseRunHolder(marblesDir, runId)
   )) {
     if (record.type === "start") {
       line(`[run] ${runId} ${record.name} running`);

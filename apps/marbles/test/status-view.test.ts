@@ -13,8 +13,8 @@ import { createStatusView } from "~/tui/views/status";
 function report(orphaned = false): StatusReport {
   return {
     generations: [],
+    marblesDir: "/state",
     process: null,
-    rootDir: "/state",
     workspaces: [
       {
         alive: true,
@@ -138,7 +138,12 @@ describe("OpenTUI status", () => {
   test("renders an empty state at narrow terminal widths", async () => {
     expect(
       await frame(
-        { generations: [], process: null, rootDir: "/nowhere", workspaces: [] },
+        {
+          generations: [],
+          marblesDir: "/nowhere",
+          process: null,
+          workspaces: [],
+        },
         undefined,
         40
       )

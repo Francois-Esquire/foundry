@@ -409,7 +409,7 @@ describe("resolveWorkspace", () => {
       resolveWorkspace([], {
         cwd: customSub,
         homeDir: fakeHome,
-        rootDir: customStateDir,
+        marblesDir: customStateDir,
       }),
       "custom stateRoot is skipped during upward discovery"
     ).toMatchObject({

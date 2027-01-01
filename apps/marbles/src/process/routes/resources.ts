@@ -22,7 +22,6 @@ import { tasks as taskTable } from "@foundry/tasks/store/tables";
 import { and, eq, sql } from "drizzle-orm";
 import { asBusy } from "~/database/busy";
 import { readExecution } from "~/database/executions";
-import { artifactBlobs } from "~/database/local-artifacts";
 import {
   artifactRecords,
   sandboxRecords,
@@ -46,6 +45,7 @@ import type {
   WorkspaceSummary,
 } from "~/model/connection";
 import { RunNotFoundError } from "~/model/errors";
+import { artifactBlobsPath } from "~/paths";
 import { type CommandHandlers, DaemonCommandError } from "~/process/contract";
 import { DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT } from "~/process/contract-schemas";
 import { RemoteError } from "~/process/protocol";
@@ -479,7 +479,7 @@ export function resourceCommands(
           ? null
           : await asBusy(() =>
               new Artifacts({
-                files: blobFiles(artifactBlobs(artifactsDir, workspaceId)),
+                files: blobFiles(artifactBlobsPath(artifactsDir, workspaceId)),
                 store: new SqliteArtifactStore({
                   database,
                   scope: workspaceId,

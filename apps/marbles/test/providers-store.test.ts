@@ -11,7 +11,6 @@ import {
 } from "~/database/open";
 import { DatabaseProviderStore } from "~/database/providers";
 import { marblesProviderConfigurations } from "~/database/tables";
-import { databasePath } from "~/layout";
 import {
   identityKeyFrom,
   MemoryProviderStore,
@@ -19,6 +18,7 @@ import {
   type ProviderStore,
   type ProvidersFile,
 } from "~/lib/providers/store";
+import { databasePath } from "~/paths";
 import { pi as piPlugin } from "~/providers/pi";
 
 const IDENTITY_KEY = /^[0-9a-f]{64}$/;

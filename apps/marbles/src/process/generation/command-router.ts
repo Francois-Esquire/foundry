@@ -201,8 +201,9 @@ export class CommandRouter {
         ...workspaceReadCommands({
           database: all.database,
           hosted: this.#coordinator.summaries,
+          marblesDir: this.#coordinator.marblesDir,
           registry: all.registry,
-          rootDir: this.#coordinator.rootDir,
+          workspacesDir: this.#coordinator.workspacesDir,
         }),
         ...workspaceLifecycleCommands({
           attach: this.#coordinator.attach,

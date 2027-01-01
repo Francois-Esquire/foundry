@@ -20,7 +20,7 @@ export const watchCommand = defineCommand({
     process.once("SIGINT", interrupt);
     process.once("SIGTERM", interrupt);
     try {
-      const status = await watchRun(resolve(ctx.flags.rootDir), args.runId, {
+      const status = await watchRun(resolve(ctx.flags.marblesDir), args.runId, {
         signal: controller.signal,
         write: ctx.io.stdout,
       });

@@ -1,11 +1,11 @@
 import { chmodSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { holdsLock } from "@foundry/lib/node/file-lock";
 import { isGone } from "@foundry/lib/node/process-identity";
 import { distUrl } from "~/dist-layout";
-import type { Layout } from "~/layout";
+import type { Layout } from "~/paths";
 import {
   Channel,
   type RequestOptions,
@@ -126,11 +126,14 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     } catch {}
   };
   const script = options.generationEntry ?? defaultEntry();
-  mkdirSync(dirname(layout.rootDir), { mode: STORAGE_MODE, recursive: true });
-  mkdirSync(layout.rootDir, { mode: STORAGE_MODE, recursive: true });
-  chmodSync(layout.rootDir, STORAGE_MODE);
-  const priorGenerations = readProcessGenerations(layout.rootDir);
-  const claim = claimProcess(layout.rootDir, {
+  mkdirSync(dirname(layout.marblesDir), {
+    mode: STORAGE_MODE,
+    recursive: true,
+  });
+  mkdirSync(layout.marblesDir, { mode: STORAGE_MODE, recursive: true });
+  chmodSync(layout.marblesDir, STORAGE_MODE);
+  const priorGenerations = readProcessGenerations(layout.marblesDir);
+  const claim = claimProcess(layout.marblesDir, {
     artifacts: layout.artifacts,
     host: "daemon",
     socket: layout.socket,
@@ -170,14 +173,14 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   let startRetryCount = 0;
   let turn: Promise<unknown> = Promise.resolve();
   let ensuring: Promise<GenerationProcess> | undefined;
-  const lockPath = join(layout.rootDir, "locks", "process");
+  const lockPath = layout.lockFile("process");
 
   const hello: HelloResult = {
     artifacts: layout.artifacts,
     pid: process.pid,
     protocol: PROTOCOL,
     startedAt: claim.startedAt,
-    state: layout.rootDir,
+    state: layout.marblesDir,
     version,
   };
 
@@ -228,7 +231,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (holdsLock(lockPath)) {
       return false;
     }
-    safePrint("[marbles] the claim at the root directory is gone; stopping");
+    safePrint("[marbles] the claim at the Marbles directory is gone; stopping");
     close({ claimLost: true }).catch(() => undefined);
     return true;
   };
@@ -240,7 +243,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     try {
       if (!claim.updateGenerations(liveSnapshots())) {
         safePrint(
-          "[marbles] the claim at the root directory is gone; stopping"
+          "[marbles] the claim at the Marbles directory is gone; stopping"
         );
         close({ claimLost: true }).catch(() => undefined);
       }
@@ -339,7 +342,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     nextId += 1;
     const gen = spawnGenerationProcess({
       baseDir: layout.baseDir,
-      cwd: layout.rootDir,
+      cwd: layout.marblesDir,
       id,
       onExit,
       safePrint,

@@ -17,7 +17,6 @@ import type { MarblesDatabase } from "~/database/open";
 import { initializeDatabase, openDatabase } from "~/database/open";
 import { DatabaseSessionStore } from "~/database/sessions";
 import { DatabaseUsageStore } from "~/database/usage";
-import { databasePath } from "~/layout";
 import type { SessionRef } from "~/lib/definitions/types";
 import type { Engine } from "~/lib/engine";
 import type { PriceLookup, TurnSource, UsageFact } from "~/lib/usage";
@@ -35,6 +34,7 @@ import {
 } from "~/lib/usage/evidence";
 import type { UsageStore } from "~/lib/usage/store";
 import { MemoryUsageStore } from "~/lib/usage/store";
+import { databasePath } from "~/paths";
 import { costLabel, tokensLabel } from "~/tui/state/usage-format";
 import { registerSetupStep, SETUP_STEP } from "~/workspace/setup-step";
 import { dashboardSnapshot } from "~/workspace/snapshot";

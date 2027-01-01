@@ -122,7 +122,7 @@ const EXTERNAL_PACKAGES = [
 const PORTABLE_VENDOR_PATH =
   /node_modules[/\\](?:effect|@ai-sdk[/\\]openai-compatible|@ai-sdk[/\\]provider-utils|croner|ignore|fast-check|pure-rand|eventsource-parser)[/\\]/;
 const NODE_VENDOR_PATH = /node_modules[/\\](?!@noble[/\\]hashes[/\\])/;
-const TUI_PATH = /apps[/\\]marbles[/\\]src[/\\](?:components|tui|storage)[/\\]/;
+const TUI_PATH = /apps[/\\]marbles[/\\]src[/\\](?:components|tui)[/\\]/;
 
 const NAMED_ROOT_CHUNKS = new Set(["vendor", "vendor-node"]);
 const NAMED_SUB_CHUNKS = new Set(["tui"]);

@@ -860,7 +860,7 @@ export const broken = monitor("*.md").name("broken").retries(1).do(() => {
 });
 `
     );
-    const host = await hostWorkspace({ artifacts, rootDir: state, source });
+    const host = await hostWorkspace({ artifacts, marblesDir: state, source });
     try {
       await expect(host.roll("broken")).rejects.toThrow("handler exploded");
       const described = await host.describe();

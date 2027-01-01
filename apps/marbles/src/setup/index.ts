@@ -1,4 +1,5 @@
-import { loadSettings, saveSettings, settingsPath } from "~/cli/settings";
+import { loadSettings, saveSettings } from "~/cli/settings";
+import { defaultWorkspacesDir, settingsPath } from "~/paths";
 import { inspectMcpSetup, installMcpTarget } from "~/setup/mcp";
 import {
   applyDetectedProviders,
@@ -21,20 +22,23 @@ import type { SetupDraft } from "~/workspace/templates";
 export async function inspectSetup(
   options: InspectSetupOptions
 ): Promise<SetupSnapshot> {
+  const workspacesDir =
+    options.workspacesDir ?? defaultWorkspacesDir(options.marblesDir);
   const workspace = await inspectWorkspaceSetup({
     config: options.config,
     directory: options.directory,
-    rootDir: options.rootDir,
+    marblesDir: options.marblesDir,
+    workspacesDir,
   });
   const providerWorkspace = workspaceAt(
-    options.rootDir,
+    workspacesDir,
     workspace.workspaceId,
     workspace.root
   );
   const providers = await inspectProviderSetup({
     ...(options.env === undefined ? {} : { env: options.env }),
+    marblesDir: options.marblesDir,
     ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
-    rootDir: options.rootDir,
     workspace: providerWorkspace,
   });
   const mcp = inspectMcpSetup({
@@ -46,13 +50,13 @@ export async function inspectSetup(
     ...(options.homeDir === undefined ? {} : { homeDir: options.homeDir }),
     root: workspace.root,
   });
-  const path = settingsPath(options.rootDir);
+  const path = settingsPath(options.marblesDir);
   const loadedSettings = loadSettings(path);
 
   return {
+    marblesDir: options.marblesDir,
     mcp,
     providers,
-    rootDir: options.rootDir,
     settingsPath: path,
     ...(loadedSettings.problem === undefined
       ? {}
@@ -63,10 +67,10 @@ export async function inspectSetup(
 }
 
 export function recordProviderSetupDismissed(
-  rootDir: string,
+  marblesDir: string,
   offerIds: readonly string[]
 ): void {
-  const path = settingsPath(rootDir);
+  const path = settingsPath(marblesDir);
   const loaded = loadSettings(path);
   const dismissedProviderOffers = [
     ...new Set([
@@ -144,23 +148,25 @@ export async function runNonInteractiveSetup(
   const postScaffold = workspace.created
     ? await inspectSetup(options)
     : initial;
+  const workspacesDir =
+    options.workspacesDir ?? defaultWorkspacesDir(options.marblesDir);
   const providerWorkspace = workspaceAt(
-    options.rootDir,
+    workspacesDir,
     postScaffold.workspace.workspaceId,
     postScaffold.workspace.root
   );
 
   const providers = await applyDetectedProviders({
     ...(options.env === undefined ? {} : { env: options.env }),
+    marblesDir: options.marblesDir,
     ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
-    rootDir: options.rootDir,
     scope: providerScope,
     workspace: providerWorkspace,
   });
 
   if (providers.added.length === 0 && !postScaffold.providers.setupComplete) {
     try {
-      recordProviderSetupDismissed(options.rootDir, []);
+      recordProviderSetupDismissed(options.marblesDir, []);
     } catch {
       // Non-fatal if settings file is unreadable; surfaced via snapshot.settingsProblem.
     }

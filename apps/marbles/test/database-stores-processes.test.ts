@@ -6,10 +6,9 @@ import { join, resolve } from "node:path";
 import { Artifacts } from "@foundry/artifacts";
 import { blobFiles } from "@foundry/artifacts/node";
 import { afterEach, expect, it } from "vitest";
-import { artifactBlobs } from "~/database/local-artifacts";
 import { initializeDatabase } from "~/database/open";
 import { workspaceStores } from "~/database/stores";
-import { databasePath } from "~/layout";
+import { artifactBlobsPath, databasePath } from "~/paths";
 
 const WRITERS = 2;
 const EACH = 10;
@@ -108,7 +107,7 @@ it("keeps every write of separate processes over one database file, and what the
       .sort();
 
     const manager = new Artifacts({
-      files: blobFiles(artifactBlobs(artifacts, SCOPE)),
+      files: blobFiles(artifactBlobsPath(artifacts, SCOPE)),
       store: stores.artifacts,
     });
     const listed = await manager.list({ limit: 100 });
