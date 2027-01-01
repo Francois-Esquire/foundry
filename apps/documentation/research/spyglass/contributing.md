@@ -1,8 +1,10 @@
 ---
-title: Contributing
-description: Build, test, pack, and release @foundry.sh/spyglass from the Foundry repository, including the WASM engine, browser scanner, and documentation.
-seo:
-  title: Contributing to Spyglass
+title: Contributing to Spyglass
+description: Build, test, pack, and release @foundry.sh/spyglass from Foundry, covering the WASM engine, browser scanner, and documentation.
+sidebar:
+  label: Contributing
+date: 2026-12-05
+lastModified: 2027-01-01
 ---
 
 From the Foundry repository root (using the Bun version in the

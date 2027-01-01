@@ -1,8 +1,10 @@
 ---
-title: Software Factory
+title: Marbles Software Factory
 description: Build a human-supervised software factory in Marbles that carries tasks from intake through worktrees, verification, and PR approvals.
 sidebar:
   label: The factory floor
+date: 2026-11-12
+lastModified: 2027-01-01
 ---
 
 > This factory will not solve your engineering woes. Agents can do

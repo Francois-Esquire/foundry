@@ -1,8 +1,10 @@
 ---
-title: First automation
+title: Marbles Quickstart
 description: Build a pre-push Marbles automation step by step, starting with one step, composing parallel checks, and adding a coding agent review.
 sidebar:
   label: First automation
+date: 2026-11-12
+lastModified: 2027-01-01
 ---
 
 Start with one step, then run lint and tests in parallel. You only need the

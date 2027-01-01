@@ -10,6 +10,11 @@ import { site } from "../site";
   description="Build desktop apps with AI and adapt them to the way your team works. Try an example and see how Works keeps each app in its own sandbox."
   ogImage="/works/cover.png"
   ogImageAlt="Works by Foundry. Software your team can change. An ink drawing of a wooden sandbox with a pail and spade."
+  breadcrumbs={[
+    { href: "/", name: "Home" },
+    { href: "/research/", name: "Research" },
+    { href: "/works/", name: "Works" },
+  ]}
 >
   <article class="wrap works">
     <ProductHeader slug="works" status="In development" intro="Build a desktop app with AI or customize one you already use in Works. Describe what you need in plain language, try the result, and decide what to keep.">
@@ -80,7 +85,7 @@ import { site } from "../site";
     </section>
 
     <section id="participate" aria-labelledby="participate-heading">
-      <img src="/art/envelope.svg" alt="" width="600" height="410" loading="lazy" />
+      <img src="/art/envelope.svg" alt="An ink drawing of a stamped paper envelope." width="600" height="410" loading="lazy" />
       <h2 id="participate-heading">Help us <em>shape Works.</em></h2>
       <p>Works is open source and still in development. Try the early build, or tell us about a task your team keeps doing by hand. What would you put behind a button?</p>
       <div class="actions">

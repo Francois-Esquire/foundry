@@ -1,6 +1,10 @@
 ---
-title: Sessions
+title: Marbles Sessions
 description: Open multi-turn conversations, continue them across runs with session.ref, run inside sandboxes, and inspect live session stats.
+sidebar:
+  label: Sessions
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 A **session** is one conversation with an agent, and a **turn** is one request

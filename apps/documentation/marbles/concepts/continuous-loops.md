@@ -1,8 +1,10 @@
 ---
-title: Continuous loops
+title: Marbles Continuous Loops
 description: Move from running scripts by hand to reactive Marbles pipelines built with tasks, observe, keyed run.enqueue, and bounded loops.
 sidebar:
   label: Continuous loops
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 Running a workflow with `marbles trigger` saves typing, but it still waits on

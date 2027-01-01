@@ -9,6 +9,8 @@ import {
   headline,
   type Note,
   neighborsOf,
+  noteArtwork,
+  noteOgImageAlt,
   noteUrl,
   numberOf,
   publishedNotes,
@@ -32,13 +34,25 @@ interface Props {
 const { note, previous, next } = Astro.props;
 const { title, subtitle, description, illustration, panorama, stage } =
   note.data;
+const artwork = noteArtwork(illustration);
 const { Content, headings } = await render(note);
 const sections = [
   ...headings.filter((h) => h.depth === 2),
   ...(next ? [] : [{ depth: 2, slug: "where-next", text: "Where next" }]),
 ];
 ---
-<SiteLayout title={`${headline(note)} — Field Notes`} description={description} article={note} ogImage={`${noteUrl(note)}cover.png`} ogImageAlt={headline(note)}>
+<SiteLayout
+  title={`${headline(note)} — Foundry`}
+  description={description}
+  article={note}
+  ogImage={`${noteUrl(note)}cover.png`}
+  ogImageAlt={noteOgImageAlt(note)}
+  breadcrumbs={[
+    { href: "/", name: "Home" },
+    { href: "/field-notes/", name: "Field Notes" },
+    { href: noteUrl(note), name: chapterName(note) },
+  ]}
+>
   <article style={tapeVars}>
     <header class:list={["cover",{"panoramic":panorama}]}>
       <div class="wrap">
@@ -47,7 +61,15 @@ const sections = [
           <h1>{title} {subtitle && <em>{subtitle}</em>}</h1>
           <p class="deck">{description}</p>
         </div>
-        {!panorama && <img src={illustration} alt="" />}
+        {!panorama && (
+          <img
+            src={illustration}
+            width={artwork.width}
+            height={artwork.height}
+            alt={artwork.alt}
+            fetchpriority="high"
+          />
+        )}
       </div>
       {panorama && <Panorama src={panorama} />}
     </header>

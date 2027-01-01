@@ -1,6 +1,10 @@
 ---
-title: Models & usage
+title: Marbles Models & Usage
 description: Check model availability with models and read subscription headroom or dollar budgets with usage to route agents dynamically.
+sidebar:
+  label: Models & usage
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 `models` checks what the workspace's configured providers can serve right now.

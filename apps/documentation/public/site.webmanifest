@@ -1,0 +1,21 @@
+{
+  "name": "Foundry Documentation",
+  "short_name": "Foundry Docs",
+  "description": "Local TypeScript workflows with Marbles, portable prompts across coding agents, and Works and Spyglass in Foundry Research.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f4f1ea",
+  "theme_color": "#f4f1ea",
+  "icons": [
+    {
+      "src": "/foundry.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    }
+  ]
+}

@@ -1,8 +1,10 @@
 ---
-title: Quickstart
+title: Spyglass Quickstart
 description: Install @foundry.sh/spyglass, scan a TypeScript workspace via WebAssembly, open the local map viewer, and run your first report or check.
-seo:
-  title: Spyglass Quickstart
+sidebar:
+  label: Quickstart
+date: 2026-12-05
+lastModified: 2027-01-01
 ---
 
 Use the `spyglass` CLI to scan a checkout and open its map. The CLI requires [Bun](https://bun.sh). For a Node.js project, the [library](/research/spyglass/reference/library) provides `scan` and `exportViewer`.

@@ -1,6 +1,8 @@
 ---
 title: Component factory
-description: Build UI components in a worktree, gate them on typecheck, tests, Storybook, visual, accessibility and token checks, then ask a person before shipping.
+description: Build UI components in a worktree, run typecheck, Storybook, visual, accessibility, and token gates, then ask before shipping.
+date: 2026-12-29
+lastModified: 2027-01-01
 ---
 
 The component factory is the [Software Factory](/marbles/use-cases/software-factory)

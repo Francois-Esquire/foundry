@@ -8,7 +8,17 @@ import { site } from "../../site";
 
 const docs = `${site.docs}research/spyglass`;
 ---
-<SiteLayout title="Spyglass — Foundry" description="Explore an interactive map of the packages, files, and imports in a TypeScript workspace.">
+<SiteLayout
+  title="Spyglass — Foundry"
+  description="Explore an interactive map of the packages, files, and imports in a TypeScript workspace."
+  ogImage="/og/spyglass.png"
+  ogImageAlt="Foundry Spyglass — Interactive map of packages, files, and imports in a TypeScript workspace."
+  breadcrumbs={[
+    { href: "/", name: "Home" },
+    { href: "/research/", name: "Research" },
+    { href: "/spyglass/", name: "Spyglass" },
+  ]}
+>
   <article class="wrap product-page">
     <ProductHeader slug="spyglass" intro="See a TypeScript workspace as a chain of islands. Each island is a package. Zoom in to find a file and follow its imports across the map.">
       <a class="button" href="/spyglass/scan/">Scan a public repository <Arrow /></a>

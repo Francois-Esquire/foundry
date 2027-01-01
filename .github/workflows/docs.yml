@@ -1,37 +1,40 @@
-name: Deploy documentation
+name: Verify documentation
 
 on:
   push:
     branches: [main]
+    paths:
+      - apps/documentation/**
+      - packages/assets/**
+      - packages/prompts/**
+      - skills/**
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: github-pages
-  cancel-in-progress: false
+  group: docs-verify-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   HUSKY: "0"
   TURBO_TELEMETRY_DISABLED: "1"
 
 jobs:
-  build:
-    name: Build Pages artifact
-    if: github.ref == 'refs/heads/main'
+  verify:
+    name: Validate, test, and build docs
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     env:
       SPYGLASS_WASM_PROFILE: wasm-dev
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version: '24'
+          node-version: "24"
           package-manager-cache: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
@@ -42,25 +45,7 @@ jobs:
         run: |
           bun run docs:check
           bun run docs:typecheck
+      - name: Test documentation
+        run: bun run --cwd apps/documentation test
       - name: Build documentation
         run: bun run docs:build
-      - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
-        with:
-          path: apps/documentation/dist
-
-  deploy:
-    name: Publish Pages
-    needs: [build]
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5

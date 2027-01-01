@@ -1,6 +1,10 @@
 ---
-title: Approve and deliver
+title: "Software Factory: Approve & Deliver"
 description: Gate software factory delivery on run.ask.approval in the Feed, then push the verified commit and open or update its pull request.
+sidebar:
+  label: Approve and deliver
+date: 2026-11-24
+lastModified: 2027-01-01
 ---
 
 Nothing leaves your machine until a person approves. Delivery is a

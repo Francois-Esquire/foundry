@@ -16,16 +16,16 @@ bun add --global @foundry.sh/marbles
 bun add --dev @foundry.sh/marbles
 ```
 
-See [Installation](https://francois-esquire.github.io/foundry/marbles/get-started/installation.md).
+See [Installation](https://docs.foundry.sh/marbles/get-started/installation.md).
 
 ## Core concepts
 
-- **Steps & Workflows**: Deterministic or agentic units (`step`, `workflow`, `.parallel(...)`) stored as TypeScript modules under `.foundry/marbles/`. [Workflows](https://francois-esquire.github.io/foundry/marbles/core/workflows.md)
-- **Agents & Sessions**: Coding-agent harnesses (Claude Code, Codex, Pi) and hosted models with persistent conversation sessions and quota-aware routing (`usage.share(...)`). [Agents](https://francois-esquire.github.io/foundry/marbles/core/agents.md)
-- **Triggers**: Run definitions on a clock (`schedule`), on file or HTTP changes (`monitor`), reactively from workspace tasks (`observe` + keyed `run.enqueue`), or via `marbles mcp`. [Triggers](https://francois-esquire.github.io/foundry/marbles/core/triggers.md)
-- **Runtime & Approvals**: Durable local state on disk, `durable()` memoization, and human sign-off gates (`await run.ask.approval({ title })`). [Runtime](https://francois-esquire.github.io/foundry/marbles/core/runtime.md)
-- **Prompts**: Portable `prompt` template tag exported from `@foundry.sh/marbles` and rendered across Claude Code, Codex, Pi, and direct API models via `@foundry/prompts`, with reference diagnostics, lint rules, and editor highlighting. [Prompts](https://francois-esquire.github.io/foundry/prompts.md)
-- **Research (Works & Spyglass)**: Local desktop Module harness (`apps/works`) and read-only TypeScript workspace analysis (`@foundry.sh/spyglass`). [Research](https://francois-esquire.github.io/foundry/research.md)
+- **Steps & Workflows**: Deterministic or agentic units (`step`, `workflow`, `.parallel(...)`) stored as TypeScript modules under `.foundry/marbles/`. [Workflows](https://docs.foundry.sh/marbles/core/workflows.md)
+- **Agents & Sessions**: Coding-agent harnesses (Claude Code, Codex, Pi) and hosted models with persistent conversation sessions and quota-aware routing (`usage.share(...)`). [Agents](https://docs.foundry.sh/marbles/core/agents.md)
+- **Triggers**: Run definitions on a clock (`schedule`), on file or HTTP changes (`monitor`), reactively from workspace tasks (`observe` + keyed `run.enqueue`), or via `marbles mcp`. [Triggers](https://docs.foundry.sh/marbles/core/triggers.md)
+- **Runtime & Approvals**: Durable local state on disk, `durable()` memoization, and human sign-off gates (`await run.ask.approval({ title })`). [Runtime](https://docs.foundry.sh/marbles/core/runtime.md)
+- **Prompts**: Portable `prompt` template tag exported from `@foundry.sh/marbles` and rendered across Claude Code, Codex, Pi, and direct API models via `@foundry/prompts`, with reference diagnostics, lint rules, and editor highlighting. [Prompts](https://docs.foundry.sh/prompts.md)
+- **Research (Works & Spyglass)**: Local desktop Module harness (`apps/works`) and read-only TypeScript workspace analysis (`@foundry.sh/spyglass`). [Research](https://docs.foundry.sh/research.md)
 
 ## Common tasks
 
@@ -38,7 +38,7 @@ See [Installation](https://francois-esquire.github.io/foundry/marbles/get-starte
 marbles trigger pre-push
 ```
 
-See [Quickstart](https://francois-esquire.github.io/foundry/marbles/get-started/quickstart.md) and [CLI Reference](https://francois-esquire.github.io/foundry/marbles/reference/cli.md).
+See [Quickstart](https://docs.foundry.sh/marbles/get-started/quickstart.md) and [CLI Reference](https://docs.foundry.sh/marbles/reference/cli.md).
 
 ### Author portable prompts with references
 
@@ -52,7 +52,7 @@ export const reviewer = agent({
 
 Marbles also lets you interpolate `skills.define(...)` and `agent(...)` values directly inside ``prompt`...` `` and renders each reference in the active provider's dialect (Claude Code, Codex, Pi, or direct API models) when a session opens.
 
-See [Prompts](https://francois-esquire.github.io/foundry/prompts.md), [Prompts & skills](https://francois-esquire.github.io/foundry/marbles/core/agents/prompts-and-skills.md), [Editor support](https://francois-esquire.github.io/foundry/prompts/editor.md), and [Linting](https://francois-esquire.github.io/foundry/prompts/lint.md).
+See [Prompts](https://docs.foundry.sh/prompts.md), [Prompts & skills](https://docs.foundry.sh/marbles/core/agents/prompts-and-skills.md), [Editor support](https://docs.foundry.sh/prompts/editor.md), and [Linting](https://docs.foundry.sh/prompts/lint.md).
 
 ### Scan a TypeScript workspace with Spyglass
 
@@ -61,21 +61,21 @@ bun add -g @foundry.sh/spyglass
 spyglass scan /path/to/workspace
 ```
 
-See [Spyglass Quickstart](https://francois-esquire.github.io/foundry/research/spyglass/start-here.md) and [Spyglass CLI](https://francois-esquire.github.io/foundry/research/spyglass/reference/cli.md).
+See [Spyglass Quickstart](https://docs.foundry.sh/research/spyglass/start-here.md) and [Spyglass CLI](https://docs.foundry.sh/research/spyglass/reference/cli.md).
 
 ## Gotchas
 
 - Headless Marbles commands run on Node.js or Bun. The Marbles dashboard and the Spyglass CLI require Bun. In Node.js programs, use the Spyglass library to scan or export a map. For work on Foundry itself, use the Bun version in the [root manifest](https://github.com/Francois-Esquire/foundry/blob/main/package.json).
-- **Provider adapters**: Authenticate each coding-agent CLI (`claude`, `codex`, `pi`) on `PATH` and install only the provider adapters you need. See [Providers](https://francois-esquire.github.io/foundry/marbles/core/agents/providers.md).
+- **Provider adapters**: Authenticate each coding-agent CLI (`claude`, `codex`, `pi`) on `PATH` and install only the provider adapters you need. See [Providers](https://docs.foundry.sh/marbles/core/agents/providers.md).
 - **Works is private research**: Foundry Works runs from a repository checkout (`bun run dev --filter=@foundry/works`) with Microsandbox installed; it is not published to npm.
 
 ## Where to look
 
-- [Marbles](https://francois-esquire.github.io/foundry/marbles.md): Overview, rituals, and use-case blueprints
-- [API Reference](https://francois-esquire.github.io/foundry/marbles/reference/api.md): Full TypeScript authoring API
-- [Security](https://francois-esquire.github.io/foundry/marbles/concepts/security.md) & [Safety and limits](https://francois-esquire.github.io/foundry/marbles/reference/operations/safety.md): Permissions, sandboxing, and operational boundaries
-- [Works](https://francois-esquire.github.io/foundry/research/works.md): Desktop harness architecture and sample Modules
-- [Spyglass](https://francois-esquire.github.io/foundry/research/spyglass.md): Workspace analysis and map viewer
-- [llms.txt](https://francois-esquire.github.io/foundry/llms.txt): Complete page index with one-line summaries
-- [llms-full.txt](https://francois-esquire.github.io/foundry/llms-full.txt): Full Markdown corpus of every page
-- [Agent skills index](https://francois-esquire.github.io/foundry/.well-known/agent-skills/index.json): All standalone Foundry skills published for agent discovery
+- [Marbles](https://docs.foundry.sh/marbles.md): Overview, rituals, and use-case blueprints
+- [API Reference](https://docs.foundry.sh/marbles/reference/api.md): Full TypeScript authoring API
+- [Security](https://docs.foundry.sh/marbles/concepts/security.md) & [Safety and limits](https://docs.foundry.sh/marbles/reference/operations/safety.md): Permissions, sandboxing, and operational boundaries
+- [Works](https://docs.foundry.sh/research/works.md): Desktop harness architecture and sample Modules
+- [Spyglass](https://docs.foundry.sh/research/spyglass.md): Workspace analysis and map viewer
+- [llms.txt](https://docs.foundry.sh/llms.txt): Complete page index with one-line summaries
+- [llms-full.txt](https://docs.foundry.sh/llms-full.txt): Full Markdown corpus of every page
+- [Agent skills index](https://docs.foundry.sh/.well-known/agent-skills/index.json): All standalone Foundry skills published for agent discovery

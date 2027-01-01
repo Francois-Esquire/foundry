@@ -1,6 +1,10 @@
 ---
-title: State
+title: Marbles State & Storage
 description: Inspect the Marbles disk layout under $FOUNDRY_ROOT, the marbles.db registry, run and artifact storage, locks, and restart recovery.
+sidebar:
+  label: State
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 ## Persisted state

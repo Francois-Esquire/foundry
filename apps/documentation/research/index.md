@@ -1,8 +1,10 @@
 ---
 title: Foundry Research
-description: Build sandboxed desktop Modules with Works or map a TypeScript workspace with Spyglass. Find each research project's source, setup guide, and examples.
+description: Build sandboxed desktop Modules with Works or map TypeScript workspaces with Spyglass. Find source, setup guides, and examples.
 sidebar:
   label: Overview
+date: 2026-12-05
+lastModified: 2027-01-01
 ---
 
 Works and Spyglass live alongside [Marbles](/marbles) in the Foundry repository. Run Works from a checkout or install Spyglass from npm.

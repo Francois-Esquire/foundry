@@ -1,6 +1,8 @@
 ---
 title: Skill evolution
-description: Let an agent propose skill changes on a branch, test them against regression and held-out cases, and adopt one only after a person approves it.
+description: Let an agent propose skill edits on a branch, test against regression and held-out cases, and adopt changes only after approval.
+date: 2026-12-29
+lastModified: 2027-01-01
 ---
 
 ## The problem

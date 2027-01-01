@@ -1,6 +1,8 @@
 ---
 title: Codebase stewardship
 description: Measure dead code, type errors, outdated packages and boundaries each week, compare with the last run, and file bounded maintenance tasks.
+date: 2026-12-29
+lastModified: 2027-01-01
 ---
 
 Codebase stewardship is a weekly measurement with a short memory. Your own

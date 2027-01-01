@@ -85,6 +85,16 @@ const researchProjects = [
 ];
 
 const agentSurfaces = [
+  ...(config.discovery?.mcp
+    ? [
+        {
+          description:
+            "Streamable HTTP MCP server for searching and reading the docs",
+          href: "/mcp",
+          label: "/mcp",
+        },
+      ]
+    : []),
   {
     description: "Structured index of every page with one-line summaries",
     href: "/llms.txt",
@@ -143,8 +153,9 @@ const textLink =
       Tools that come apart. On purpose.
     </h1>
     <p class="mt-6 max-w-2xl text-lg text-muted-foreground leading-relaxed">
-      Write local TypeScript workflows with Marbles. Use portable prompts across
-      coding agents, or explore the Works and Spyglass projects in Foundry Research.
+      Foundry is an MIT-licensed, local-first TypeScript toolkit for AI coding
+      agents. Build workflows with Marbles, share portable prompts across
+      providers, and explore Works and Spyglass in Foundry Research.
     </p>
     <div class="mt-8 flex flex-wrap gap-3">
       <a class={primary} href={withBase("/marbles/get-started/quickstart")}>Start with Marbles</a>

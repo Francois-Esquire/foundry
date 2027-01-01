@@ -23,6 +23,7 @@
     "docs:build": "turbo run docs:build --filter=@foundry/docs",
     "docs:check": "turbo run docs:check --filter=@foundry/docs",
     "docs:dev": "turbo run docs:dev --filter=@foundry/docs",
+    "docs:stamp-dates": "bun run scripts/stamp-docs-dates.ts",
     "docs:typecheck": "turbo run typecheck --filter=@foundry/docs",
     "env:check": "varlock load --agent",
     "env:run": "varlock run --",

@@ -1,6 +1,8 @@
 ---
 title: Test and improve skills
 description: Test handwritten and agent-written skills against concrete review fixtures, capture the tested skill version, and iterate from failures.
+date: 2026-11-12
+lastModified: 2027-01-01
 ---
 
 Handwritten and agent-written skills need the same evidence. Test whether a

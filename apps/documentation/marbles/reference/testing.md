@@ -1,6 +1,10 @@
 ---
-title: Testing
+title: Testing Marbles Workflows
 description: Validate Marbles modules statically with marbles list and unit-test steps, workflows, and catalog exports in Vitest with in-memory stores.
+sidebar:
+  label: Testing
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 You can verify Marbles automations without touching production branches or

@@ -4,12 +4,43 @@ import ExplodedStack from "../components/exploded-stack.astro";
 import Harnesses from "../components/harnesses.astro";
 import ModuleCabinet from "../components/module-cabinet.astro";
 import SiteLayout from "../layouts/site-layout.astro";
-import { marblesLibraries } from "../libraries";
+import { allLibraries, marblesLibraries } from "../libraries";
 import { site } from "../site";
 
 const packages = `${site.repository}/tree/main/packages`;
+const origin = Astro.site
+  ? Astro.site.toString().replace(/\/$/, "")
+  : "https://foundry.sh";
+const listedLibraries = allLibraries.filter(
+  ({ inMarbles, path }) => inMarbles || path === "modules"
+);
+const librariesItemList = {
+  "@id": `${origin}/tools/#libraries`,
+  "@type": "ItemList",
+  itemListElement: listedLibraries.map((lib, index) => ({
+    "@type": "ListItem",
+    description: lib.description,
+    name: `${lib.name} — ${lib.title}`,
+    position: index + 1,
+    url: `${origin}/tools/#package-${lib.path}`,
+  })),
+  name: "Foundry TypeScript Libraries",
+  numberOfItems: listedLibraries.length,
+};
 ---
-<SiteLayout title="Tools and libraries — Foundry" description="Take Marbles apart. Explore the TypeScript libraries and coding harnesses that run workflows, connect agents, and keep track of the work.">
+<SiteLayout
+  title="Tools and libraries — Foundry"
+  description="Take Marbles apart. Explore the TypeScript libraries and coding harnesses that run workflows, connect agents, and keep track of the work."
+  ogImage="/og/tools.png"
+  ogImageAlt="Foundry Tools and libraries — The TypeScript libraries and supported coding harnesses behind Marbles and Works."
+  breadcrumbs={[
+    { href: "/", name: "Home" },
+    { href: "/tools/", name: "Tools & libraries" },
+  ]}
+  pageType="CollectionPage"
+  mainEntityId={`${origin}/tools/#libraries`}
+  jsonLd={[librariesItemList]}
+>
   <article class="wrap product-page">
     <header class="product-heading">
       <div>
@@ -22,7 +53,7 @@ const packages = `${site.repository}/tree/main/packages`;
           <a href={packages} class="text-link">Browse the source <Arrow /></a>
         </div>
       </div>
-      <img src="/art/blocks.svg" alt="" width="960" height="640" />
+      <img src="/art/blocks.svg" alt="An ink drawing of stacked wooden toy building blocks." width="960" height="640" />
     </header>
 
     <section id="libraries" aria-labelledby="inside-heading">

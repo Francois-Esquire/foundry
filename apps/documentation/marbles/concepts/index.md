@@ -1,8 +1,10 @@
 ---
-title: Ethos
+title: Marbles Ethos
 description: Turn the routines you repeat with a coding agent into named Marbles workflows you can run by hand, on workspace events, or through MCP.
 sidebar:
   label: Ethos
+date: 2026-11-24
+lastModified: 2027-01-01
 ---
 
 Most developers already run multi-agent workflows by hand. You implement a

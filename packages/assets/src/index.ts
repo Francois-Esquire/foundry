@@ -9,6 +9,7 @@ export type AssetFiles = Readonly<Record<string, Asset>>;
 
 export const icons = {
   "apple-touch-icon.png": "brand/apple-touch-icon.png",
+  "favicon.ico": "brand/favicon.ico",
   "favicon.svg": "brand/favicon.svg",
 } as const satisfies AssetFiles;
 

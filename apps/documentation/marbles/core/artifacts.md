@@ -1,6 +1,10 @@
 ---
-title: Artifacts
+title: Marbles Artifacts
 description: Declare, write, and read named Marbles outputs that persist across runs, temporary Git worktrees, and sandbox containers.
+sidebar:
+  label: Artifacts
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 An `artifact` is a named output that keeps its files and their history, backed by

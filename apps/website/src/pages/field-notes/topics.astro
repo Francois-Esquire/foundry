@@ -1,32 +1,51 @@
 ---
 import Guide from "../../components/notes/guide.astro";
-import { chapterName, noteUrl, numberOf, publishedNotes } from "../../notes";
+import {
+  chapterName,
+  noteUrl,
+  numberOf,
+  publishedNotes,
+  ranchWords,
+} from "../../notes";
 
 const notes = await publishedNotes();
 const topics = Array.from(
   new Set(notes.flatMap((entry) => entry.data.topics))
 ).sort();
-const words = [
-  [
-    "Chore",
-    "A routine written down as a step, so code runs it the same way every time.",
-  ],
-  ["Whistle", "A skill. One rule an agent loads when the job calls for it."],
-  [
-    "Fence",
-    "What an agent can touch. Its tools, its checkout and its sandbox.",
-  ],
-  ["Bell", "What starts a run. A clock, a changed file or a new task."],
-  [
-    "Rounds",
-    "The checks that run on a schedule, whether or not you are there.",
-  ],
-  ["Gate", "An approval. Only a person opens it."],
-  ["Herd", "Several agents working at the same time."],
-  ["Trough", "The budget. How much model use is left before you stop."],
-];
+const origin = Astro.site
+  ? Astro.site.toString().replace(/\/$/, "")
+  : "https://foundry.sh";
+
+const glossaryJsonLd = {
+  "@id": `${origin}/field-notes/topics/#ranch-words`,
+  "@type": "DefinedTermSet",
+  description:
+    "Plain vocabulary used across Foundry Field Notes to describe Marbles workflow primitives.",
+  hasDefinedTerm: ranchWords.map(([word, meaning]) => ({
+    "@type": "DefinedTerm",
+    description: meaning,
+    inDefinedTermSet: `${origin}/field-notes/topics/#ranch-words`,
+    name: word,
+  })),
+  name: "Foundry Field Notes — Ranch Words",
+  url: `${origin}/field-notes/topics/#ranch-words`,
+};
 ---
-<Guide>
+<Guide
+  title="Index & Ranch Words — Field Notes — Foundry"
+  description="Index of Foundry Field Notes: every engineering habit, the Ranch Words glossary of Marbles concepts, and all fourteen chapters organized by topic."
+  lead="Every engineering habit, Ranch word, and topic from Field Notes, gathered in one reference index."
+  headingLead="Topics &"
+  headingAccent="index"
+  ogImage="/og/field-notes-topics.png"
+  ogImageAlt="Field Notes index — Foundry. Engineering habits, Ranch Words glossary, and topic index for local coding-agent workflows."
+  breadcrumbs={[
+    { href: "/", name: "Home" },
+    { href: "/field-notes/", name: "Field Notes" },
+    { href: "/field-notes/topics/", name: "Index" },
+  ]}
+  jsonLd={[glossaryJsonLd]}
+>
   <section id="the-practice" class="margin-index">
     <h2>The practice</h2>
     <p>Each note carries one engineering habit that keeps the work good. Read them on their own and you have the whole argument.</p>
@@ -42,7 +61,7 @@ const words = [
   <h2 id="ranch-words">Ranch words</h2>
   <p>The twelve handbook notes use these words for Marbles parts. Other work leaves them out.</p>
   <dl class="topics">
-    {words.map(([word, meaning])=>(
+    {ranchWords.map(([word, meaning])=>(
       <div>
         <dt>{word}</dt>
         <dd>{meaning}</dd>

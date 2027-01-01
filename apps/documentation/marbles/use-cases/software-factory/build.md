@@ -1,6 +1,10 @@
 ---
-title: Plan and build
+title: "Software Factory: Plan and Build"
 description: Give an agent a task and a Git worktree to plan and implement the change, then pass the resulting commit to the verification workflow.
+sidebar:
+  label: Plan and build
+date: 2026-11-24
+lastModified: 2027-01-01
 ---
 
 The build stage gives each task its own branch, `factory/<task id>`, and

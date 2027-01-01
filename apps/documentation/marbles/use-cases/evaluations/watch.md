@@ -1,6 +1,10 @@
 ---
-title: Run checks when files change
-description: Trigger a Marbles skill evaluation automatically with a file monitor when SKILL.md changes while keeping observations and results distinct.
+title: Watch Skills for Regressions
+description: Trigger a Marbles skill evaluation via a file monitor when SKILL.md changes while keeping observations and results separate.
+sidebar:
+  label: Run checks when files change
+date: 2026-11-12
+lastModified: 2027-01-01
 ---
 
 After the [manual skill check](/marbles/use-cases/evaluations/skills) works,

@@ -1,8 +1,10 @@
 ---
-title: Contributing
+title: Contributing to Marbles
 description: Build, test, and package Marbles from the Foundry repository, understand source ownership, and maintain skills and documentation.
-seo:
-  title: Contributing to Marbles
+sidebar:
+  label: Contributing
+date: 2026-11-12
+lastModified: 2027-01-01
 ---
 
 From the Foundry repository root:
@@ -179,8 +181,7 @@ for behavior checks. Do not publish test pull requests to validate a guide.
 
 CI publishes the built site to GitHub Pages after a successful documentation
 build on `main`. Pull requests only validate and build. The site lives at
-`https://francois-esquire.github.io/foundry/`, so local previews also use the
-`/foundry` deployment base.
+`https://docs.foundry.sh/`.
 
 The authored first-release introduction lives in `first-release.md`. It is kept
 separate from the generated package changelog so regeneration cannot overwrite

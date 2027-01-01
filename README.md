@@ -10,7 +10,7 @@
 
 <br />
 
-**[Website](https://foundry.sh)** · **[Docs](https://francois-esquire.github.io/foundry/)** · **[Field Notes](https://foundry.sh/field-notes/)** · **[Agent Skills](skills/README.md)** · **[Contributing](CONTRIBUTING.md)**
+**[Website](https://foundry.sh)** · **[Docs](https://docs.foundry.sh/)** · **[Field Notes](https://foundry.sh/field-notes/)** · **[Agent Skills](skills/README.md)** · **[Contributing](CONTRIBUTING.md)**
 
 <br />
 
@@ -28,11 +28,11 @@ Foundry is a monorepo of MIT-licensed TypeScript libraries (`packages/*`) and th
 
 | Project | What it does | Links |
 | --- | --- | --- |
-| [**Marbles**](apps/marbles/README.md) | Local TypeScript runtime, daemon, terminal Control Room, onboarding/diagnosis Wizard, and MCP server for autonomous workflows and coding agents (`@foundry.sh/marbles`). | [README](apps/marbles/README.md) · [Walkthrough](https://foundry.sh/marbles/#walkthrough) · [Primitives](https://francois-esquire.github.io/foundry/marbles/primitives) · [Solutions](https://francois-esquire.github.io/foundry/marbles/use-cases) |
-| [**Portable Prompts**](packages/prompts/README.md) | Write `$skill`, `@file`, and `@"agent (agent)"` references once with the `prompt` tag and render natively for Claude Code, Codex, and Pi. | [Docs](https://francois-esquire.github.io/foundry/prompts) · [Lint rules](tooling/linting/README.md) · [VS Code extension](tooling/vscode-extension/README.md) |
-| [**Spyglass**](apps/spyglass/README.md) | Fast Rust + TypeScript dependency mapper for exploring imports and package boundaries across a workspace (`@foundry.sh/spyglass`). | [README](apps/spyglass/README.md) · [Docs](https://francois-esquire.github.io/foundry/research/spyglass/start-here) · [Web scanner](https://foundry.sh/spyglass/scan/) |
-| [**Works**](apps/works/README.md) | *Research* — Electron desktop harness for running sandboxed, artifact-backed Modules (`Documents`, `Sheets`, `Agentic Kit`). | [README](apps/works/README.md) · [Docs](https://francois-esquire.github.io/foundry/research/works) · [Architecture](https://francois-esquire.github.io/foundry/research/works/architecture) |
-| [**Skills & Chronicles**](skills/README.md) | 15 standalone engineering skills plus the [Chronicles](plugins/chronicles/README.md) Claude Code & Codex plugin for gated Charter → Implementation workflows. | [Skills](skills/README.md) · [Chronicles](plugins/chronicles/README.md) · [`llms.txt`](https://francois-esquire.github.io/foundry/llms.txt) |
+| [**Marbles**](apps/marbles/README.md) | Local TypeScript runtime, daemon, terminal Control Room, onboarding/diagnosis Wizard, and MCP server for autonomous workflows and coding agents (`@foundry.sh/marbles`). | [README](apps/marbles/README.md) · [Walkthrough](https://foundry.sh/marbles/#walkthrough) · [Primitives](https://docs.foundry.sh/marbles/primitives) · [Solutions](https://docs.foundry.sh/marbles/use-cases) |
+| [**Portable Prompts**](packages/prompts/README.md) | Write `$skill`, `@file`, and `@"agent (agent)"` references once with the `prompt` tag and render natively for Claude Code, Codex, and Pi. | [Docs](https://docs.foundry.sh/prompts) · [Lint rules](tooling/linting/README.md) · [VS Code extension](tooling/vscode-extension/README.md) |
+| [**Spyglass**](apps/spyglass/README.md) | Fast Rust + TypeScript dependency mapper for exploring imports and package boundaries across a workspace (`@foundry.sh/spyglass`). | [README](apps/spyglass/README.md) · [Docs](https://docs.foundry.sh/research/spyglass/start-here) · [Web scanner](https://foundry.sh/spyglass/scan/) |
+| [**Works**](apps/works/README.md) | *Research* — Electron desktop harness for running sandboxed, artifact-backed Modules (`Documents`, `Sheets`, `Agentic Kit`). | [README](apps/works/README.md) · [Docs](https://docs.foundry.sh/research/works) · [Architecture](https://docs.foundry.sh/research/works/architecture) |
+| [**Skills & Chronicles**](skills/README.md) | 15 standalone engineering skills plus the [Chronicles](plugins/chronicles/README.md) Claude Code & Codex plugin for gated Charter → Implementation workflows. | [Skills](skills/README.md) · [Chronicles](plugins/chronicles/README.md) · [`llms.txt`](https://docs.foundry.sh/llms.txt) |
 
 ---
 
@@ -46,7 +46,7 @@ marbles                  # First-run onboarding wizard (works with no API key)
 marbles skill install    # Installs the version-matched Marbles skill offline
 ```
 
-Explore what you can assemble from Marbles' primitives in the [interactive walkthrough](https://foundry.sh/marbles/#walkthrough), the [seven Solutions](https://francois-esquire.github.io/foundry/marbles/use-cases) (Software Factory, Component Factory, Evaluation Pipelines, Skill Evolution, Codebase Stewardship, Research Pipelines, Knowledge Maintenance), and [Field Notes](https://foundry.sh/field-notes/).
+Explore what you can assemble from Marbles' primitives in the [interactive walkthrough](https://foundry.sh/marbles/#walkthrough), the [seven Solutions](https://docs.foundry.sh/marbles/use-cases) (Software Factory, Component Factory, Evaluation Pipelines, Skill Evolution, Codebase Stewardship, Research Pipelines, Knowledge Maintenance), and [Field Notes](https://foundry.sh/field-notes/).
 
 **Map a TypeScript workspace with Spyglass:**
 
@@ -121,7 +121,7 @@ apps/
   marbles/         CLI, daemon, Control Room TUI, Wizard, and MCP server (@foundry.sh/marbles)
   spyglass/        Workspace analysis CLI, library, and map viewer (@foundry.sh/spyglass)
   works/           Research: Electron desktop harness for sandboxed Modules (@foundry/works)
-  documentation/   Documentation site (francois-esquire.github.io/foundry)
+  documentation/   Documentation site (docs.foundry.sh)
   website/         Marketing site & Field Notes (foundry.sh)
 packages/          16 shared TypeScript libraries (Domains, Tools & Engines, Primitives)
 modules/           Works Modules: agentic-kit, documents, sheets

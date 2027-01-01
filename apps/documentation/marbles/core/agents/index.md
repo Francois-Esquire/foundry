@@ -1,8 +1,10 @@
 ---
-title: Agents
+title: Marbles Agents
 description: Declare static or dynamic Marbles agents, pair prompts with skills and MCP servers, return structured output, and reroute with extend().
 sidebar:
   label: Overview
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 An `agent` pairs instructions (`prompt`) with capabilities (`skills` and `mcp`

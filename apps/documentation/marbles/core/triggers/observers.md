@@ -1,6 +1,10 @@
 ---
-title: Observers
-description: Use Marbles observers to respond to committed workspace events, including changes to tasks, runs, workflows, agents, artifacts, and sandboxes.
+title: Marbles Observers
+description: Use Marbles observers to react to committed workspace events across tasks, runs, workflows, agents, artifacts, and sandboxes.
+sidebar:
+  label: Observers
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 `observe(source, handler, options?)` subscribes to committed events emitted by a

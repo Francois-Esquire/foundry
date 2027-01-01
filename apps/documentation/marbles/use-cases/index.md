@@ -1,8 +1,10 @@
 ---
-title: Solutions
-description: Complete Marbles systems for software, components, evaluations, skills, codebase upkeep, research, and documentation, plus small recipes to start from.
+title: Marbles Solutions
+description: Complete Marbles systems for software, components, evals, skills, codebase upkeep, research, and docs, plus starter recipes.
 sidebar:
   label: Overview
+date: 2026-11-24
+lastModified: 2027-01-01
 ---
 
 Each solution is a working system built from the

@@ -1,6 +1,10 @@
 ---
-title: Keep tokens in sync
+title: Sync Design Tokens with Marbles
 description: Schedule a Marbles workflow to watch a Figma library, read updated color styles, and have an agent open a pull request for design tokens.
+sidebar:
+  label: Keep tokens in sync
+date: 2026-11-12
+lastModified: 2027-01-01
 ---
 
 A design system lives in two places: the Figma library designers publish, and

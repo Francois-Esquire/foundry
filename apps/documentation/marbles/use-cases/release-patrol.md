@@ -1,6 +1,8 @@
 ---
 title: Release patrol
 description: Poll upstream releases with an HTTP monitor, route changelog assessment across agents by remaining usage quota, and file upgrade tasks.
+date: 2026-11-24
+lastModified: 2027-01-01
 ---
 
 Someone on the team reads the Bun changelog every few weeks, usually after

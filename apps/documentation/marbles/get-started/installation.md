@@ -1,8 +1,10 @@
 ---
-title: Setup
+title: Marbles Setup
 description: Install the Marbles CLI, create a workspace entry in .foundry/marbles/index.ts, connect a model provider, and install the Marbles skill.
 sidebar:
   label: Setup
+date: 2026-11-12
+lastModified: 2027-01-01
 ---
 
 Headless Marbles commands run on Node.js or Bun on macOS and Linux. The terminal dashboard requires Bun. See the [package manifest](https://github.com/Francois-Esquire/foundry/blob/main/apps/marbles/package.json) for supported runtime versions.

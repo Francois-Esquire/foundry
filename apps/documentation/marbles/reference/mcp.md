@@ -1,6 +1,10 @@
 ---
-title: MCP server
+title: Marbles MCP Server
 description: Drive a hosted Marbles workspace over STDIO with marbles mcp to inspect tasks, enqueue workflows, dispatch agents, and track run status.
+sidebar:
+  label: MCP server
+date: 2026-11-12
+lastModified: 2027-01-01
 ---
 
 The Marbles MCP server is a thin stdio client for a running Marbles daemon. It

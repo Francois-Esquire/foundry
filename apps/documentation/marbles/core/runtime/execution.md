@@ -1,6 +1,10 @@
 ---
-title: Run controls
+title: Marbles Run Controls
 description: Run commands, invoke or enqueue definitions, stream output, inspect history, and read active run metadata with run.
+sidebar:
+  label: Run controls
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 `run` is the ambient handle for the current execution and for querying the

@@ -1,8 +1,10 @@
 ---
-title: Runtime
-description: Use the Marbles runtime to pause a step for human input, keep results across retries, fail a step without retrying, and post progress to the Feed.
+title: Marbles Runtime
+description: Use the Marbles runtime to pause for human input, memoize results across retries, bail out early, and post progress to the Feed.
 sidebar:
   label: Overview
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 Marbles callbacks receive only their own data, with no `ctx` parameter to

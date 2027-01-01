@@ -26,13 +26,13 @@ A bell is whatever starts a run. Marbles has three kinds, and the skill is in ma
 
 <Bell />
 
-A **[schedule](https://francois-esquire.github.io/foundry/marbles/core/triggers/schedules)** suits anything you want at a regular time, such as the morning check. A **[monitor](https://francois-esquire.github.io/foundry/marbles/core/triggers/monitors)** suits files and URLs that change on their own timetable. An **[observer](https://francois-esquire.github.io/foundry/marbles/core/triggers/observers)** suits events inside Marbles, such as a task being filed or a run finishing.
+A **[schedule](https://docs.foundry.sh/marbles/core/triggers/schedules)** suits anything you want at a regular time, such as the morning check. A **[monitor](https://docs.foundry.sh/marbles/core/triggers/monitors)** suits files and URLs that change on their own timetable. An **[observer](https://docs.foundry.sh/marbles/core/triggers/observers)** suits events inside Marbles, such as a task being filed or a run finishing.
 
 The schedule here is the first of your rounds. Every morning at nine, `check` from [Chores](/field-notes/chores/) runs whether or not you are at your desk.
 
 ## File a task with its criteria
 
-A run starts and ends. Work outlives it. Marbles keeps that longer-lived record in **[tasks](https://francois-esquire.github.io/foundry/marbles/core/tasks)**, and from here on a task is how work arrives on the ranch.
+A run starts and ends. Work outlives it. Marbles keeps that longer-lived record in **[tasks](https://docs.foundry.sh/marbles/core/tasks)**, and from here on a task is how work arrives on the ranch.
 
 Save this beside `checks.ts` as `.foundry/marbles/bell.ts`.
 
@@ -68,4 +68,4 @@ Match how often a bell rings to how often the thing changes. A monitor on a fold
 
 Keep models off the frequent bells. The monitor in this file runs `check`, which is plain code, so it can look every minute at no cost. Put an agent behind it and a busy afternoon of saving files becomes a busy afternoon of model calls.
 
-For the full pattern of tasks, observers and automatic dispatch, read [Make it automatic](https://francois-esquire.github.io/foundry/marbles/get-started/outer-loop) in the docs.
+For the full pattern of tasks, observers and automatic dispatch, read [Make it automatic](https://docs.foundry.sh/marbles/get-started/outer-loop) in the docs.

@@ -1,6 +1,10 @@
 ---
-title: Verify in parallel
+title: "Software Factory: Parallel Verify"
 description: Run the tests and an agent review of the exact commit side by side, keep the evidence, and decide what happens next.
+sidebar:
+  label: Verify in parallel
+date: 2026-11-24
+lastModified: 2027-01-01
 ---
 
 Verification checks the exact commit the build produced. Tests and review

@@ -43,7 +43,7 @@ A ranch needs looking at even when nothing is wrong. Rounds are checks on a sche
 
 <Snippet source={source} download="upkeep.ts" />
 
-Save it as `.foundry/marbles/upkeep.ts`. `outdated` runs every Monday at ten, saves the list of stale dependencies as an **[artifact](https://francois-esquire.github.io/foundry/marbles/core/artifacts)** and posts it to the **[Feed](https://francois-esquire.github.io/foundry/marbles/core/runtime/feed)**. `in-flight` runs every morning at nine and posts what the ranch has started and not finished, with a count of the tasks tagged `needs-owner`.
+Save it as `.foundry/marbles/upkeep.ts`. `outdated` runs every Monday at ten, saves the list of stale dependencies as an **[artifact](https://docs.foundry.sh/marbles/core/artifacts)** and posts it to the **[Feed](https://docs.foundry.sh/marbles/core/runtime/feed)**. `in-flight` runs every morning at nine and posts what the ranch has started and not finished, with a count of the tasks tagged `needs-owner`.
 
 Neither calls a model. Try them now.
 

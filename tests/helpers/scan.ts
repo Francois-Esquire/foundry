@@ -80,7 +80,7 @@ export function readManifest(packageDir: string): PackageManifest {
 }
 
 const ASSET_FILE =
-  /^\.\/(?:brand\/[\w-]+\.(?:svg|png)|fonts\/book\.css|fonts\/(?:inter|ibm-plex)\/[\w-]+\.(?:woff2|txt|md)|screenshots\/prompts\/[\w-]+\.png|examples\/marbles\/(?:[\w-]+\/)*[\w-]+\.ts)$/;
+  /^\.\/(?:brand\/[\w-]+\.(?:svg|png|ico)|fonts\/book\.css|fonts\/(?:inter|ibm-plex|libre-baskerville)\/[\w-]+\.(?:woff2|txt|md)|screenshots\/prompts\/[\w-]+\.png|examples\/marbles\/(?:[\w-]+\/)*[\w-]+\.ts)$/;
 
 export function isAssetFile(
   name: string | undefined,

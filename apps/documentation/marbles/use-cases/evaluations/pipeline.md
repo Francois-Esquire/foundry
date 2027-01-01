@@ -1,8 +1,10 @@
 ---
 title: Evaluation pipelines
-description: Run a versioned evaluation suite on a schedule, score it in code before any model judge, compare it with an approved baseline, and report regressions.
+description: Run a versioned eval suite on a schedule, score in code before any model judge, compare against a baseline, and flag regressions.
 sidebar:
   label: Regression pipeline
+date: 2026-12-29
+lastModified: 2027-01-01
 ---
 
 ## The problem

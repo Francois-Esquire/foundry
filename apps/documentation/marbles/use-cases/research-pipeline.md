@@ -1,6 +1,8 @@
 ---
 title: Research pipelines
-description: Gather sources on a schedule, keep only claims whose quotes re-fetch, draft from verified evidence, and publish a reviewed brief after approval.
+description: Gather sources on a schedule, verify quoted claims by re-fetching, draft from evidence, and publish a reviewed brief on approval.
+date: 2026-12-29
+lastModified: 2027-01-01
 ---
 
 ## The problem

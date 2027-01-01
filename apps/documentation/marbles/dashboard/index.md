@@ -1,8 +1,10 @@
 ---
-title: Dashboard overview
-description: Find runs that need you, launch and inspect Marbles workflows, read the Feed, check usage, and ask the Marbles Wizard from the terminal dashboard.
+title: Marbles Dashboard
+description: Triage runs that need you, launch Marbles workflows, read the Feed, track usage, and ask the Marbles Wizard from the terminal TUI.
 sidebar:
   label: Overview
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 Run `marbles` from your project root to open the interactive terminal app. The

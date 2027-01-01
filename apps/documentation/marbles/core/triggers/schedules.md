@@ -1,6 +1,10 @@
 ---
-title: Schedules
+title: Marbles Schedules
 description: Schedule Marbles steps, workflows, or inline callbacks on recurring intervals and local calendar slots with overlap guarantees.
+sidebar:
+  label: Schedules
+date: 2026-12-04
+lastModified: 2027-01-01
 ---
 
 `schedule` triggers work on a clock, either on an interval (`.every(...)`) or

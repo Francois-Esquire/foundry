@@ -16,7 +16,20 @@ const exercises = await Promise.all(
   })
 );
 ---
-<Guide>
+<Guide
+  title="Things to try — Field Notes — Foundry"
+  description="Fourteen hands-on exercises from Foundry Field Notes: write workflow checks, add skills, run agents in worktrees, set approvals, and run evaluations."
+  lead="One hands-on exercise per chapter. Each adds a working file to your repository and checks it before you move on."
+  headingLead="Things to"
+  headingAccent="try"
+  ogImage="/og/field-notes-try.png"
+  ogImageAlt="Things to try — Foundry Field Notes. Fourteen hands-on exercises for building local coding-agent workflows."
+  breadcrumbs={[
+    { href: "/", name: "Home" },
+    { href: "/field-notes/", name: "Field Notes" },
+    { href: "/field-notes/try/", name: "Things to try" },
+  ]}
+>
   <ol aria-label="Things to try">
     {exercises.map(({entry,href})=>(
       <li>
