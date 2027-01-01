@@ -386,7 +386,7 @@ class Records {
       contentIds: [...this.#contents.values()]
         .filter((content) =>
           Object.values(content.tree).some(
-            (node) => node.type === "file" && node.blobId === id
+            (node) => node.type === "file" && node.blob === id
           )
         )
         .map((content) => content.id),

@@ -1,12 +1,15 @@
 import { join, resolve } from "node:path";
 import { inspect } from "node:util";
+import { blobFiles } from "@foundry/artifacts/node";
+import { pruneOrphanBlobFiles } from "@foundry/artifacts/store/sqlite";
 import { refuseUnnamedWork } from "~/authoring/runtime";
+import { asBusy } from "~/database/busy";
 import type { MarblesDatabase, StoreDatabase } from "~/database/open";
 import { openHostDatabase } from "~/database/open";
 import { WorkspaceRegistry } from "~/database/workspaces";
 import type { Engine } from "~/lib/engine";
 import type { RollResult } from "~/model/connection";
-import { defaultWorkspacesDir } from "~/paths";
+import { artifactBlobsPath, defaultWorkspacesDir } from "~/paths";
 import { isInsideDir } from "~/storage/workspace";
 import type { GenerationHost, StagedWorkspace } from "~/workspace/host";
 import { stageWorkspace } from "~/workspace/host";
@@ -117,6 +120,17 @@ export class HostedWorkspaces {
       options.marblesDir,
       options.daemonOwned === true ? { daemonOwned: true } : undefined
     );
+    try {
+      await asBusy(() =>
+        pruneOrphanBlobFiles({
+          database: database.database,
+          files: blobFiles(artifactBlobsPath(options.artifacts)),
+        })
+      );
+    } catch (error) {
+      database.close();
+      throw error;
+    }
     refuseUnnamedWork();
     return new HostedWorkspaces(options, database);
   }

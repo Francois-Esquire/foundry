@@ -241,13 +241,13 @@ function artifactsFor(
   injected: ArtifactStore | undefined,
   options: CreateEngineOptions
 ): Pick<EngineOptions, "artifacts"> {
-  const { artifacts: dir, workspaceId } = options;
+  const { artifacts: dir } = options;
   if (injected !== undefined) {
     return {
       artifacts: new Artifacts({
         ...(dir === undefined
           ? {}
-          : { files: blobFiles(artifactBlobsPath(dir, workspaceId)) }),
+          : { files: blobFiles(artifactBlobsPath(dir)) }),
         store: injected,
       }),
     };
@@ -259,7 +259,7 @@ function artifactsFor(
     artifacts: new Artifacts({
       ...(dir === undefined
         ? {}
-        : { files: blobFiles(artifactBlobsPath(dir, workspaceId)) }),
+        : { files: blobFiles(artifactBlobsPath(dir)) }),
       store: stores.artifacts,
     }),
   };
@@ -851,9 +851,7 @@ function databaseStoresFor(
         ...(options.artifacts === undefined
           ? {}
           : {
-              blobs: blobFiles(
-                artifactBlobsPath(options.artifacts, options.workspaceId)
-              ),
+              blobs: blobFiles(artifactBlobsPath(options.artifacts)),
             }),
         location: realPath(options.databaseFile),
       });

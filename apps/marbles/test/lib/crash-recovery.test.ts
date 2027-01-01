@@ -1,13 +1,22 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Artifacts } from "@foundry/artifacts";
 import { blobFiles } from "@foundry/artifacts/node";
-import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
+import { SqliteArtifactStore } from "@foundry/artifacts/store/sqlite";
 import { afterEach, expect, it } from "vitest";
+import { initializeDatabase } from "~/database/open";
 import { CrashRecovery } from "~/lib/recovery";
 import { HarnessActivities } from "~/lib/sandbox/activities";
+import { artifactBlobsPath, databasePath } from "~/paths";
+import { HostedWorkspaces } from "~/workspace/hosted";
 import { testEngine } from "../helpers/engine";
 
 const made: string[] = [];
@@ -18,22 +27,80 @@ afterEach(() => {
   }
 });
 
-it("removes, at start, an artifact file no record names", async () => {
+it("keeps other scopes' blobs intact during per-workspace start and prunes only unreferenced blobs across scopes on host open", async () => {
   const dir = mkdtempSync(join(tmpdir(), "crash-artifacts-"));
   made.push(dir);
-  const stray = join(dir, randomUUID());
+  const marblesDir = join(dir, "marbles");
+  const artifactsDir = join(dir, "artifacts");
+  const blobsDir = artifactBlobsPath(artifactsDir);
+  mkdirSync(marblesDir, { recursive: true });
+
+  const opened = await initializeDatabase(databasePath(marblesDir));
+  let alphaBlobPath: string;
+  let betaBlobPath: string;
+  try {
+    const files = blobFiles(blobsDir);
+    const alphaStore = new SqliteArtifactStore({
+      database: opened.database,
+      scope: "ws-alpha",
+    });
+    const betaStore = new SqliteArtifactStore({
+      database: opened.database,
+      scope: "ws-beta",
+    });
+    const alphaArtifacts = new Artifacts({ files, store: alphaStore });
+    const betaArtifacts = new Artifacts({ files, store: betaStore });
+
+    const alpha = await alphaArtifacts.create({
+      entries: { "a.txt": { bytes: "from alpha" } },
+      name: "alpha",
+      type: "text/plain",
+    });
+    const beta = await betaArtifacts.create({
+      entries: { "b.txt": { bytes: "from beta" } },
+      name: "beta",
+      type: "text/plain",
+    });
+    const alphaNode = alpha.content?.tree["a.txt"];
+    const betaNode = beta.content?.tree["b.txt"];
+    if (
+      alphaNode?.type !== "file" ||
+      alphaNode.blob === undefined ||
+      betaNode?.type !== "file" ||
+      betaNode.blob === undefined
+    ) {
+      throw new Error("Expected blob-backed artifact entries");
+    }
+    alphaBlobPath = (await alphaStore.getBlob(alphaNode.blob))?.path ?? "";
+    betaBlobPath = (await betaStore.getBlob(betaNode.blob))?.path ?? "";
+    expect(existsSync(join(blobsDir, alphaBlobPath))).toBe(true);
+    expect(existsSync(join(blobsDir, betaBlobPath))).toBe(true);
+
+    const engine = testEngine({ artifacts: alphaArtifacts });
+    await engine.start();
+    try {
+      expect(existsSync(join(blobsDir, alphaBlobPath))).toBe(true);
+      expect(existsSync(join(blobsDir, betaBlobPath))).toBe(true);
+    } finally {
+      await engine.dispose();
+    }
+  } finally {
+    opened.close();
+  }
+
+  const stray = join(blobsDir, randomUUID());
   writeFileSync(stray, "bytes no record names");
-  const engine = testEngine({
-    artifacts: new Artifacts({
-      files: blobFiles(dir),
-      store: new MemoryArtifactStore(),
-    }),
+
+  const hosted = await HostedWorkspaces.open({
+    artifacts: artifactsDir,
+    marblesDir,
   });
-  await engine.start();
   try {
     expect(existsSync(stray)).toBe(false);
+    expect(existsSync(join(blobsDir, alphaBlobPath))).toBe(true);
+    expect(existsSync(join(blobsDir, betaBlobPath))).toBe(true);
   } finally {
-    await engine.dispose();
+    await hosted.close();
   }
 });
 

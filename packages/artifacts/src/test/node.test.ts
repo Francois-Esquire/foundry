@@ -22,21 +22,24 @@ import {
   ArtifactApplicationError,
   ArtifactNotFoundError,
   Artifacts,
-  type BlobFiles,
   type ContentResolved,
   type EntryInputs,
 } from "@foundry/artifacts";
 import {
   ARTIFACT_CONFLICTS_DIRECTORY,
   type ArtifactDiskConflict,
+  type ArtifactFileChange,
   type ArtifactFileMutation,
   type ArtifactFileSystem,
   type ArtifactFileSystemOptions,
   artifactFileSystem,
+  artifactFileWatcher,
   blobFiles,
   JsonArtifactStore,
+  nodeFileReader,
   projectionMatches,
   stageProjection,
+  trackedArtifactFiles,
 } from "@foundry/artifacts/node";
 import type { ArtifactStore } from "@foundry/artifacts/store";
 import { interceptCommits } from "@foundry/artifacts/testing";
@@ -1461,23 +1464,28 @@ describe("a Content projection", () => {
       ["uploads/valid", goodBytes],
       ["uploads/tampered", tamperedBytes],
     ]);
-    const files: BlobFiles = {
-      async *list() {
-        for (const key of objects.keys()) {
-          yield await Promise.resolve({ path: key });
-        }
-      },
-      publish: () => Promise.reject(new Error("unused")),
-      async *read(key, { start, end }) {
-        const data = objects.get(key);
+    const fileReader = {
+      async *read(
+        locator: string,
+        range?: { readonly end?: number; readonly start?: number }
+      ) {
+        const data = objects.get(locator);
         if (data !== undefined) {
-          yield await Promise.resolve(data.slice(start, end));
+          yield await Promise.resolve(
+            data.slice(range?.start ?? 0, range?.end ?? data.byteLength)
+          );
         }
       },
-      remove: () => Promise.resolve(),
+      stat(locator: string) {
+        const data = objects.get(locator);
+        if (data === undefined) {
+          return Promise.reject(new Error(`Missing external file ${locator}`));
+        }
+        return Promise.resolve({ bytes: data.byteLength });
+      },
     };
     const artifacts = new Artifacts({
-      files,
+      fileReader,
       store: await openStore("memory"),
     });
     const valid = await artifacts.create({
@@ -1486,7 +1494,7 @@ describe("a Content projection", () => {
         "outputs/index.html": {
           bytes: goodBytes.byteLength,
           digest: goodDigest,
-          path: "uploads/valid",
+          file: "uploads/valid",
         },
       },
       freeze: {},
@@ -1524,7 +1532,7 @@ describe("a Content projection", () => {
         "outputs/index.html": {
           bytes: tamperedExpectedBytes.byteLength,
           digest: tamperedExpectedDigest,
-          path: "uploads/tampered",
+          file: "uploads/tampered",
         },
       },
       freeze: {},
@@ -1542,8 +1550,8 @@ describe("a Content projection", () => {
         },
         tamperedDir
       ),
-      "materializing tampered external blob fails closed"
-    ).rejects.toThrow("Blob digest mismatch");
+      "materializing tampered external file fails closed"
+    ).rejects.toThrow("File digest mismatch");
     await expect(
       lstat(join(tamperedDir, "outputs", "index.html")),
       "tampered file never placed on disk"
@@ -1620,5 +1628,161 @@ describe("blob files", () => {
       lstat(abandoned),
       "abandoned staging swept"
     ).rejects.toMatchObject({ code: "ENOENT" });
+  });
+});
+
+describe("file-backed artifact reader and watcher", () => {
+  beforeEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("reads and pre-populates file-backed entries through nodeFileReader without creating blobs", async () => {
+    const dir = await temporary("artifact-node-reader-");
+    const externalPath = join(dir, "doc.md");
+    await writeFile(externalPath, "# External\nLine 2\n", "utf8");
+    const store = await openStore("memory");
+    const artifacts = new Artifacts({
+      fileReader: nodeFileReader(),
+      store,
+    });
+    const created = await artifacts.create({
+      entries: { "doc.md": { file: externalPath, mime: "text/markdown" } },
+      name: "Doc",
+      type: "text/markdown",
+    });
+    const content = required(created.content);
+    const entry = content.tree["doc.md"];
+    expect(entry, "stored file-backed entry").toEqual({
+      bytes: 18,
+      digest: await sha256Hex("# External\nLine 2\n"),
+      file: externalPath,
+      mime: "text/markdown",
+      type: "file",
+    });
+    expect(await store.listBlobs(), "no blobs created").toEqual([]);
+    expect(
+      decoder.decode((await artifacts.readRoot(content.id))?.blob),
+      "full read"
+    ).toBe("# External\nLine 2\n");
+    const range = required(
+      await artifacts.readFileRange(content.id, "doc.md", { end: 10, start: 2 })
+    );
+    const chunks: Uint8Array[] = [];
+    for await (const chunk of range.body) {
+      chunks.push(chunk);
+    }
+    expect(decoder.decode(Buffer.concat(chunks)), "ranged read").toBe(
+      "External"
+    );
+
+    await artifacts.delete(created.id);
+    expect(
+      await readFile(externalPath, "utf8"),
+      "external file untouched after artifact delete"
+    ).toBe("# External\nLine 2\n");
+  });
+
+  it("watches unique parent directories only while subscribed, skips re-hashing unchanged stats, ignores siblings, and detects edits, atomic saves and removals", async () => {
+    const dir = await temporary("artifact-file-watcher-");
+    const first = join(dir, "first.md");
+    const second = join(dir, "second.md");
+    const sibling = join(dir, "ignored.md");
+    await writeFile(first, "v1", "utf8");
+    await writeFile(second, "stay", "utf8");
+    const store = await openStore("memory");
+    const artifacts = new Artifacts({
+      fileReader: nodeFileReader(),
+      store,
+    });
+    const created = await artifacts.create({
+      entries: {
+        "first.md": { file: first, mime: "text/markdown" },
+        "second.md": { file: second, mime: "text/markdown" },
+      },
+      name: "Watched",
+      type: "text/markdown",
+    });
+    const tracked = trackedArtifactFiles(required(created.content).tree);
+    expect(tracked, "extracted file-backed entries").toHaveLength(2);
+
+    const watcher = artifactFileWatcher({ debounceMs: 20 });
+    onTestFinished(() => watcher.close());
+    expect(
+      watcher.watchedDirectories(),
+      "no watchers before subscribe"
+    ).toEqual([]);
+
+    expect(
+      await watcher.check(required(tracked[0])),
+      "unchanged file check returns null"
+    ).toBeNull();
+    expect(
+      await watcher.check(required(tracked[0])),
+      "second check hits stat cache cleanly"
+    ).toBeNull();
+
+    const received: ArtifactFileChange[][] = [];
+    const unsubscribe = watcher.subscribe(tracked, (changes) => {
+      received.push([...changes]);
+    });
+    expect(
+      watcher.watchedDirectories(),
+      "deduplicates parent directory across multiple tracked files"
+    ).toEqual([dir]);
+
+    await writeFile(sibling, "noise", "utf8");
+    const future = new Date(Date.now() + 2000);
+    await utimes(first, future, future);
+    await delay(100);
+    expect(
+      received,
+      "ignores sibling writes and touch-only mtime bumps without content changes"
+    ).toEqual([]);
+
+    await writeFile(first, "v2-direct", "utf8");
+    await eventually(() => {
+      expect(received.flat()).toContainEqual({
+        bytes: 9,
+        digest: expect.any(String),
+        file: first,
+        kind: "changed",
+      });
+    });
+    const v2Digest = await sha256Hex("v2-direct");
+    expect(received.flat().at(-1), "direct edit digest").toEqual({
+      bytes: 9,
+      digest: v2Digest,
+      file: first,
+      kind: "changed",
+    });
+
+    received.length = 0;
+    const temp = join(dir, ".first.md.tmp");
+    await writeFile(temp, "v3-atomic-save", "utf8");
+    await rename(temp, first);
+    const v3Digest = await sha256Hex("v3-atomic-save");
+    await eventually(() => {
+      expect(received.flat()).toContainEqual({
+        bytes: 14,
+        digest: v3Digest,
+        file: first,
+        kind: "changed",
+      });
+    });
+
+    received.length = 0;
+    await rm(second);
+    await eventually(() => {
+      expect(received.flat()).toContainEqual({
+        file: second,
+        kind: "removed",
+      });
+    });
+
+    unsubscribe();
+    expect(
+      watcher.watchedDirectories(),
+      "closes parent directory watcher on unsubscribe"
+    ).toEqual([]);
   });
 });

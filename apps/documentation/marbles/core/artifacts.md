@@ -109,7 +109,7 @@ reference or version ID:
 
 ## Storage and events
 
-Artifact content lives in `$FOUNDRY_ROOT/artifacts/<scope>/blobs/` (default
+Artifact content lives in `$FOUNDRY_ROOT/artifacts/blobs/` (default
 `~/.foundry/artifacts/`, overridable via `FOUNDRY_ARTIFACTS_DIR`), separate from
 workspace run and session records in `marbles/marbles.db`.
 

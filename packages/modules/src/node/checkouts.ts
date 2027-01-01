@@ -11,8 +11,7 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 
-import type { ArtifactSubstrate, ContentId } from "@foundry/artifacts";
-import type { StorageTree } from "@foundry/core/storage";
+import type { ArtifactSubstrate, Content, ContentId } from "@foundry/artifacts";
 import { KeyedQueue } from "@foundry/lib/keyed-queue";
 import type { ModuleVersion } from "../domain";
 import type { ModuleCheckouts } from "../platform/files";
@@ -131,9 +130,9 @@ export function createModuleCheckouts(options: {
   }
 }
 
-type OutputEntry = readonly [string, StorageTree[string]];
+type OutputEntry = readonly [string, Content["tree"][string]];
 
-function outputEntries(tree: StorageTree): readonly OutputEntry[] {
+function outputEntries(tree: Content["tree"]): readonly OutputEntry[] {
   const outputs = Object.entries(tree)
     .filter(([filePath]) => filePath.startsWith(OUTPUTS_PREFIX))
     .sort(([left], [right]) => left.localeCompare(right));
@@ -148,6 +147,11 @@ function outputEntries(tree: StorageTree): readonly OutputEntry[] {
     ) {
       throw new ModuleCheckoutError(
         `Unsupported Module output ${JSON.stringify(filePath)}`
+      );
+    }
+    if (entry.type === "file" && entry.file !== undefined) {
+      throw new ModuleCheckoutError(
+        `Module output ${JSON.stringify(filePath)} cannot reference an external file`
       );
     }
   }

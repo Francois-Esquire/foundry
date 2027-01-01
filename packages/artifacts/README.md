@@ -9,14 +9,29 @@ while its active Content changes. `Artifacts` owns behavior and every rule, and 
 `MemoryArtifactStore` from `@foundry/artifacts/store/memory`; a host may supply a
 persistent store.
 
-Content extends the shared `StorageTree` vocabulary with `blobId` on file entries.
-Paths map to files, directories, symlinks, sockets, devices, or pipes. Only files
+Content extends the shared `StorageTree` vocabulary with a mutually-exclusive `{ blob }` vs `{ file }` union on `StoredFile` entries:
+
+- **Blob-backed file**: `{ type: "file", blob: BlobId, bytes, digest, mime }` — bytes are managed in `artifact_blobs` (inline, chunked, or ID-addressed files under `blobFiles(root)`).
+- **File-backed entry**: `{ type: "file", file: string, bytes, digest, mime }` — references an external file locator directly on `ContentTree` without creating `artifact_blobs` or `artifact_content_blobs` rows or copying bytes into `blobs/`.
+
+Paths map to files, directories, symlinks, sockets, devices, or pipes. Only blob-backed files
 reference blobs. A blob is a stored object: its id is a stable handle, and its
 digest describes the bytes it holds now. When a file's object is referenced by
 that file alone, new bytes rewrite the object in place under the same id. A
 shared object is copied on write, so frozen Content never changes. New objects
 reuse an existing object with the same digest. Files larger than one chunk are
 stored as immutable chunks, whether the bytes arrive whole or streamed.
+
+External `file`-backed entries live solely on `ContentTree`. Pass `{ file, bytes, digest, mime? }`
+to store pre-computed metadata directly, or `{ file, mime? }` with a host-injected `fileReader`
+(`ExternalFileReader` on `ArtifactsOptions`, e.g. `nodeFileReader()` from `@foundry/artifacts/node`)
+to pre-populate `bytes` and `digest` automatically. Reading (`readFile`, `readFileRange`,
+`resolveFileUrl`) delegates directly to `fileReader` without querying `artifact_blobs`.
+`freeze()` freezes the `Content` record as-is without copying external files into blobs, and
+`delete()`, `deleteContent()`, `sweep()`, and orphan blob GC never touch or delete external `file`
+paths. Core `ContentTree` keeps zero filesystem or root-confinement assumptions; host layers
+enforce any path confinement needed for untrusted callers.
+
 File reads extend Core's `FileRepresentation` with loaded bytes or a stream;
 reading a non-file returns `null`. Import shared descriptors directly from Core.
 
@@ -130,7 +145,7 @@ new ready Content without replacing Artifact identity or publishing the Artifact
 - ready Content is updated in place;
 - frozen Content refuses edits with `ContentStateError`.
 
-`revise` requires the selected source Content id and its expected edit time. It preserves
+`revise` requires the selected source Content id and its `expectedRevision`. It preserves
 the source as frozen, applies optional changes to a ready successor, and selects that
 successor atomically. It does not publish. Frozen files and semantic metadata cannot
 change; top-level `label`/`pinned` annotations and the separate tag remain editable.
@@ -140,9 +155,9 @@ frozen Content belonging to that same Artifact without copying it. `fork` freeze
 ready source when needed, without publishing it, then creates a new Artifact from its
 StorageTree and metadata.
 
-Use `expectedContentId` or `expectedUpdatedAt` when a write must not overwrite a newer
+Use `expectedContentId` or `expectedRevision` when a write must not overwrite a newer
 selection or edit. A failed fence throws `StaleContentError` with the current Content
-identifier and update time so the caller can reload or reconcile.
+identifier, revision, and update time so the caller can reload or reconcile.
 
 Revisions and forks inherit metadata except provenance (`sessionId`, `messageId`,
 `runId`, `generation`, `failure`) and record `from`. Frozen Content keeps its metadata
@@ -249,14 +264,25 @@ process can tell stale bytes from a real disk edit.
 paths from one frozen Content in a directory of the caller's choosing, outside the
 filesystem's directories. Hosts use them for a selected release's files.
 
-Use `blobFiles(root)` as `Artifacts`'s optional `files` capability to store blob
-bytes in files. Those backing files remain separate from editable directories.
+Use `blobFiles(root)` as `Artifacts`'s optional `files` capability to store managed blob
+bytes in flat, ID-addressed files (UUID filenames, never SHA-256 hashes). Those backing files
+remain separate from editable directories and from external `file`-backed entries.
 Changed bytes are staged before record commit. A rewritten object's previous
 backing file and every unreferenced blob are removed after commit. Each operation
 reclaims the blobs it released; `sweep` is the full backstop. `ArtifactApplicationError` means records
-committed but directory application needs recovery. `filesystem.recover()` restores
-directories from records and removes abandoned backing files. Close Workspaces
-and the filesystem when their owner stops.
+committed but directory application needs recovery. `Artifacts.recover()` replays bindings and
+observers and cleans up abandoned `.staging/` directories without destructively pruning blob files
+across shared scopes. To garbage-collect unreferenced blob files from a flat shared `blobs/`
+directory, run the unscoped DB-level `pruneOrphanBlobFiles({ database, files })` from
+`@foundry/artifacts/store/sqlite` (or portable `reclaimOrphanBlobFiles` from `@foundry/artifacts`,
+or opt-in `artifacts.recover({ pruneOrphanFiles: true })` for a dedicated single-store directory).
+Close Workspaces and the filesystem when their owner stops.
+
+For `file`-backed entries on Node/Bun, `@foundry/artifacts/node` exports `nodeFileReader()`
+and `artifactFileWatcher()` (plus `trackedArtifactFiles(tree)`). `artifactFileWatcher()`
+combines lazy `stat` (`mtimeMs` + `size`) caching before re-hashing with debounced OS-native
+`fs.watch` handles on unique parent directories—handling atomic editor saves/renames,
+filtering down to tracked filenames, and opening watchers only while subscribed.
 
 ## Public entries
 
@@ -347,7 +373,7 @@ It is interim: `SqliteArtifactStore` (below) is its replacement. Pair it with
 | `@foundry/artifacts/store/tables`     | The Drizzle tables it uses.                                   |
 | `@foundry/artifacts/transaction`      | `runArtifactTransaction`, `ArtifactTransaction`, and transaction option/effect types. |
 | `@foundry/artifacts/testing`          | `describeArtifactStore`, `describeArtifacts`, and test doubles such as `interceptCommits`. |
-| `@foundry/artifacts/node`             | `JsonArtifactStore` (interim), `blobFiles`, and `artifactFileSystem`. |
+| `@foundry/artifacts/node`             | `JsonArtifactStore` (interim), `blobFiles`, `nodeFileReader`, `artifactFileWatcher`, and `artifactFileSystem`. |
 
 `SqliteArtifactStore` takes the host's database and never opens one. The host
 composes the tables from `./store/tables` into its own schema and owns the
@@ -546,12 +572,12 @@ until such a durable `recover` runs; nothing removes it before then, however lon
 is.
 
 Reclaiming is an `Artifacts` instance over a `"commit"` store: retired files go once its own commit
-lands, and its `recover` removes every file no record names. It reads committed records
-under the store's exclusion, so it never runs while a host transaction on its database is
-unsettled: on SQLite that transaction holds the write lock, and the durable `recover`
-fails with `SQLITE_BUSY` (or waits out its busy timeout) and removes nothing; through a
-store's own `transaction`, on every store, it waits for the transaction to settle, then
-sees its outcome.
+lands, and unscoped `pruneOrphanBlobFiles({ database, files })` (or single-store `recover({ pruneOrphanFiles: true })`)
+removes every file no record names across all scopes sharing that database. It reads committed records
+under the database transaction's exclusion, so it never runs while a host transaction on its database is
+unsettled: on SQLite that transaction holds the write lock, and GC fails with `SQLITE_BUSY` (or waits out
+its busy timeout) and removes nothing; through a store's own `transaction`, on every store, it waits for
+the transaction to settle, then sees its outcome.
 
 Over a `"host"` store, bindings, observers and `afterCommit` effects still run once the
 store's commit resolves, before the host's outcome is known. A directory bound to such a

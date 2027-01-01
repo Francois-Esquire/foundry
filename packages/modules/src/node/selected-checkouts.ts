@@ -52,6 +52,17 @@ export function createModuleSelectedCheckouts(
         `Content ${version.contentId} does not match the selected version`
       );
     }
+    for (const [filePath, entry] of Object.entries(content.tree)) {
+      if (
+        (filePath === "outputs" || filePath.startsWith("outputs/")) &&
+        entry.type === "file" &&
+        entry.file !== undefined
+      ) {
+        throw new ModuleCheckoutError(
+          `Module output ${JSON.stringify(filePath)} cannot reference an external file`
+        );
+      }
+    }
   }
   async function sweep(location: Location) {
     const names = await readdir(location.parent).catch(missing);

@@ -113,14 +113,35 @@ const contentMetadataSchema = jsonMetadataSchema(
 );
 export type ContentMetadata = z.infer<typeof contentMetadataSchema>;
 
-const storedFileSchema = z
+const fileLocatorSchema = z
+  .string()
+  .regex(/^[^\0]+$/)
+  .regex(/\S/);
+
+const storedBlobFileSchema = z
   .strictObject({
-    blobId: blobIdSchema,
+    blob: blobIdSchema,
     bytes: byteCountSchema,
     digest: sha256DigestSchema,
+    file: z.never().optional(),
     mime: z.string().nullable(),
     type: z.literal("file"),
   })
+  .readonly();
+
+const storedExternalFileSchema = z
+  .strictObject({
+    blob: z.never().optional(),
+    bytes: byteCountSchema,
+    digest: sha256DigestSchema,
+    file: fileLocatorSchema,
+    mime: z.string().nullable(),
+    type: z.literal("file"),
+  })
+  .readonly();
+
+const storedFileSchema = z
+  .union([storedBlobFileSchema, storedExternalFileSchema])
   .readonly() satisfies z.ZodType<FileNode>;
 export type StoredFile = z.infer<typeof storedFileSchema>;
 

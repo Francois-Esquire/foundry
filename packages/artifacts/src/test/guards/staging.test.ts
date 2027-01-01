@@ -156,7 +156,9 @@ describe.each(STORE_KINDS)("staged bytes on the %s store", (kind) => {
     expect(await read(other, required(seed.contentId)), "theirs kept").toBe(
       "theirs"
     );
-    const shared = node((await other.get(seed.id))?.content, "f.txt").blobId;
+    const shared = required(
+      node((await other.get(seed.id))?.content, "f.txt").blob
+    );
     const second = gated([], [text("new")]);
     const owning = writer.write({
       artifactId: seed.id,
@@ -195,8 +197,8 @@ describe.each(STORE_KINDS)("staged bytes on the %s store", (kind) => {
       gate.release();
     }
     const [one, two] = await Promise.all(creating);
-    expect(node(one?.content, "same.txt").blobId, "one blob").toBe(
-      node(two?.content, "same.txt").blobId
+    expect(node(one?.content, "same.txt").blob, "one blob").toBe(
+      node(two?.content, "same.txt").blob
     );
     expect(await referencedFiles(store), "one file").toHaveLength(1);
     await settled();
@@ -346,7 +348,7 @@ describe.each(STORE_KINDS)("staged bytes on the %s store", (kind) => {
     );
     const then = new Date(Date.now() - DAY * 2);
     await utimes(join(blobs, ".staging", own), then, then);
-    await artifacts.recover();
+    await artifacts.recover({ pruneOrphanFiles: true });
     expect(await owners(), "recover removes the abandoned").not.toContain(
       older
     );
@@ -422,8 +424,8 @@ describe.each(
     const two = await artifacts.transaction((scoped) =>
       scoped.create(input("Two"))
     );
-    expect(node(one.content, "f.bin").blobId, "deduplicated").toBe(
-      node(two.content, "f.bin").blobId
+    expect(node(one.content, "f.bin").blob, "deduplicated").toBe(
+      node(two.content, "f.bin").blob
     );
     expect(await store.listBlobs(), "manifest and two chunks").toHaveLength(3);
     const range = required(
@@ -447,8 +449,8 @@ describe.each(
             scoped.write({ artifactId: owned.id, changes })
           )
         : await artifacts.write({ artifactId: owned.id, changes });
-      expect(node(written, "f.txt").blobId, `${next}: in place`).toBe(
-        node(owned.content, "f.txt").blobId
+      expect(node(written, "f.txt").blob, `${next}: in place`).toBe(
+        node(owned.content, "f.txt").blob
       );
       expect(await read(artifacts, written.id), `${next}: read`).toBe(next);
     }
@@ -679,7 +681,7 @@ describe("a durable recover started while a store transaction runs", () => {
         })
         .catch(() => undefined);
       await written.promise;
-      const recovering = durable.recover();
+      const recovering = durable.recover({ pruneOrphanFiles: true });
       expect(
         await publishedFiles(blobs),
         "published while the transaction runs"
@@ -735,7 +737,8 @@ describe("blobs another writer left behind", () => {
     });
     const content = required(created.content);
     const file = node(content, "f.txt");
-    const manifest = required(await store.getBlob(file.blobId));
+    const fileBlob = required(file.blob);
+    const manifest = required(await store.getBlob(fileBlob));
     const [first, second] = required(manifest.chunks);
     const leaf = required(await store.getBlob(required(first)));
     const corrupt = async (blobs: readonly Blob[], tree?: Content["tree"]) => {
@@ -767,7 +770,13 @@ describe("blobs another writer left behind", () => {
         ]),
         corrupt([{ ...manifest, chunks: [required(first)] } as Blob]),
         corrupt([], {
-          "f.txt": { ...file, blobId: blobIdSchema.parse("gone") },
+          "f.txt": {
+            blob: blobIdSchema.parse("gone"),
+            bytes: file.bytes,
+            digest: file.digest,
+            mime: file.mime,
+            type: "file",
+          },
         }),
       ]),
       "refused"
@@ -775,7 +784,7 @@ describe("blobs another writer left behind", () => {
       "Blob descriptor mismatch: f.txt",
       `Invalid manifest chunk size: ${required(second)}`,
       "Nested blob manifests are invalid",
-      `Invalid manifest size: ${file.blobId}`,
+      `Invalid manifest size: ${fileBlob}`,
       '[artifacts] invalid blobId: Missing blob "gone"',
     ]);
   });

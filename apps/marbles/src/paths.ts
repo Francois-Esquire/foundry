@@ -49,7 +49,7 @@ export interface LayoutOptions extends PathOverrides {
 
 export interface Layout {
   readonly accountsDir: string;
-  artifactBlobs(scope: string): string;
+  readonly artifactBlobs: string;
   readonly artifacts: string;
   readonly baseDir: string;
   readonly daemonLog: string;
@@ -121,8 +121,8 @@ function accountsDirPath(marblesDir: string): string {
   return join(resolve(marblesDir), ACCOUNTS_DIR);
 }
 
-export function artifactBlobsPath(artifactsDir: string, scope: string): string {
-  return join(resolve(artifactsDir), scope, BLOBS_DIR);
+export function artifactBlobsPath(artifactsDir: string): string {
+  return join(resolve(artifactsDir), BLOBS_DIR);
 }
 
 function workspaceDirPath(workspacesDir: string, id: string): string {
@@ -255,7 +255,7 @@ export function layout(options: LayoutOptions = {}): Layout {
 
   return {
     accountsDir,
-    artifactBlobs: (scope) => artifactBlobsPath(artifacts, scope),
+    artifactBlobs: artifactBlobsPath(artifacts),
     artifacts,
     baseDir,
     daemonLog,

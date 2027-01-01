@@ -2,12 +2,18 @@
   "extends": "@foundry/tsconfig/compiled-package.json",
   "compilerOptions": {
     "outDir": "./dist",
-    "lib": ["ES2022", "ES2024.String"],
+    "lib": [
+      "ES2022",
+      "ES2024.String",
+      "ES2024.Promise",
+      "ESNext.Array",
+      "ESNext.Disposable"
+    ],
     "rootDir": "./src",
     "declaration": true,
     "declarationMap": true,
     "sourceMap": true,
-    "types": ["bun"]
+    "types": ["node"]
   },
   "include": ["src/**/*"],
   "exclude": ["node_modules", "dist"]

@@ -319,7 +319,13 @@ export class ResourceView {
         }
         files.push(
           options.blobs
-            ? { blob: (await store.getBlob(node.blobId))?.path ?? null, path }
+            ? {
+                blob:
+                  node.blob === undefined
+                    ? null
+                    : ((await store.getBlob(node.blob))?.path ?? null),
+                path,
+              }
             : { path }
         );
       }

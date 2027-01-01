@@ -25,13 +25,14 @@ export function workspaceFeed(options: WorkspaceFeedOptions): FeedReader {
     acceptWorkspace: (workspaceId) => isInsideDir(workspacesDir, workspaceId),
     database,
   });
+  const files = blobFiles(artifactBlobsPath(artifacts));
   const readers = new Map<string, FeedReader>();
   const readerOf = (owner: string): FeedReader => {
     let reader = readers.get(owner);
     if (reader === undefined) {
       reader = feedReader(
         new Artifacts({
-          files: blobFiles(artifactBlobsPath(artifacts, owner)),
+          files,
           store: new SqliteArtifactStore({ database, scope: owner }),
         })
       );

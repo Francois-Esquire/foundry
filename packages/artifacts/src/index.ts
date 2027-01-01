@@ -1,6 +1,11 @@
 // biome-ignore lint/performance/noBarrelFile: Preserve the public package entry point shared with Agents.
 export { Artifacts, type ArtifactsOptions } from "./artifacts";
 export {
+  type ReclaimOrphanBlobFilesOptions,
+  type ReclaimOrphanBlobFilesResult,
+  reclaimOrphanBlobFiles,
+} from "./blob-gc";
+export {
   type BlobFileEntry,
   type BlobFiles,
   type BlobStagingArea,
@@ -69,6 +74,9 @@ export type {
   CreateArtifactInput,
   EntryInput,
   EntryInputs,
+  ExternalFileInfo,
+  ExternalFileRange,
+  ExternalFileReader,
   FileInput,
   FileInputs,
   FileRangeResolved,

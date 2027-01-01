@@ -13,7 +13,7 @@ import {
   storableText,
   whyUnstorable,
 } from "@foundry/lib/sqlite";
-import type { Timestamp } from "@foundry/lib/time";
+import type { Clock, Timestamp } from "@foundry/lib/time";
 import { Turns } from "@foundry/lib/turns";
 import type { SQL } from "drizzle-orm";
 import {
@@ -33,6 +33,11 @@ import {
 } from "drizzle-orm";
 import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
 import { SQLiteTransaction } from "drizzle-orm/sqlite-core";
+import {
+  type ReclaimOrphanBlobFilesResult,
+  reclaimOrphanBlobFiles,
+} from "../blob-gc";
+import type { BlobFiles } from "../blob-staging";
 import { StaleContentError } from "../errors";
 import type { ArtifactId, BlobId, ContentId } from "../ids";
 import type {
@@ -71,6 +76,57 @@ import {
 export type ArtifactDatabase = SqliteDatabase;
 
 export type ArtifactDatabaseTransaction = SqliteTransaction;
+
+export interface PruneOrphanBlobFilesOptions {
+  readonly clock?: Clock;
+  readonly database: ArtifactDatabase;
+  readonly files: BlobFiles;
+  readonly orphanGraceMs?: number;
+  readonly signal?: AbortSignal;
+}
+
+export type PruneOrphanBlobFilesResult = ReclaimOrphanBlobFilesResult;
+
+export function pruneOrphanBlobFiles(
+  options: PruneOrphanBlobFilesOptions
+): Promise<PruneOrphanBlobFilesResult> {
+  if (is(options.database, SQLiteTransaction)) {
+    return Promise.reject(
+      new Error(
+        "Cannot prune orphan blob files over a host transaction: files its records stop naming may be named again. Run pruneOrphanBlobFiles over the durable database outside the host transaction."
+      )
+    );
+  }
+  const { database } = options;
+  return reclaimOrphanBlobFiles({
+    ...(options.clock === undefined ? {} : { clock: options.clock }),
+    files: options.files,
+    isRetained: async (path) => {
+      if (!storableText(path)) {
+        return false;
+      }
+      const [row] = await database
+        .select({ id: artifactBlobs.id })
+        .from(artifactBlobs)
+        .where(eq(artifactBlobs.path, path))
+        .limit(1);
+      return row !== undefined;
+    },
+    listRetainedPaths: async () => {
+      const rows = await database
+        .select({ path: artifactBlobs.path })
+        .from(artifactBlobs)
+        .where(isNotNull(artifactBlobs.path));
+      return new Set(
+        rows.flatMap((row) => (row.path === null ? [] : [row.path]))
+      );
+    },
+    ...(options.orphanGraceMs === undefined
+      ? {}
+      : { orphanGraceMs: options.orphanGraceMs }),
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
+  });
+}
 
 export interface SqliteArtifactStoreOptions {
   readonly database: ArtifactDatabase;
@@ -871,7 +927,7 @@ function writeRows(scope: string, write: ArtifactStoreWrite): WriteRows {
 
 function treeBlobIds(content: Content): BlobId[] {
   return Object.values(content.tree).flatMap((node) =>
-    node.type === "file" ? [node.blobId] : []
+    node.type === "file" && node.blob !== undefined ? [node.blob] : []
   );
 }
 
@@ -1034,11 +1090,17 @@ function contentPuts(at: string, content: Content): Put[] {
     [`${at}.frozenAt`, content.frozenAt, "integer"],
     [`${at}.metadata`, content.metadata, "json"],
     [`${at}.tree`, content.tree, "json"],
-    ...Object.entries(content.tree).flatMap(([path, node]): Put[] =>
-      node.type === "file"
-        ? [[`${at}.tree[${JSON.stringify(path)}].blobId`, node.blobId, "text"]]
-        : []
-    ),
+    ...Object.entries(content.tree).flatMap(([path, node]): Put[] => {
+      if (node.type !== "file") {
+        return [];
+      }
+      if (node.blob !== undefined) {
+        return [
+          [`${at}.tree[${JSON.stringify(path)}].blob`, node.blob, "text"],
+        ];
+      }
+      return [[`${at}.tree[${JSON.stringify(path)}].file`, node.file, "text"]];
+    }),
   ];
 }
 

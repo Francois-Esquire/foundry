@@ -1,4 +1,8 @@
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { Artifacts } from "@foundry/artifacts";
+import { nodeFileReader } from "@foundry/artifacts/node";
+import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
 import {
   MODULE_CAPABILITY_ACTION,
   MODULE_HOST_PRINCIPAL,
@@ -914,6 +918,103 @@ describe("artifact allow-once grants", () => {
         ).rejects.toMatchObject({ code: "unauthorized" });
 
         await bindingApp.session.return();
+        await session.return();
+      } finally {
+        await env.sessions.shutdown();
+      }
+    });
+
+    it("denies Module gateway reads and bindings for file-backed entries outside allowedFileRoots", async () => {
+      const dir = await tempDir("works-artifact-caps-confinement-");
+      const allowedRoot = path.join(dir, "workspace");
+      const outsideRoot = path.join(dir, "outside");
+      await mkdir(allowedRoot, { recursive: true });
+      await mkdir(outsideRoot, { recursive: true });
+      const insideFile = path.join(allowedRoot, "allowed.md");
+      const outsideFile = path.join(outsideRoot, "secret.md");
+      await writeFile(insideFile, "# Allowed\n");
+      await writeFile(outsideFile, "# Secret\n");
+
+      const rawSubstrate = new Artifacts({
+        fileReader: nodeFileReader(),
+        store: new MemoryArtifactStore(),
+      });
+      const allowedDoc = await rawSubstrate.create({
+        entries: { "allowed.md": { file: insideFile, mime: "text/markdown" } },
+        name: "Allowed File",
+        type: "text/markdown",
+      });
+      const outsideDoc = await rawSubstrate.create({
+        entries: { "secret.md": { file: outsideFile, mime: "text/markdown" } },
+        name: "Outside File",
+        type: "text/markdown",
+      });
+      const etcPasswdDoc = await rawSubstrate.create({
+        entries: {
+          "passwd.md": {
+            bytes: 16,
+            digest: "0".repeat(64),
+            file: "/etc/passwd",
+            mime: "text/markdown",
+          },
+        },
+        name: "System File",
+        type: "text/markdown",
+      });
+
+      const { bindings, env, startApp } = await createBoundArtifactHarness(
+        dir,
+        {
+          allowedFileRoots: [allowedRoot],
+          artifacts: rawSubstrate,
+        }
+      );
+      try {
+        const { client, installationId, mod, runtime, session } =
+          await startApp("Reader App", [
+            ARTIFACT_CAPABILITIES.binding,
+            ARTIFACT_CAPABILITIES.list,
+            ARTIFACT_CAPABILITIES.read,
+          ]);
+
+        const okChunk = await client.call<ReadChunkResponse>("read", {
+          artifactId: allowedDoc.id,
+        });
+        expect(
+          Buffer.from(okChunk.data, "base64").toString("utf8"),
+          "confined file inside allowedFileRoots reads back through gateway"
+        ).toBe("# Allowed\n");
+
+        await expect(
+          client.call("read", { artifactId: outsideDoc.id }),
+          "gateway denies scoped read of file outside allowedFileRoots"
+        ).rejects.toMatchObject({ code: "unauthorized" });
+
+        await expect(
+          client.call("read", { artifactId: etcPasswdDoc.id }),
+          "gateway denies scoped read of /etc/passwd"
+        ).rejects.toMatchObject({ code: "unauthorized" });
+
+        const boundOutside = bindings.open(
+          {
+            artifactId: outsideDoc.id,
+            contentId: outsideDoc.contentId as never,
+            entry: "secret.md",
+            mode: "write",
+          },
+          {
+            contentId: runtime.contentId,
+            generation: runtime.generation,
+            installationId,
+            moduleId: moduleIdSchema.parse(mod.id),
+            runtimeInstanceId: runtime.runtimeInstanceId,
+          }
+        );
+        await expect(
+          client.call("read", { binding: boundOutside.id }),
+          "gateway denies bound read of file outside allowedFileRoots"
+        ).rejects.toMatchObject({ code: "unauthorized" });
+
         await session.return();
       } finally {
         await env.sessions.shutdown();

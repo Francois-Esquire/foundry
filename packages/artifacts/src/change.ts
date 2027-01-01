@@ -735,7 +735,6 @@ function filterContentPageRows(
 
 function namesBlob(content: Content, id: BlobId, skip?: string): boolean {
   return Object.entries(content.tree).some(
-    ([path, node]) =>
-      node.type === "file" && node.blobId === id && path !== skip
+    ([path, node]) => node.type === "file" && node.blob === id && path !== skip
   );
 }

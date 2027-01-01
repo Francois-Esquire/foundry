@@ -104,6 +104,6 @@ export function blobFiles(root: string): BlobFiles {
         }
       }
     },
-    staging: stagingArea(ready),
+    staging: stagingArea(ready, located),
   };
 }

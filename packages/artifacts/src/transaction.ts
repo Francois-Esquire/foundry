@@ -10,15 +10,21 @@ import {
 } from "@foundry/lib/revision";
 import { type Clock, systemClock, type Timestamp } from "@foundry/lib/time";
 import type { BlobEffects } from "./blob-repository";
-import { BlobRepository, removeUnownedBlobPath } from "./blob-repository";
+import {
+  BlobRepository,
+  readExternalFile,
+  removeUnownedBlobPath,
+} from "./blob-repository";
 import type { BlobFiles, ByteInput, Ownership } from "./blob-staging";
 import {
   BlobStaging,
-  isExternalBlobInput,
+  isExternalFileInput,
   isReferenceInput,
   MAX_FILE_BYTES,
   MAX_TREE_BYTES,
   resolveChunkBytes,
+  resolveExternalFileInput,
+  validateExternalFileInput,
 } from "./blob-staging";
 import type { EventInput } from "./change";
 import { ArtifactChange } from "./change";
@@ -66,6 +72,7 @@ import type {
   CreateArtifactInput,
   EntryInput,
   EntryInputs,
+  ExternalFileReader,
   FileRangeResolved,
   FileResolved,
   FreezeOption,
@@ -93,6 +100,7 @@ export function operationEffects(): OperationEffects {
 export interface TransactionLimits {
   readonly chunkBytes?: number;
   readonly clock?: Clock;
+  readonly fileReader?: ExternalFileReader;
   readonly files?: BlobFiles;
   readonly id?: () => string;
   readonly maxFileBytes: number;
@@ -103,6 +111,7 @@ export interface TransactionLimits {
 export interface ArtifactTransactionOptions {
   readonly chunkBytes?: number;
   readonly clock?: Clock;
+  readonly fileReader?: ExternalFileReader;
   readonly files?: BlobFiles;
   readonly id?: () => string;
   readonly maxFileBytes?: number;
@@ -155,6 +164,7 @@ export function runArtifactTransaction<T>(
       ? {}
       : { chunkBytes: options.chunkBytes }),
     ...(options.clock ? { clock: options.clock } : {}),
+    ...(options.fileReader ? { fileReader: options.fileReader } : {}),
     ...(options.files ? { files: options.files } : {}),
     ...(options.id ? { id: options.id } : {}),
     maxFileBytes: options.maxFileBytes ?? MAX_FILE_BYTES,
@@ -212,11 +222,19 @@ export function runArtifactTransaction<T>(
   return run();
 }
 
-export interface LocatedFile {
-  readonly blob: Blob;
-  readonly entry: StoredFile;
-  readonly path: string;
-}
+export type LocatedFile =
+  | {
+      readonly blob: Blob;
+      readonly entry: StoredFile & { readonly blob: BlobId };
+      readonly kind: "blob";
+      readonly path: string;
+    }
+  | {
+      readonly entry: StoredFile & { readonly file: string };
+      readonly file: string;
+      readonly kind: "file";
+      readonly path: string;
+    };
 
 const WRITING_OPERATIONS = [
   "archive",
@@ -353,7 +371,7 @@ export class ArtifactTransaction implements ArtifactOperations {
       if (
         isStructural(entry) ||
         isReferenceInput(entry) ||
-        isExternalBlobInput(entry)
+        isExternalFileInput(entry)
       ) {
         continue;
       }
@@ -362,13 +380,13 @@ export class ArtifactTransaction implements ArtifactOperations {
           ? active.tree[path]
           : undefined;
       const now: Ownership | null =
-        active && previous?.type === "file"
+        active && previous?.type === "file" && previous.blob !== undefined
           ? {
-              blobId: previous.blobId,
-              exclusive: !(await this.#change.isBlobReferenced(
-                previous.blobId,
-                { contentId: active.id, path }
-              )),
+              blobId: previous.blob,
+              exclusive: !(await this.#change.isBlobReferenced(previous.blob, {
+                contentId: active.id,
+                path,
+              })),
             }
           : null;
       const key = `${artifact.id}\u0000${path}`;
@@ -389,8 +407,13 @@ export class ArtifactTransaction implements ArtifactOperations {
       if (isStructural(entry)) {
         continue;
       }
-      if (isExternalBlobInput(entry)) {
-        this.#blobs.checkExternal(path, entry);
+      if (isExternalFileInput(entry)) {
+        validateExternalFileInput(
+          path,
+          entry,
+          this.#limits.maxFileBytes,
+          this.#limits.fileReader !== undefined
+        );
       } else if (isReferenceInput(entry)) {
         await this.#blobs.resolve(path, entry);
       }
@@ -832,8 +855,10 @@ export class ArtifactTransaction implements ArtifactOperations {
     const located = await this.locateFile(id, path);
     return (
       located &&
-      fileRange(located, range, (blob, start, end) =>
-        this.#blobs.read(blob, start, end)
+      fileRange(located, range, (target, start, end) =>
+        target.kind === "file"
+          ? readExternalFile(target.entry, start, end, this.#limits.fileReader)
+          : this.#blobs.read(target.blob, start, end)
       )
     );
   }
@@ -864,23 +889,33 @@ export class ArtifactTransaction implements ArtifactOperations {
       readonly signal?: AbortSignal;
     }
   ): Promise<string | null> {
-    if (this.#limits.files?.url === undefined) {
-      return null;
-    }
     const content = await this.#requireContent(id);
-    const located = await this.#locate(content, path);
-    if (!located || located.blob.path === undefined) {
+    const entry = Object.hasOwn(content.tree, path)
+      ? content.tree[path]
+      : undefined;
+    if (entry?.type !== "file") {
       return null;
     }
-    return this.#limits.files.url(located.blob.path, {
-      ...(located.entry.mime === null
-        ? {}
-        : { contentType: located.entry.mime }),
+    const urlOptions = {
+      ...(entry.mime === null ? {} : { contentType: entry.mime }),
       ...(options?.expiresInSeconds === undefined
         ? {}
         : { expiresInSeconds: options.expiresInSeconds }),
       ...(options?.signal === undefined ? {} : { signal: options.signal }),
-    });
+    };
+    if (entry.file !== undefined) {
+      return this.#limits.fileReader?.url === undefined
+        ? null
+        : this.#limits.fileReader.url(entry.file, urlOptions);
+    }
+    if (this.#limits.files?.url === undefined) {
+      return null;
+    }
+    const located = await this.#locate(content, path);
+    if (located?.kind !== "blob" || located.blob.path === undefined) {
+      return null;
+    }
+    return this.#limits.files.url(located.blob.path, urlOptions);
   }
 
   async sweep(input: {
@@ -1005,8 +1040,10 @@ export class ArtifactTransaction implements ArtifactOperations {
       body,
       range: _range,
       ...file
-    } = fileRange(located, { start: 0 }, (blob, start, end) =>
-      this.#blobs.read(blob, start, end)
+    } = fileRange(located, { start: 0 }, (target, start, end) =>
+      target.kind === "file"
+        ? readExternalFile(target.entry, start, end, this.#limits.fileReader)
+        : this.#blobs.read(target.blob, start, end)
     );
     return {
       ...file,
@@ -1021,11 +1058,14 @@ export class ArtifactTransaction implements ArtifactOperations {
     if (entry?.type !== "file") {
       return null;
     }
-    const blob = await this.#blobs.require(entry.blobId);
+    if (entry.file !== undefined) {
+      return { entry, file: entry.file, kind: "file", path };
+    }
+    const blob = await this.#blobs.require(entry.blob);
     if (blob.digest !== entry.digest || blob.byteLength !== entry.bytes) {
       throw new Error(`Blob descriptor mismatch: ${path}`);
     }
-    return { blob, entry, path };
+    return { blob, entry, kind: "blob", path };
   }
 
   async #applyChanges(
@@ -1051,10 +1091,21 @@ export class ArtifactTransaction implements ArtifactOperations {
     for (const [path, entry] of puts) {
       if (isStructural(entry)) {
         tree[path] = structuralNode(entry);
-      } else if (isExternalBlobInput(entry)) {
-        const blob = await this.#blobs.attach(path, entry);
-        assigned.add(blob.id);
-        tree[path] = storedFile(blob, entry.mime);
+      } else if (isExternalFileInput(entry)) {
+        const resolved =
+          this.#staging.takeExternalFile(path, entry) ??
+          (await resolveExternalFileInput(
+            path,
+            entry,
+            this.#limits.fileReader,
+            this.#limits.maxFileBytes
+          ));
+        tree[path] = storedExternalFile(
+          entry.file,
+          resolved.bytes,
+          resolved.digest,
+          entry.mime
+        );
       } else if (isReferenceInput(entry)) {
         const blob = await this.#blobs.resolve(path, entry);
         assigned.add(blob.id);
@@ -1089,15 +1140,16 @@ export class ArtifactTransaction implements ArtifactOperations {
     if (
       owner === undefined ||
       previous?.type !== "file" ||
-      assigned.has(previous.blobId)
+      previous.blob === undefined ||
+      assigned.has(previous.blob)
     ) {
       return;
     }
-    const shared = await this.#change.isBlobReferenced(previous.blobId, {
+    const shared = await this.#change.isBlobReferenced(previous.blob, {
       contentId: owner,
       path,
     });
-    return shared ? undefined : previous.blobId;
+    return shared ? undefined : previous.blob;
   }
 
   async #insert(
@@ -1207,7 +1259,7 @@ export class ArtifactTransaction implements ArtifactOperations {
   #releaseTree(tree: ContentTree): void {
     this.#blobs.release(
       Object.values(tree).flatMap((node) =>
-        node.type === "file" ? [node.blobId] : []
+        node.type === "file" && node.blob !== undefined ? [node.blob] : []
       )
     );
   }
@@ -1291,15 +1343,19 @@ export function validateFileRange(range: {
 export function fileRange(
   located: LocatedFile,
   range: { readonly start: number; readonly end?: number },
-  read: (blob: Blob, start: number, end: number) => AsyncIterable<Uint8Array>
+  read: (
+    target: LocatedFile,
+    start: number,
+    end: number
+  ) => AsyncIterable<Uint8Array>
 ): FileRangeResolved {
   validateFileRange(range);
-  const { blobId: _blobId, ...file } = located.entry;
+  const { blob: _blob, file: _file, ...file } = located.entry;
   const end = Math.min(range.end ?? file.bytes, file.bytes);
   const start = Math.min(range.start, end);
   return {
     ...file,
-    body: read(located.blob, start, end),
+    body: read(located, start, end),
     path: located.path,
     range: { end, start },
   };
@@ -1381,9 +1437,24 @@ function structuralNode(
 
 function storedFile(blob: Blob, mime: string | null | undefined): StoredFile {
   return {
-    blobId: blob.id,
+    blob: blob.id,
     bytes: blob.byteLength,
     digest: blob.digest,
+    mime: mime ?? null,
+    type: "file",
+  };
+}
+
+function storedExternalFile(
+  file: string,
+  bytes: number,
+  digest: string,
+  mime: string | null | undefined
+): StoredFile {
+  return {
+    bytes,
+    digest,
+    file,
     mime: mime ?? null,
     type: "file",
   };

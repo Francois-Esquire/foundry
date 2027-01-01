@@ -16,7 +16,10 @@ const STAGING_ABANDONED_AFTER_MS = 24 * 60 * 60 * 1000;
 
 const liveOwners = new Set<string>();
 
-export function stagingArea(ready: () => Promise<string>): BlobStagingArea {
+export function stagingArea(
+  ready: () => Promise<string>,
+  located: () => Promise<string | undefined> = ready
+): BlobStagingArea {
   const owner = crypto.randomUUID();
   liveOwners.add(owner);
   let swept: Promise<void> | undefined;
@@ -29,7 +32,11 @@ export function stagingArea(ready: () => Promise<string>): BlobStagingArea {
     return join(await ownDirectory(), staged);
   };
   async function abandon(): Promise<void> {
-    const root = join(await ready(), STAGING_DIRECTORY);
+    const base = await located();
+    if (base === undefined) {
+      return;
+    }
+    const root = join(base, STAGING_DIRECTORY);
     let owners: string[];
     try {
       owners = await readdir(root);

@@ -54,9 +54,9 @@ function entriesOf(files: ArtifactFiles, fallbackMime?: string): FileInputs {
   return Object.fromEntries(
     Object.entries(files).map(([path, content]) => {
       if (isFileInput(content)) {
-        if ("path" in content) {
+        if ("file" in content || "path" in content) {
           throw new Error(
-            "artifact.write(): pre-staged external blob paths are not accepted from step code"
+            "artifact.write(): external file references are not accepted from step code"
           );
         }
         return [path, content];

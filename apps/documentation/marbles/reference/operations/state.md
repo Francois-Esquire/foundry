@@ -28,8 +28,9 @@ top-level directories that can each be overridden individually:
   `FOUNDRY_WORKSPACES_DIR`): one workspace data directory per workspace (the
   workspace root above `.foundry/marbles`, named by the first twelve hex digits
   of the SHA-256 of its canonical path), holding `worktrees/` and `cow-mounts/`.
-- **`~/.foundry/artifacts/<scope>/blobs/`** (`artifacts`, overridable via
-  `FOUNDRY_ARTIFACTS_DIR`): top-level, independent artifact blob storage.
+- **`~/.foundry/artifacts/blobs/`** (`artifacts`, overridable via
+  `FOUNDRY_ARTIFACTS_DIR`): top-level, flat ID-addressed artifact blob storage
+  shared across scopes.
 - **`~/.foundry/processes/`** (`spawned`, overridable via
   `FOUNDRY_PROCESSES_DIR`): crash-recovery spawn records.
 
@@ -322,7 +323,7 @@ data directories, in the top-level artifact store under the base directory
 
 ```text
 ~/.foundry/artifacts/
-  <scope>/blobs/   file bytes, one immutable file per blob
+  blobs/   file bytes, one immutable ID-addressed file per blob across all scopes
 ```
 
 A `records.json` an earlier Marbles left there is ignored. An engine with

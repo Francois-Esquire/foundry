@@ -15,10 +15,12 @@ import type { ArtifactStoreWrite } from "@foundry/artifacts/store";
 import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
 import {
   type ArtifactDatabase,
+  pruneOrphanBlobFiles,
   SqliteArtifactStore,
 } from "@foundry/artifacts/store/sqlite";
 import {
   artifactBlobs,
+  artifactContentBlobs,
   artifacts as artifactRows,
 } from "@foundry/artifacts/store/tables";
 import { INITIAL_REVISION } from "@foundry/lib/revision";
@@ -115,7 +117,7 @@ function inlineBlob(id: string, fields: Partial<Blob> = {}): Blob {
 
 function fileNode(blob: string) {
   return {
-    blobId: blobId(blob),
+    blob: blobId(blob),
     bytes: 1,
     digest: DIGEST,
     mime: null,
@@ -192,7 +194,26 @@ function textRefusals(
     ],
     [
       { putContents: [{ ...version, tree: { "a.txt": fileNode(bad("b")) } }] },
-      'putContents[0].tree["a.txt"].blobId',
+      'putContents[0].tree["a.txt"].blob',
+    ],
+    [
+      {
+        putContents: [
+          {
+            ...version,
+            tree: {
+              "ext.txt": {
+                bytes: 1,
+                digest: DIGEST,
+                file: bad("/ext/path"),
+                mime: null,
+                type: "file",
+              },
+            },
+          },
+        ],
+      },
+      'putContents[0].tree["ext.txt"].file',
     ],
     [
       { putBlobs: [{ ...inlineBlob("b"), id: blobId(bad("b")) }] },
@@ -704,7 +725,7 @@ describe("SqliteArtifactStore", () => {
     const version = contentRecord("c", "a", { tree: { f: fileNode("old") } });
     const changing = { putContents: [version] };
     change = () => {
-      Object.assign(version.tree.f ?? {}, { blobId: blobId("new") });
+      Object.assign(version.tree.f ?? {}, { blob: blobId("new") });
     };
     await store.commit(changing);
     change = () => undefined;
@@ -836,7 +857,7 @@ describe("SqliteArtifactStore", () => {
     faults.thenUnreadable = false;
     faults.unreadable = false;
     expect(await artifacts.get(unread), "after the read-back").toBeNull();
-    await artifacts.recover();
+    await pruneOrphanBlobFiles({ database, files: blobFiles(blobs) });
     await settled("recovered");
 
     const before = await everything(store);
@@ -1002,7 +1023,7 @@ describe("SqliteArtifactStore", () => {
           "recover inside the host"
         ).rejects.toThrow(REFUSED_RECOVER);
         await expect(
-          elsewhere.recover(),
+          elsewhere.recover({ pruneOrphanFiles: true }),
           "a durable recover while the host holds the lock"
         ).rejects.toThrow(HELD);
         expect(
@@ -1019,10 +1040,10 @@ describe("SqliteArtifactStore", () => {
         await publishedFiles(blobs),
         "files after the host rolled back"
       ).toHaveLength(original.length + 1);
-      await durable.recover();
+      await pruneOrphanBlobFiles({ database, files: sharedFiles });
       expect(
         await publishedFiles(blobs),
-        "a later recover after a rollback"
+        "a later unscoped GC after a rollback"
       ).toEqual(original);
 
       await inHost("commit", rewrite);
@@ -1030,7 +1051,7 @@ describe("SqliteArtifactStore", () => {
         await publishedFiles(blobs),
         "the retired file after the host committed"
       ).toEqual(expect.arrayContaining(original));
-      await durable.recover();
+      await pruneOrphanBlobFiles({ database, files: sharedFiles });
       const after = await publishedFiles(blobs);
       expect(after, "a later recover after a commit").toHaveLength(1);
       expect(after, "the retired file reclaimed").not.toEqual(original);
@@ -1468,5 +1489,74 @@ describe("SqliteArtifactStore against another connection or process", () => {
     const entry = await artifacts.readRoot(required(landed.content).id);
     expect(decoded(entry?.blob), "the streamed bytes").toBe("first last");
     expect((await artifacts.list({})).total, "both Artifacts").toBe(2);
+  });
+
+  test("shares one flat blob directory safely across scopes and prunes orphans unscoped across the database", async () => {
+    const database = await memory.open();
+    const blobs = await scratch();
+    const sharedFiles = blobFiles(blobs);
+    const scopeA = new Artifacts({
+      files: sharedFiles,
+      store: new SqliteArtifactStore({ database, scope: "scope-a" }),
+    });
+    const scopeB = new Artifacts({
+      files: sharedFiles,
+      store: new SqliteArtifactStore({ database, scope: "scope-b" }),
+    });
+
+    const a = await scopeA.create({
+      entries: {
+        "a.txt": { bytes: "alpha" },
+        "ext.txt": { bytes: 5, digest: DIGEST, file: "/external/a.txt" },
+      },
+      name: "Alpha",
+      type: "text/plain",
+    });
+    const b = await scopeB.create({
+      entries: { "b.txt": { bytes: "beta" } },
+      name: "Beta",
+      type: "text/plain",
+    });
+    const orphanPath = await sharedFiles.publish(
+      new TextEncoder().encode("orphan")
+    );
+
+    const contentBlobRows = await database.select().from(artifactContentBlobs);
+    expect(
+      contentBlobRows,
+      "artifact_content_blobs indexes only blob-backed entries"
+    ).toHaveLength(2);
+
+    await scopeA.recover();
+    expect(
+      await publishedFiles(blobs),
+      "per-scope recover never deletes another scope's blobs"
+    ).toHaveLength(3);
+
+    await database.transaction(async (tx) => {
+      await expect(
+        pruneOrphanBlobFiles({ database: tx, files: sharedFiles }),
+        "refused inside host transaction"
+      ).rejects.toThrow(
+        "Cannot prune orphan blob files over a host transaction"
+      );
+    });
+
+    const result = await pruneOrphanBlobFiles({
+      database,
+      files: sharedFiles,
+    });
+    expect(result.pruned, "only the unreferenced orphan is pruned").toBe(1);
+    const remaining = await publishedFiles(blobs);
+    expect(remaining, "both scopes' blobs kept").toHaveLength(2);
+    expect(remaining, "orphan removed").not.toContain(orphanPath);
+    expect(
+      decoded((await scopeA.readFile(required(a.contentId), "a.txt"))?.blob),
+      "scope A blob readable"
+    ).toBe("alpha");
+    expect(
+      decoded((await scopeB.readFile(required(b.contentId), "b.txt"))?.blob),
+      "scope B blob readable"
+    ).toBe("beta");
   });
 });

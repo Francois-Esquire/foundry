@@ -128,7 +128,7 @@ function content(owner: ArtifactId, blobs: readonly BlobId[] = []): Content {
     tree: Object.fromEntries(
       blobs.map((id, index) => [
         `${String(index)}.txt`,
-        { blobId: id, bytes: 1, digest: DIGEST, mime: null, type: "file" },
+        { blob: id, bytes: 1, digest: DIGEST, mime: null, type: "file" },
       ])
     ),
     updatedAt: AT,
@@ -176,7 +176,7 @@ function scramble(write: ArtifactStoreWrite, other: BlobId): void {
   }
   for (const row of write.putContents ?? []) {
     for (const node of Object.values(row.tree)) {
-      Object.assign(node, { blobId: other });
+      Object.assign(node, { blob: other });
     }
   }
   for (const row of write.putBlobs ?? []) {
@@ -1065,17 +1065,24 @@ export function describeArtifactStore(
         tree: {
           ["__proto__"]: { type: "directory" },
           "0.txt": {
-            blobId: backed.id,
+            blob: backed.id,
             bytes: 2,
             digest: OTHER_DIGEST,
             mime: "text/plain",
             type: "file",
           },
           "1.bin": {
-            blobId: empty.id,
+            blob: empty.id,
             bytes: 0,
             digest: DIGEST,
             mime: null,
+            type: "file",
+          },
+          "2.ext": {
+            bytes: 5,
+            digest: OTHER_DIGEST,
+            file: "/external/example.txt",
+            mime: "text/plain",
             type: "file",
           },
           dev: { type: "device" },

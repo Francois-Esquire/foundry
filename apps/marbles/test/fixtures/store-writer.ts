@@ -35,7 +35,7 @@ if (opened === undefined) {
 }
 const stores = workspaceStores(opened.database, SCOPE);
 const manager = new Artifacts({
-  files: blobFiles(artifactBlobsPath(artifacts, SCOPE)),
+  files: blobFiles(artifactBlobsPath(artifacts)),
   store: stores.artifacts,
 });
 const containers = createContainers({

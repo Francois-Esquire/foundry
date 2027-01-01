@@ -35,6 +35,7 @@ import { ARTIFACT_CAPABILITIES, bindingOnly } from "./contract";
 import {
   ACCESS_REVOKED,
   type ArtifactCapabilityHost,
+  assertGatewayEntryAllowed,
   combineAuthorization,
   entryOf,
   loadUserArtifact,
@@ -335,13 +336,15 @@ async function conflictAnswer(
   artifact: ArtifactResolved,
   path: string,
   maxBytes: number,
-  reason: string
+  reason: string,
+  allowedFileRoots: readonly string[] | undefined
 ): Promise<SaveArtifactResult> {
   const currentContent = artifact.content;
   const currentEntry = entryOf(currentContent, path);
   if (!(currentContent && currentEntry)) {
     throw denied("This file is no longer available");
   }
+  await assertGatewayEntryAllowed(currentContent, path, allowedFileRoots);
   const inlineLimit = Math.min(maxBytes, MAX_CONFLICT_PAYLOAD_BYTES);
   if (currentEntry.bytes > inlineLimit) {
     return {
@@ -1378,7 +1381,8 @@ export class ArtifactMutations {
       artifact,
       input.target.path,
       input.maxBytes,
-      reason
+      reason,
+      this.#host.allowedFileRoots
     );
     if (answer.kind === "conflict" || answer.kind === "stale") {
       await recordEvidence(

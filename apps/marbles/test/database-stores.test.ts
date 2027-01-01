@@ -78,7 +78,7 @@ describe("an engine with no database handle", () => {
 });
 
 describe("an engine over the Marbles database", () => {
-  it("keeps its artifacts' records there under its workspace id, and their bytes in its own blob directory", async () => {
+  it("keeps its artifacts' records there under its workspace id, and their bytes in the shared flat blob directory", async () => {
     const { artifacts, engine, machine } = await arranged();
     const real = engine();
     const written = await real.artifacts.write(NOTES, { "a.md": "# Notes" });
@@ -95,7 +95,7 @@ describe("an engine over the Marbles database", () => {
     ).toBeNull();
     expect(existsSync(join(artifacts, "records.json"))).toBe(false);
     expect(
-      readdirSync(join(artifacts, "ws", "blobs")).filter(
+      readdirSync(join(artifacts, "blobs")).filter(
         (name) => !name.startsWith(".")
       )
     ).toHaveLength(1);

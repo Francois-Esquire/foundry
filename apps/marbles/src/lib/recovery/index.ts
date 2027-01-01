@@ -60,7 +60,7 @@ export class CrashRecovery {
         await artifacts.recover();
         return {
           acted: false,
-          detail: "unnamed files removed",
+          detail: "recovered",
           outcome: "done",
         };
       }),

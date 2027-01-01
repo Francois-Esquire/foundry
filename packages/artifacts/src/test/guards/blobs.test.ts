@@ -66,7 +66,7 @@ describe.each(STORE_KINDS)("blob objects on the %s store", (kind) => {
     const artifacts = new Artifacts({ store });
     const other = await textFile(artifacts, "Other", "target");
     const owner = await textFile(artifacts, "Owner", "before");
-    const owned = node(owner.content, "f.txt").blobId;
+    const owned = required(node(owner.content, "f.txt").blob);
     const joined = await artifacts.write({
       artifactId: owner.id,
       changes: {
@@ -83,19 +83,19 @@ describe.each(STORE_KINDS)("blob objects on the %s store", (kind) => {
       ],
       "a sibling joined the owned bytes"
     ).toEqual(["before", "changed"]);
-    expect(node(joined, "copy.txt").blobId, "sibling kept the object").toBe(
+    expect(node(joined, "copy.txt").blob, "sibling kept the object").toBe(
       owned
     );
-    const current = node(joined, "f.txt").blobId;
+    const current = required(node(joined, "f.txt").blob);
     const rewritten = await artifacts.write({
       artifactId: owner.id,
       changes: { put: { "f.txt": { bytes: "target" } } },
     });
-    expect(node(rewritten, "f.txt").blobId, "owned kept its id").toBe(current);
+    expect(node(rewritten, "f.txt").blob, "owned kept its id").toBe(current);
     expect(
-      node(rewritten, "f.txt").blobId,
+      node(rewritten, "f.txt").blob,
       "not merged into the other's"
-    ).not.toBe(node(other.content, "f.txt").blobId);
+    ).not.toBe(node(other.content, "f.txt").blob);
     const referenced = await artifacts.write({
       artifactId: owner.id,
       changes: {
@@ -128,11 +128,9 @@ describe.each(STORE_KINDS)("blob objects on the %s store", (kind) => {
       name: "Streamed",
       type: "text/plain",
     });
-    const { blobId } = node(whole.content, "f.txt");
-    expect(node(streamed.content, "f.txt").blobId, "one manifest").toBe(blobId);
-    expect((await store.getBlob(blobId))?.chunks, "three chunks").toHaveLength(
-      3
-    );
+    const blob = required(node(whole.content, "f.txt").blob);
+    expect(node(streamed.content, "f.txt").blob, "one manifest").toBe(blob);
+    expect((await store.getBlob(blob))?.chunks, "three chunks").toHaveLength(3);
     const reader = new Artifacts({ chunkBytes: 8, store });
     expect(
       await read(reader, required(whole.contentId)),
