@@ -47,7 +47,7 @@ The [pull request template](.github/pull_request_template.md) asks authors to li
 | `bun run lint:deps` / `lint:deps-fix` | Check or fix dependency consistency with Sherif |
 | `bun run dead-code` | Find unused code and dependencies with Knip |
 | `bun run test:boundaries` | Run repository-level architecture and runtime boundary tests |
-| `bun run plugins:check` / `plugins:sync` | Verify or sync packaged plugin skills and manifests under `plugins/chronicles` |
+| `bun run plugins:check` / `plugins:sync` | Verify or sync bundled skills, Claude metadata and the marketplace under `plugins/` |
 | `bun run build` | Run package builds in dependency order |
 | `bun run test` / `test:coverage` | Run package tests or coverage scripts |
 | `bun run test:browser` | Run browser test suites through Turbo |
@@ -66,6 +66,19 @@ The [pull request template](.github/pull_request_template.md) asks authors to li
 `check-types` remains an alias for `typecheck`. New package scripts use
 `typecheck`. Run one package directly with `bun run --cwd apps/marbles typecheck`,
 or use `bun run typecheck --filter=@foundry.sh/marbles` for Turbo filtering.
+
+## Chronicles distribution
+
+Edit [the portable manifest](plugins/chronicles/plugin.json) for plugin metadata.
+Bump its version when the installed package changes so clients refresh their caches.
+Run `bun run plugins:sync` to regenerate the Claude manifest, the shared catalog
+and the copies of standalone skills. Run `bun run plugins:check` to verify them.
+The [installation guide](plugins/chronicles/README.md#local-checkout) covers local testing.
+
+After CI passes on a push to `main`, [Publish Foundry plugins](.github/workflows/publish-plugins.yml)
+publishes the verified `plugins/` tree at the root of the `plugin-marketplace` branch.
+The workflow skips unchanged trees and superseded builds. Keep edits on `main` through
+the normal review process. To retry publication, rerun the failed publishing job.
 
 ## Package conventions
 

@@ -20,23 +20,43 @@ Requirements → Modeling → Architecture → Specification → Planning → Im
 
 ## Install
 
-### Full plugin (Claude Code)
+The `plugin-marketplace` branch publishes the contents of Foundry’s `plugins/`
+directory. Both clients use the same catalog and install `chronicles@foundry`.
 
-Add the Foundry marketplace and install Chronicles:
+If you registered the old marketplace from the default branch, remove that
+registration before adding the new one. For a user installation, run
+`claude plugin marketplace remove foundry --scope user` or
+`codex plugin marketplace remove foundry`, then reinstall below.
+
+### Claude Code
 
 ```sh
-/plugin marketplace add Francois-Esquire/foundry
-/plugin install chronicles@foundry
+claude plugin marketplace add 'Francois-Esquire/foundry#plugin-marketplace'
+claude plugin install chronicles@foundry
 ```
 
-### Full plugin (Codex)
-
-Add the Foundry marketplace and install Chronicles:
+### Codex
 
 ```sh
-codex plugin marketplace add Francois-Esquire/foundry
+codex plugin marketplace add Francois-Esquire/foundry --ref plugin-marketplace
 codex plugin add chronicles@foundry
 ```
+
+### Local checkout
+
+From the Foundry repository root, use the local catalog in place of the
+published branch. Choose the commands for your client.
+
+```sh
+claude plugin install chronicles --marketplace ./plugins
+```
+
+```sh
+codex plugin marketplace add ./plugins
+codex plugin add chronicles@foundry
+```
+
+For a single Claude Code session, run `claude --plugin-dir ./plugins/chronicles`.
 
 ### Individual standalone skills (any agent via `skills` CLI)
 
@@ -58,6 +78,12 @@ npx skills add Francois-Esquire/foundry --skill architecture
   `/chronicles:documentation`).
 
 ## Architecture
+
+[plugin.json](plugin.json) follows the [Agent Plugins 1.0.0 schema](https://agent-plugins.org/schemas/1.0.0/plugin.schema.json).
+Codex presentation settings live under `extensions.com.openai`. Claude Code
+reads the generated [.claude-plugin/plugin.json](.claude-plugin/plugin.json).
+Both clients discover Chronicles through the [Foundry marketplace](../.claude-plugin/marketplace.json).
+The bundled agents use Claude Code’s agent format.
 
 ### Chronicles-only skills
 

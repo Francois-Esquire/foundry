@@ -2,15 +2,20 @@ import {
   cpSync,
   existsSync,
   lstatSync,
+  mkdirSync,
   readdirSync,
   readFileSync,
   rmSync,
+  writeFileSync,
 } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { z } from "zod";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..");
 const SKILLS_ROOT = join(REPO_ROOT, "skills");
-const PLUGIN_ROOT = join(REPO_ROOT, "plugins", "chronicles");
+const MARKETPLACE_ROOT = join(REPO_ROOT, "plugins");
+const PLUGIN_ROOT = join(MARKETPLACE_ROOT, "chronicles");
 const PLUGIN_SKILLS_ROOT = join(PLUGIN_ROOT, "skills");
 
 const CHRONICLES_COMPOSED_SKILLS = [
@@ -51,8 +56,53 @@ function collectFiles(directory: string, base = directory): string[] {
   return results.sort();
 }
 
-function readJson<T>(filePath: string): T {
-  return JSON.parse(readFileSync(filePath, "utf8")) as T;
+const chroniclesManifest = z.strictObject({
+  $schema: z.literal(
+    "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
+  ),
+  author: z.strictObject({ name: z.string().min(1) }),
+  description: z.string().min(1),
+  extensions: z.object({
+    "com.openai": z.object({
+      interface: z.object({ displayName: z.string().min(1) }),
+    }),
+  }),
+  keywords: z.array(z.string()),
+  license: z.string(),
+  name: z.literal("chronicles"),
+  repository: z.url(),
+  version: z.string().min(1),
+});
+
+function compatibilityFiles() {
+  const { name, description, version, author, license, repository, keywords } =
+    chroniclesManifest.parse(
+      JSON.parse(readFileSync(join(PLUGIN_ROOT, "plugin.json"), "utf8"))
+    );
+  return [
+    {
+      content: {
+        author,
+        description,
+        keywords,
+        license,
+        name,
+        repository,
+        version,
+      },
+      path: join(PLUGIN_ROOT, ".claude-plugin", "plugin.json"),
+    },
+    {
+      content: {
+        description:
+          "Foundry plugins and composable engineering skills for coding agents.",
+        name: "foundry",
+        owner: author,
+        plugins: [{ author, description, name, source: `./${name}`, version }],
+      },
+      path: join(MARKETPLACE_ROOT, ".claude-plugin", "marketplace.json"),
+    },
+  ];
 }
 
 function syncChroniclesSkills(): void {
@@ -134,7 +184,7 @@ function checkComposedSkills(errors: string[]): void {
   }
 }
 
-function checkAgentsAndManifests(errors: string[]): void {
+function checkAgents(errors: string[]): void {
   const agentsDir = join(PLUGIN_ROOT, "agents");
   for (const entry of readdirSync(agentsDir)) {
     if (!entry.endsWith(".md")) {
@@ -154,54 +204,27 @@ function checkAgentsAndManifests(errors: string[]): void {
       }
     }
   }
+}
 
-  const claudeMarketplace = readJson<{
-    plugins: { name: string; source: string; version: string }[];
-  }>(join(REPO_ROOT, ".claude-plugin", "marketplace.json"));
-  const claudePlugin = readJson<{ name: string; version: string }>(
-    join(PLUGIN_ROOT, ".claude-plugin", "plugin.json")
-  );
-  const codexPlugin = readJson<{ name: string; version: string }>(
-    join(PLUGIN_ROOT, ".codex-plugin", "plugin.json")
-  );
-  const codexMarketplace = readJson<{
-    plugins: { name: string; source: { path?: string } }[];
-  }>(join(REPO_ROOT, ".agents", "plugins", "marketplace.json"));
-
-  const claudeEntry = claudeMarketplace.plugins.find(
-    (plugin) => plugin.name === "chronicles"
-  );
-  if (!claudeEntry) {
-    errors.push(
-      'Missing "chronicles" entry in .claude-plugin/marketplace.json'
-    );
-  } else if (claudeEntry.version !== claudePlugin.version) {
-    errors.push(
-      `Version mismatch: .claude-plugin/marketplace.json (${claudeEntry.version}) != plugins/chronicles/.claude-plugin/plugin.json (${claudePlugin.version})`
-    );
-  }
-
-  if (codexPlugin.version !== claudePlugin.version) {
-    errors.push(
-      `Version mismatch: .codex-plugin/plugin.json (${codexPlugin.version}) != .claude-plugin/plugin.json (${claudePlugin.version})`
-    );
-  }
-
-  const codexEntry = codexMarketplace.plugins.find(
-    (plugin) => plugin.name === "chronicles"
-  );
-  if (codexEntry?.source.path !== "./plugins/chronicles") {
-    errors.push(
-      'Missing or mismatched "chronicles" source path in .agents/plugins/marketplace.json'
-    );
+function checkManifests(errors: string[]): void {
+  for (const { path, content } of compatibilityFiles()) {
+    const actual = existsSync(path)
+      ? JSON.parse(readFileSync(path, "utf8"))
+      : undefined;
+    if (!isDeepStrictEqual(actual, content)) {
+      errors.push(
+        `Missing or stale ${relative(REPO_ROOT, path)} (run "bun run plugins:sync")`
+      );
+    }
   }
 }
 
 function checkChroniclesPlugin(): void {
   const errors: string[] = [];
-  checkNoSymlinks(PLUGIN_SKILLS_ROOT, errors);
+  checkNoSymlinks(MARKETPLACE_ROOT, errors);
   checkComposedSkills(errors);
-  checkAgentsAndManifests(errors);
+  checkAgents(errors);
+  checkManifests(errors);
 
   if (errors.length > 0) {
     for (const error of errors) {
@@ -219,5 +242,9 @@ const checkOnly = process.argv.includes("--check");
 if (checkOnly) {
   checkChroniclesPlugin();
 } else {
+  for (const { path, content } of compatibilityFiles()) {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, `${JSON.stringify(content, null, 2)}\n`);
+  }
   syncChroniclesSkills();
 }

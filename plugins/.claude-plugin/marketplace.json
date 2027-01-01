@@ -1,0 +1,18 @@
+{
+  "description": "Foundry plugins and composable engineering skills for coding agents.",
+  "name": "foundry",
+  "owner": {
+    "name": "Foundry"
+  },
+  "plugins": [
+    {
+      "author": {
+        "name": "Foundry"
+      },
+      "description": "Orchestrated workflow that charters broad initiatives into bounded Orders, reduces consequential uncertainty through Research or Prototype when needed, and carries bounded work from requirements through implementation.",
+      "name": "chronicles",
+      "source": "./chronicles",
+      "version": "0.2.1"
+    }
+  ]
+}

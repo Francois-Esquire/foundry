@@ -47,9 +47,7 @@ coverage
 tmp
 temp
 
-.agents/*
-!.agents/plugins
-!.agents/plugins/**
+/.agents/
 .claude/*
 !.claude/settings.json
 
