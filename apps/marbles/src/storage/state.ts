@@ -18,7 +18,7 @@ export function scopedFile(
   return join(directory, `${name}-${sha256HexSync(scope)}.json`);
 }
 
-export async function readJson<T>(
+export async function readStateJson<T>(
   path: string,
   schema: z.ZodType<T>
 ): Promise<T> {
@@ -50,7 +50,7 @@ export async function editJson<T>(
   return withFileLock(
     `${path}.lock`,
     async () => {
-      const current = await readJson(path, schema);
+      const current = await readStateJson(path, schema);
       const next = edit(current);
       if (next !== current) {
         await writeFileAtomic(path, JSON.stringify(next), {

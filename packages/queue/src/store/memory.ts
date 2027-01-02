@@ -139,7 +139,7 @@ const applied = (current: Records, write: QueueWrite): Records => ({
   watermark: current.watermark + 1,
 });
 
-export const memoryQueueStore = (
+export const makeMemoryQueueStoreWithEvents = (
   channel: EventChannel
 ): Effect.Effect<QueueStoreService> =>
   Effect.map(
@@ -332,7 +332,7 @@ const sortRuns = (runs: Run[], orderBy: RunFilter["orderBy"]): void => {
 };
 
 export const makeMemoryQueueStore = Effect.suspend(() =>
-  memoryQueueStore(new EventChannel("queue"))
+  makeMemoryQueueStoreWithEvents(new EventChannel("queue"))
 );
 export const MemoryQueueStore: Layer.Layer<QueueStore> = Layer.effect(
   QueueStore,

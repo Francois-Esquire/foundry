@@ -25,7 +25,10 @@ import type {
   RunHandler,
 } from "./service";
 import { QueueStore } from "./store/index";
-import { MemoryQueueStore, memoryQueueStore } from "./store/memory";
+import {
+  MemoryQueueStore,
+  makeMemoryQueueStoreWithEvents,
+} from "./store/memory";
 
 export type Checkpointing = Effect.Effect<void, QueueError> & PromiseLike<void>;
 
@@ -83,7 +86,7 @@ export const createQueueClient = (
   const channel = new EventChannel("queue");
   const store =
     provided === MemoryQueueStore
-      ? Layer.effect(QueueStore, memoryQueueStore(channel))
+      ? Layer.effect(QueueStore, makeMemoryQueueStoreWithEvents(channel))
       : provided;
   const runtime = ManagedRuntime.make(
     Queue.layer(queueOptions).pipe(Layer.provide(store))

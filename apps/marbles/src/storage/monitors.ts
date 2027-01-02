@@ -11,7 +11,7 @@ import {
   storedMonitorState,
   type TriggerStore,
 } from "~/lib/schedule/store";
-import { editJson, readJson, scopedFile } from "~/storage/state";
+import { editJson, readStateJson, scopedFile } from "~/storage/state";
 
 const checkpoints = z
   .record(
@@ -23,7 +23,7 @@ const checkpoints = z
   .default({});
 
 export function readMonitors(directory: string, scope: string) {
-  return readJson(scopedFile(directory, "monitors", scope), checkpoints);
+  return readStateJson(scopedFile(directory, "monitors", scope), checkpoints);
 }
 
 export function triggersAt(
@@ -84,7 +84,7 @@ export function triggersAt(
     forgetMonitor: (key) => update(key, () => undefined),
     monitorFailures: () =>
       gate.run(async () => {
-        const rows = await readJson(path, checkpoints);
+        const rows = await readStateJson(path, checkpoints);
         return new Map(
           Object.entries(rows).flatMap(([key, state]) =>
             state.failure ? [[key, state.failure] as const] : []
@@ -93,7 +93,7 @@ export function triggersAt(
       }),
     monitorState: (key) =>
       gate.run(async () => {
-        const rows = await readJson(path, checkpoints);
+        const rows = await readStateJson(path, checkpoints);
         const row = Object.hasOwn(rows, key) ? rows[key] : undefined;
         return row && storedMonitorState(key, row as MonitorState);
       }),

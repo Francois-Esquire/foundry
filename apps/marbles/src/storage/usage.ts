@@ -2,7 +2,7 @@ import { z } from "zod";
 import { RecordsGate } from "~/lib/events/records-gate";
 import type { RecordedUsageFact } from "~/lib/usage";
 import { ownerOf, storedUsageFact, type UsageStore } from "~/lib/usage/store";
-import { editJson, readJson, scopedFile } from "~/storage/state";
+import { editJson, readStateJson, scopedFile } from "~/storage/state";
 
 export const usageHistory = z
   .object({
@@ -47,12 +47,12 @@ export function usageAt(directory: string, scope: string): UsageStore {
     },
     facts: () =>
       gate.run(async () => {
-        const { revision, turns } = await readJson(path, usageHistory);
+        const { revision, turns } = await readStateJson(path, usageHistory);
         return { facts: Object.values(turns), revision };
       }),
     mark: (fact) => write(fact, true),
     revision: () =>
-      gate.run(async () => (await readJson(path, usageHistory)).revision),
+      gate.run(async () => (await readStateJson(path, usageHistory)).revision),
     save: (fact) => write(fact, false),
   };
 }

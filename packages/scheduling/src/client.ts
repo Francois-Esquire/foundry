@@ -23,7 +23,10 @@ import {
   type SchedulerService,
 } from "./scheduler";
 import { ScheduleStore } from "./store/index";
-import { MemoryScheduleStore, memoryScheduleStore } from "./store/memory";
+import {
+  MemoryScheduleStore,
+  makeMemoryScheduleStoreWithEvents,
+} from "./store/memory";
 
 export interface SchedulerClientOptions extends SchedulerOptions {
   readonly dispatch: Layer.Layer<ScheduleDispatch>;
@@ -65,7 +68,7 @@ export const createSchedulerClient = (
   const channel = new EventChannel("scheduling");
   const store =
     provided === MemoryScheduleStore
-      ? Layer.effect(ScheduleStore, memoryScheduleStore(channel))
+      ? Layer.effect(ScheduleStore, makeMemoryScheduleStoreWithEvents(channel))
       : provided;
   const runtime = ManagedRuntime.make(
     Scheduler.layer(schedulerOptions).pipe(

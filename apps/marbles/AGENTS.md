@@ -27,6 +27,9 @@ explains which checkout a run uses and who owns its worktree.
 
 ## Hosts and storage
 
+- Packages own tables. Keep host state in memory and use JSON for recovery.
+  Consider extracting growing subsystems into packages. Never add a table
+  without an explicit decision.
 - Keep the steward stateless. Generations own workspace engines and SQLite.
   Check the [host lifecycle](CONTEXT.md#host-lifecycle) for handoff rules
   and [restart behavior](../documentation/marbles/reference/operations/state.md#what-survives-a-restart)

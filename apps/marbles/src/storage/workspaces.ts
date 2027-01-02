@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { emitResourceChange } from "~/database/resource-changes";
 import { nearestEnclosingWorkspace } from "~/lib/events/paths";
-import { editJson, readJson } from "~/storage/state";
+import { editJson, readStateJson } from "~/storage/state";
 import type { Workspace, WorkspaceRecord } from "~/storage/workspace";
 
 export interface TouchOptions {
@@ -99,12 +99,12 @@ export class WorkspaceRegistry {
     if (!this.#accepts(id)) {
       return;
     }
-    return (await readJson(this.#file, workspaces)).find(
+    return (await readStateJson(this.#file, workspaces)).find(
       (row) => row.id === id
     );
   }
   async list(): Promise<readonly WorkspaceRecord[]> {
-    return (await readJson(this.#file, workspaces))
+    return (await readStateJson(this.#file, workspaces))
       .filter((row) => this.#accepts(row.id))
       .sort((a, b) => (a.id < b.id ? -1 : Number(a.id > b.id)));
   }

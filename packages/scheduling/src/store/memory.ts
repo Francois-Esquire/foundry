@@ -147,7 +147,7 @@ const applied = (current: Records, write: ScheduleWrite): Records => {
   };
 };
 
-export const memoryScheduleStore = (
+export const makeMemoryScheduleStoreWithEvents = (
   channel: EventChannel
 ): Effect.Effect<ScheduleStoreService> =>
   Effect.map(
@@ -297,7 +297,7 @@ export const memoryScheduleStore = (
   );
 
 export const makeMemoryScheduleStore = Effect.suspend(() =>
-  memoryScheduleStore(new EventChannel("scheduling"))
+  makeMemoryScheduleStoreWithEvents(new EventChannel("scheduling"))
 );
 export const MemoryScheduleStore: Layer.Layer<ScheduleStore> = Layer.effect(
   ScheduleStore,

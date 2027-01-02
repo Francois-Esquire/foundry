@@ -7,7 +7,7 @@ import {
   type ProviderStore,
   writtenTexts,
 } from "~/lib/providers/store";
-import { editJson, readJson } from "~/storage/state";
+import { editJson, readStateJson } from "~/storage/state";
 
 const configuration = z
   .object({
@@ -37,14 +37,14 @@ export function providerStoreAt(directory: string): ProviderStore {
             key,
             (existing) => existing ?? newIdentityKey()
           )
-        : await readJson(identity, key);
+        : await readStateJson(identity, key);
       return value === undefined ? undefined : identityKeyFrom(value);
     },
     async read() {
-      return settings(await readJson(path, configuration));
+      return settings(await readStateJson(path, configuration));
     },
     async revision() {
-      return (await readJson(path, configuration)).revision;
+      return (await readStateJson(path, configuration)).revision;
     },
     async update(workspace, edit) {
       return settings(
