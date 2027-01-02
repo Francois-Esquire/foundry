@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.0.11](https://github.com/Francois-Esquire/foundry/compare/marbles-v0.0.10...marbles-v0.0.11) (2027-01-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* **events,marbles:** extract shared events and move host state to JSON ([#371](https://github.com/Francois-Esquire/foundry/issues/371))
+* **artifacts,marbles,works,modules:** hybrid ContentTree, flat unscoped blob GC, file watcher, and path confinement ([#369](https://github.com/Francois-Esquire/foundry/issues/369))
+* **marbles:** centralize configurable paths, rename rootDir to marblesDir, and separate top-level workspaces ([#365](https://github.com/Francois-Esquire/foundry/issues/365))
+* **marbles:** replace guest/VM jargon with sandbox and unbrand storage directories ([#362](https://github.com/Francois-Esquire/foundry/issues/362))
+
+### Features
+
+* **artifacts,marbles,works,modules:** hybrid ContentTree, flat unscoped blob GC, file watcher, and path confinement ([#369](https://github.com/Francois-Esquire/foundry/issues/369)) ([4fde1f3](https://github.com/Francois-Esquire/foundry/commit/4fde1f3bb461bd5d4c62836b206dc1636ef12820))
+* **events,marbles:** extract shared events and move host state to JSON ([#371](https://github.com/Francois-Esquire/foundry/issues/371)) ([5660b4e](https://github.com/Francois-Esquire/foundry/commit/5660b4ef905b08220e8cc07554d1bbedc5485cfb))
+* **website,docs:** overhaul OG art, SEO, AEO, and migrate docs to docs.foundry.sh ([#367](https://github.com/Francois-Esquire/foundry/issues/367)) ([07f97ac](https://github.com/Francois-Esquire/foundry/commit/07f97acf2451d2a98abca4fe54cca74236a85845))
+
+
+### Bug Fixes
+
+* **marbles,usage,sandbox:** remove non-compliant harness auth/usage readers and add isolated Claude sandbox sign-in ([#366](https://github.com/Francois-Esquire/foundry/issues/366)) ([99f8d88](https://github.com/Francois-Esquire/foundry/commit/99f8d88f3162798e437f4af07f054b1245a3ab2f))
+
+
+### Code Refactoring
+
+* **marbles:** centralize configurable paths, rename rootDir to marblesDir, and separate top-level workspaces ([#365](https://github.com/Francois-Esquire/foundry/issues/365)) ([aa6cd01](https://github.com/Francois-Esquire/foundry/commit/aa6cd017b435007b4261d7694712e031b08716bc))
+* **marbles:** replace guest/VM jargon with sandbox and unbrand storage directories ([#362](https://github.com/Francois-Esquire/foundry/issues/362)) ([6340174](https://github.com/Francois-Esquire/foundry/commit/63401740e63dedf44b42cda38b6bc8f0c5717f51))
+
 ## [0.0.10](https://github.com/Francois-Esquire/foundry/compare/marbles-v0.0.9...marbles-v0.0.10) (2026-12-30)
 
 
