@@ -17,7 +17,7 @@ Import shared helpers directly from their owning module:
 - `@foundry/lib/keyed-queue`: `KeyedQueue<Key>` for per-key async serialization with `AbortSignal` support and `idle()`.
 - `@foundry/lib/mime`: shared MIME constants and text MIME detection.
 - `@foundry/lib/network`: DNS hostname and port validation constants (`DNS_HOST_NAME_PATTERN`, `DNS_HOST_NAME_MAX_LENGTH`, `PORT_MIN`, `PORT_MAX`, `DESTINATION_PORTS_MAX`).
-- `@foundry/lib/node/*`: Node/Bun-only filesystem, locking, and process-tracking helpers (`atomic-file`, `file-lock`, `orphans`, `spawn-record`, `process-identity`).
+- `@foundry/lib/node/*`: Node/Bun-only filesystem, safe handle I/O, watching, locking, and process-tracking helpers (`atomic-file`, `file-lock`, `file-watch`, `orphans`, `process-identity`, `safe-fs`, `spawn-record`).
 - `@foundry/lib/ordering`: locale-independent string-key comparators.
 - `@foundry/lib/pagination`: page limits, page construction, and complete traversal through `collectPages`.
 - `@foundry/lib/patch`: `mergeMetadata`, `cloneMetadataPatch`, and `applyNullablePatch` for plain-JSON metadata and nullable field patches.

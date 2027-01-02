@@ -1,5 +1,5 @@
-import { lstat } from "node:fs/promises";
 import { join } from "node:path";
+import { isMissingPath, lstatOrNull } from "@foundry/lib/node/atomic-file";
 import ignore, { type Ignore } from "ignore";
 import { SandboxError } from "../errors";
 import { assertNotAborted } from "../sandbox-adapter";
@@ -16,15 +16,6 @@ const utf8Decoder = new TextDecoder();
 export interface IgnoreScope {
   readonly base: string;
   readonly matcher: Ignore;
-}
-
-function hasErrorCode(error: unknown, code: string): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    (error as { code?: unknown }).code === code
-  );
 }
 
 function isGitMetadataPath(rel: string): boolean {
@@ -45,7 +36,7 @@ async function readContainedIgnoreText(
   try {
     handle = await openContainedFile(root, relPath);
   } catch (error: unknown) {
-    if (hasErrorCode(error, "ENOENT") || hasErrorCode(error, "ENOTDIR")) {
+    if (isMissingPath(error)) {
       return undefined;
     }
     throw error;
@@ -81,16 +72,8 @@ async function readGitInfoExclude(
   sourceRoot: string,
   signal?: AbortSignal
 ): Promise<string | undefined> {
-  let gitStat: Awaited<ReturnType<typeof lstat>>;
-  try {
-    gitStat = await lstat(join(sourceRoot, ".git"));
-  } catch (error: unknown) {
-    if (hasErrorCode(error, "ENOENT")) {
-      return undefined;
-    }
-    throw error;
-  }
-  if (gitStat.isFile()) {
+  const gitStat = await lstatOrNull(join(sourceRoot, ".git"));
+  if (gitStat === null || gitStat.isFile()) {
     return undefined;
   }
   return await readContainedIgnoreText(sourceRoot, ".git/info/exclude", signal);

@@ -3,7 +3,6 @@ import type { Dirent } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import {
   chmod,
-  constants,
   cp,
   lstat,
   mkdir,
@@ -16,6 +15,13 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import { KeyedQueue } from "@foundry/lib/keyed-queue";
+import { hasErrorCode } from "@foundry/lib/node/atomic-file";
+import {
+  openRegularFileRead,
+  readHandleRange,
+  SafeFsError,
+  writeHandleBytes,
+} from "@foundry/lib/node/safe-fs";
 import type { InstallationId } from "../domain";
 import type {
   ModuleFilesPersistence,
@@ -399,15 +405,6 @@ async function moveLegacyLiveDirectory(
   await rmdir(legacy).catch(() => undefined);
 }
 
-function hasErrorCode(error: unknown, code: string): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    error.code === code
-  );
-}
-
 function missingOnly(error: unknown): undefined {
   if (!hasErrorCode(error, "ENOENT")) {
     throw error;
@@ -459,18 +456,14 @@ async function assertRealDirectory(
 }
 
 async function openHostFile(file: string): Promise<FileHandle | undefined> {
-  let handle: FileHandle;
   try {
-    handle = await open(
-      file,
-      // biome-ignore lint/suspicious/noBitwiseOperators: Node open flags require a bitmask to reject symlinks.
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
-    );
+    const { handle } = await openRegularFileRead(file, { noFollow: true });
+    return handle;
   } catch (error) {
     if (hasErrorCode(error, "ENOENT")) {
       return;
     }
-    if (hasErrorCode(error, "ELOOP")) {
+    if (error instanceof SafeFsError && error.code === "not_regular_file") {
       throw new ModuleInstallationFilesError(
         "Installation backup is not a real file",
         { cause: error }
@@ -478,44 +471,15 @@ async function openHostFile(file: string): Promise<FileHandle | undefined> {
     }
     throw error;
   }
-  try {
-    if (!(await handle.stat()).isFile()) {
-      throw new ModuleInstallationFilesError(
-        "Installation backup is not a real file"
-      );
-    }
-  } catch (error) {
-    await handle.close();
-    throw error;
-  }
-  return handle;
 }
 
 async function copyInto(source: FileHandle, target: string): Promise<void> {
   const destination = await open(target, "wx", PRIVATE_FILE_MODE);
   try {
-    const buffer = new Uint8Array(COPY_CHUNK_BYTES);
-    let position = 0;
-    for (;;) {
-      const { bytesRead } = await source.read(
-        buffer,
-        0,
-        buffer.length,
-        position
-      );
-      if (bytesRead === 0) {
-        break;
-      }
-      let written = 0;
-      while (written < bytesRead) {
-        const { bytesWritten } = await destination.write(
-          buffer,
-          written,
-          bytesRead - written
-        );
-        written += bytesWritten;
-      }
-      position += bytesRead;
+    for await (const chunk of readHandleRange(source, {
+      chunkBytes: COPY_CHUNK_BYTES,
+    })) {
+      await writeHandleBytes(destination, chunk, target);
     }
     await destination.chmod(PRIVATE_FILE_MODE);
   } finally {

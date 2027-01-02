@@ -20,7 +20,10 @@ import {
   ensurePrivateDirectory,
   hasErrorCode,
   isMissingPath,
+  lstatOrNull,
   readJsonFile,
+  realpathOrNull,
+  statOrNull,
   syncDirectory,
   syncDirectorySync,
   writeFileAtomic,
@@ -304,4 +307,89 @@ it("enforces POSIX ownership, mode, and symlink safety in ensureOwnedDirectory, 
   } finally {
     platform.mockRestore();
   }
+});
+
+it("streams AsyncIterable chunks atomically and cleans up or preserves temporaryPath on failure", async () => {
+  const target = join(directory, "streamed.txt");
+  const customTemp = join(directory, "custom.tmp");
+  async function* chunks() {
+    yield new TextEncoder().encode("hello ");
+    yield new TextEncoder().encode("streamed ");
+    yield new TextEncoder().encode("world");
+  }
+  await writeFileAtomic(target, chunks(), {
+    fsync: true,
+    mode: 0o600,
+    temporaryPath: customTemp,
+  });
+  expect(await readFile(target, "utf8"), "streamed contents").toBe(
+    "hello streamed world"
+  );
+  expect(await permissions(target), "streamed mode").toBe(0o600);
+  expect(await readdir(directory), "custom temp cleaned up").toEqual([
+    "streamed.txt",
+  ]);
+
+  const existingTemp = join(directory, "occupied.tmp");
+  await writeFile(existingTemp, "keep-me");
+  await expect(
+    writeFileAtomic(join(directory, "other.txt"), "new", {
+      temporaryPath: existingTemp,
+    }),
+    "rejects occupied temporaryPath"
+  ).rejects.toThrow(expect.objectContaining({ code: "EEXIST" }));
+  expect(
+    await readFile(existingTemp, "utf8"),
+    "pre-existing temporaryPath preserved"
+  ).toBe("keep-me");
+
+  async function* failingChunks() {
+    yield new TextEncoder().encode("partial");
+    throw new Error("stream boom");
+  }
+  await expect(
+    writeFileAtomic(target, failingChunks()),
+    "propagates stream failure"
+  ).rejects.toThrow("stream boom");
+  expect(await readFile(target, "utf8"), "target unchanged after failure").toBe(
+    "hello streamed world"
+  );
+  expect(
+    (await readdir(directory)).filter((name) => name.endsWith(".tmp")),
+    "no temp left after stream failure"
+  ).toEqual(["occupied.tmp"]);
+});
+
+it("returns null for missing paths in statOrNull, lstatOrNull, and realpathOrNull", async () => {
+  const file = join(directory, "present.txt");
+  await writeFile(file, "ok");
+  const broken = join(directory, "broken-link");
+  symlinkSync(join(directory, "nowhere"), broken);
+
+  expect((await statOrNull(file))?.isFile(), "existing file stat").toBe(true);
+  expect(
+    await statOrNull(join(directory, "missing")),
+    "missing stat"
+  ).toBeNull();
+  expect(
+    await statOrNull(join(file, "child")),
+    "ENOTDIR stat returns null"
+  ).toBeNull();
+
+  expect(
+    (await lstatOrNull(broken))?.isSymbolicLink(),
+    "broken link lstat"
+  ).toBe(true);
+  expect(await statOrNull(broken), "broken link stat returns null").toBeNull();
+  expect(
+    await lstatOrNull(join(directory, "missing")),
+    "missing lstat"
+  ).toBeNull();
+
+  expect(await realpathOrNull(file), "existing realpath").toBeTruthy();
+  expect(await realpathOrNull(broken), "broken link realpath").toBeNull();
+  expect(
+    await realpathOrNull(join(directory, "missing")),
+    "missing realpath"
+  ).toBeNull();
 });

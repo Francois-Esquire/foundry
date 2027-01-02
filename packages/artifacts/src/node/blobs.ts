@@ -1,7 +1,16 @@
-import { constants } from "node:fs";
-import { mkdir, open, readdir, realpath, stat, unlink } from "node:fs/promises";
+import { mkdir, readdir, realpath, unlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { hasErrorCode, writeFileAtomic } from "@foundry/lib/node/atomic-file";
+import {
+  hasErrorCode,
+  realpathOrNull,
+  statOrNull,
+  writeFileAtomic,
+} from "@foundry/lib/node/atomic-file";
+import {
+  openRegularFileRead,
+  readHandleRange,
+  SafeFsError,
+} from "@foundry/lib/node/safe-fs";
 
 import type { BlobFiles } from "../blob-staging";
 import { stagingArea } from "./staging";
@@ -15,14 +24,7 @@ export function blobFiles(root: string): BlobFiles {
     return realpath(directory);
   }
   async function located(): Promise<string | undefined> {
-    try {
-      return await realpath(directory);
-    } catch (error) {
-      if (hasErrorCode(error, "ENOENT")) {
-        return;
-      }
-      throw error;
-    }
+    return (await realpathOrNull(directory)) ?? undefined;
   }
   function filename(path: string): string {
     if (!BLOB_FILENAME.test(path)) {
@@ -42,13 +44,9 @@ export function blobFiles(root: string): BlobFiles {
         if (!BLOB_FILENAME.test(entry.name)) {
           continue;
         }
-        try {
-          const info = await stat(join(base, entry.name));
+        const info = await statOrNull(join(base, entry.name));
+        if (info !== null) {
           yield { modifiedAt: info.mtime, path: entry.name };
-        } catch (error) {
-          if (!hasErrorCode(error, "ENOENT")) {
-            throw error;
-          }
         }
       }
     },
@@ -62,33 +60,30 @@ export function blobFiles(root: string): BlobFiles {
       return path;
     },
     async *read(path, { start, end }) {
-      const file = await open(
-        join((await located()) ?? directory, filename(path)),
-        // biome-ignore lint/suspicious/noBitwiseOperators: Node open flags require a bitmask to reject symlinks.
-        constants.O_RDONLY | constants.O_NOFOLLOW
-      );
+      const target = join((await located()) ?? directory, filename(path));
+      let opened: Awaited<ReturnType<typeof openRegularFileRead>>;
       try {
-        const stats = await file.stat();
-        if (!stats.isFile()) {
-          throw new Error("Blob source is not a regular file");
+        opened = await openRegularFileRead(target, { noFollow: true });
+      } catch (error) {
+        if (error instanceof SafeFsError && error.code === "not_regular_file") {
+          throw new Error("Blob source is not a regular file", {
+            cause: error,
+          });
         }
-        let offset = start;
-        while (offset < end) {
-          const buffer = new Uint8Array(Math.min(64 * 1024, end - offset));
-          const { bytesRead } = await file.read(
-            buffer,
-            0,
-            buffer.length,
-            offset
-          );
-          if (bytesRead === 0) {
-            throw new Error("Blob source ended early");
-          }
-          offset += bytesRead;
-          yield buffer.subarray(0, bytesRead);
+        throw error;
+      }
+      try {
+        yield* readHandleRange(opened.handle, { end, start, strict: true });
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          error.message === "File source ended early"
+        ) {
+          throw new Error("Blob source ended early", { cause: error });
         }
+        throw error;
       } finally {
-        await file.close();
+        await opened.handle.close();
       }
     },
     async remove(path) {

@@ -1,17 +1,13 @@
 import {
-  chmodSync,
   existsSync,
   lstatSync,
-  mkdirSync,
   readFileSync,
   realpathSync,
-  renameSync,
-  rmSync,
   statSync,
-  writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { writeFileAtomicSync } from "@foundry/lib/node/atomic-file";
 import { cli } from "~/providers/cli";
 import {
   hasCodexInlineMcpServers,
@@ -106,21 +102,10 @@ function writeTextAtomic(
   scope: SetupScope
 ): void {
   const { mode, target } = resolveWriteDestination(path, scope);
-  mkdirSync(dirname(target), { recursive: true });
-  const temp = `${target}.${crypto.randomUUID()}.tmp`;
-  try {
-    writeFileSync(temp, content, {
-      encoding: "utf8",
-      flag: "wx",
-      ...(mode === undefined ? {} : { mode }),
-    });
-    if (mode !== undefined) {
-      chmodSync(temp, mode);
-    }
-    renameSync(temp, target);
-  } finally {
-    rmSync(temp, { force: true });
-  }
+  writeFileAtomicSync(target, content, {
+    createDirectory: true,
+    ...(mode === undefined ? {} : { mode }),
+  });
 }
 
 function writeJsonAtomic(

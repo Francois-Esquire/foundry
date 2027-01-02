@@ -1,7 +1,8 @@
-import { readdir, rename, rm, stat, utimes } from "node:fs/promises";
+import { readdir, rename, rm, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import {
   hasErrorCode,
+  statOrNull,
   syncDirectory,
   writeFileAtomic,
 } from "@foundry/lib/node/atomic-file";
@@ -102,12 +103,5 @@ export function stagingArea(
 }
 
 async function changedAt(path: string): Promise<number> {
-  try {
-    return (await stat(path)).mtimeMs;
-  } catch (error) {
-    if (hasErrorCode(error, "ENOENT")) {
-      return Date.now();
-    }
-    throw error;
-  }
+  return (await statOrNull(path))?.mtimeMs ?? Date.now();
 }

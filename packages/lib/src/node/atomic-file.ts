@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import type { Stats } from "node:fs";
 import {
   chmodSync,
   closeSync,
@@ -12,7 +13,17 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  open,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 export function hasErrorCode(error: unknown, code: string): boolean {
@@ -23,11 +34,45 @@ export function isMissingPath(error: unknown): boolean {
   return hasErrorCode(error, "ENOENT") || hasErrorCode(error, "ENOTDIR");
 }
 
+export async function statOrNull(path: string): Promise<Stats | null> {
+  try {
+    return await stat(path);
+  } catch (error) {
+    if (isMissingPath(error)) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+export async function lstatOrNull(path: string): Promise<Stats | null> {
+  try {
+    return await lstat(path);
+  } catch (error) {
+    if (isMissingPath(error)) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+export async function realpathOrNull(path: string): Promise<string | null> {
+  try {
+    return await realpath(path);
+  } catch (error) {
+    if (isMissingPath(error)) {
+      return null;
+    }
+    throw error;
+  }
+}
+
 export interface AtomicWriteOptions {
   readonly createDirectory?: boolean;
   readonly directoryMode?: number;
   readonly fsync?: boolean;
   readonly mode?: number;
+  readonly temporaryPath?: string;
 }
 
 const DEFAULT_FILE_MODE = 0o666;
@@ -36,9 +81,51 @@ function temporaryBeside(path: string): string {
   return `${path}.${randomUUID()}.tmp`;
 }
 
+function isAsyncIterableBytes(
+  value: string | Uint8Array | AsyncIterable<Uint8Array>
+): value is AsyncIterable<Uint8Array> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !(value instanceof Uint8Array) &&
+    Symbol.asyncIterator in value
+  );
+}
+
+async function writeTemporaryAtomic(
+  temporary: string,
+  contents: string | Uint8Array | AsyncIterable<Uint8Array>,
+  fsync: boolean,
+  mode: number | undefined
+): Promise<boolean> {
+  if (isAsyncIterableBytes(contents) || fsync || mode !== undefined) {
+    const file = await open(temporary, "wx", mode ?? DEFAULT_FILE_MODE);
+    try {
+      if (isAsyncIterableBytes(contents)) {
+        for await (const chunk of contents) {
+          await file.writeFile(chunk);
+        }
+      } else {
+        await file.writeFile(contents);
+      }
+      if (mode !== undefined) {
+        await file.chmod(mode);
+      }
+      if (fsync) {
+        await file.sync();
+      }
+    } finally {
+      await file.close();
+    }
+    return true;
+  }
+  await writeFile(temporary, contents, { flag: "wx" });
+  return true;
+}
+
 export async function writeFileAtomic(
   path: string,
-  contents: string | Uint8Array,
+  contents: string | Uint8Array | AsyncIterable<Uint8Array>,
   options: AtomicWriteOptions = {}
 ): Promise<void> {
   const {
@@ -46,6 +133,7 @@ export async function writeFileAtomic(
     directoryMode,
     fsync = false,
     mode,
+    temporaryPath,
   } = options;
   if (createDirectory || directoryMode !== undefined) {
     await mkdir(dirname(path), {
@@ -53,27 +141,21 @@ export async function writeFileAtomic(
       ...(directoryMode === undefined ? {} : { mode: directoryMode }),
     });
   }
-  const temporary = temporaryBeside(path);
+  const temporary = temporaryPath ?? temporaryBeside(path);
+  let cleanup = false;
   try {
-    if (fsync || mode !== undefined) {
-      const file = await open(temporary, "wx", mode ?? DEFAULT_FILE_MODE);
-      try {
-        await file.writeFile(contents);
-        if (mode !== undefined) {
-          await file.chmod(mode);
-        }
-        if (fsync) {
-          await file.sync();
-        }
-      } finally {
-        await file.close();
-      }
-    } else {
-      await writeFile(temporary, contents, { flag: "wx" });
-    }
+    cleanup = await writeTemporaryAtomic(temporary, contents, fsync, mode);
     await rename(temporary, path);
+    cleanup = false;
+  } catch (error) {
+    if (!hasErrorCode(error, "EEXIST")) {
+      cleanup = true;
+    }
+    throw error;
   } finally {
-    await rm(temporary, { force: true });
+    if (cleanup) {
+      await rm(temporary, { force: true });
+    }
   }
   if (fsync) {
     await syncDirectory(dirname(path));
