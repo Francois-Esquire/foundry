@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import {
   chmod,
@@ -1871,5 +1872,95 @@ describe("file-backed artifact reader and watcher", () => {
       watcher.watchedDirectories(),
       "closes parent directory watcher on unsubscribe"
     ).toEqual([]);
+  });
+
+  it("isolates throwing subscribers, detects same-size mtime-preserved swaps, and rejects non-regular files without blocking", async () => {
+    const dir = await temporary("artifact-watcher-hardening-");
+    const target = join(dir, "swap.txt");
+    await writeFile(target, "aaaa", "utf8");
+    const initialDigest = await sha256Hex("aaaa");
+    const tracked = { bytes: 4, digest: initialDigest, file: target };
+
+    const errors: unknown[] = [];
+    const watcher = artifactFileWatcher({
+      debounceMs: 20,
+      onError: (error) => {
+        errors.push(error);
+      },
+    });
+    onTestFinished(() => watcher.close());
+
+    expect(
+      await watcher.check(tracked),
+      "populates stat cache for initial content"
+    ).toBeNull();
+
+    const originalStats = await stat(target);
+    const replacement = join(dir, ".swap.txt.tmp");
+    await writeFile(replacement, "bbbb", "utf8");
+    await rename(replacement, target);
+    await utimes(target, originalStats.atime, originalStats.mtime);
+
+    const swapped = await watcher.check(tracked);
+    expect(
+      swapped,
+      "detects same-size content replacement when mtime is restored"
+    ).toEqual({
+      bytes: 4,
+      digest: await sha256Hex("bbbb"),
+      file: target,
+      kind: "changed",
+    });
+
+    const latestDigest = await sha256Hex("bbbb");
+    const baseline = { bytes: 4, digest: latestDigest, file: target };
+    const secondReceived: ArtifactFileChange[][] = [];
+    const unsubFirst = watcher.subscribe([baseline], () => {
+      throw new Error("first subscriber failed");
+    });
+    const unsubSecond = watcher.subscribe([baseline], (changes) => {
+      secondReceived.push([...changes]);
+    });
+
+    await writeFile(target, "cccc", "utf8");
+    const thirdDigest = await sha256Hex("cccc");
+    await eventually(() => {
+      expect(secondReceived.flat()).toContainEqual({
+        bytes: 4,
+        digest: thirdDigest,
+        file: target,
+        kind: "changed",
+      });
+    });
+    expect(errors, "forwards subscriber error to onError").toContainEqual(
+      expect.objectContaining({ message: "first subscriber failed" })
+    );
+    unsubFirst();
+    unsubSecond();
+
+    const reader = nodeFileReader();
+    const subdir = join(dir, "nested");
+    await mkdir(subdir);
+    await expect(
+      Array.fromAsync(reader.read(subdir)),
+      "rejects directory as non-regular file"
+    ).rejects.toThrow("External file is not a regular file");
+
+    if (process.platform !== "win32") {
+      const fifo = join(dir, "named.pipe");
+      execFileSync("mkfifo", [fifo]);
+      await expect(
+        Array.fromAsync(reader.read(fifo)),
+        "rejects readerless FIFO without blocking"
+      ).rejects.toThrow("External file is not a regular file");
+      expect(
+        await watcher.check({
+          bytes: 0,
+          digest: await sha256Hex(""),
+          file: fifo,
+        }),
+        "watcher treats readerless FIFO as removed without blocking"
+      ).toEqual({ file: fifo, kind: "removed" });
+    }
   });
 });

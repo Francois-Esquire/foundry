@@ -94,11 +94,12 @@ export async function* readExternalFile(
   if (!fileReader) {
     throw new Error("File-backed entry requires fileReader");
   }
-  if (start >= end) {
+  const fullRead = start === 0 && end === entry.bytes;
+  if (start >= end && !fullRead) {
     return;
   }
   const expected = end - start;
-  const hash = start === 0 && end === entry.bytes ? sha256.create() : undefined;
+  const hash = fullRead ? sha256.create() : undefined;
   let length = 0;
   for await (const bytes of fileReader.read(entry.file, { end, start })) {
     length += bytes.byteLength;

@@ -1,14 +1,19 @@
-import { realpath } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import {
   type ArtifactOperations,
   type ArtifactSubstrate,
   type EntryInputs,
+  type ExternalFileRange,
   type ExternalFileReader,
   InvalidArtifactInputError,
 } from "@foundry/artifacts";
-import { nodeFileReader } from "@foundry/artifacts/node";
 import { isFilesystemPathWithin } from "@foundry/lib/paths";
+
+const READ_CHUNK_BYTES = 64 * 1024;
+// biome-ignore lint/suspicious/noBitwiseOperators: POSIX open flags combine bitmasks.
+const OPEN_READ_FLAGS = constants.O_RDONLY | constants.O_NONBLOCK;
 
 async function resolveCanonicalRoots(
   allowedRoots: readonly string[] | undefined
@@ -67,10 +72,67 @@ async function assertConfinedFilePath(
   return canonical;
 }
 
+async function* readConfinedNodeFile(
+  locator: string,
+  allowedRoots: readonly string[] | undefined,
+  range: ExternalFileRange | undefined
+): AsyncIterable<Uint8Array> {
+  const canonical = await assertConfinedFilePath(locator, allowedRoots);
+  const handle = await open(canonical, OPEN_READ_FLAGS);
+  try {
+    const stats = await handle.stat();
+    if (!stats.isFile()) {
+      throw new Error(`External file is not a regular file: ${locator}`);
+    }
+    const rechecked = await assertConfinedFilePath(locator, allowedRoots);
+    const currentStats = await stat(rechecked).catch(() => null);
+    if (
+      currentStats === null ||
+      currentStats.dev !== stats.dev ||
+      currentStats.ino !== stats.ino
+    ) {
+      throw new InvalidArtifactInputError(
+        "file",
+        `External file path "${locator}" changed while opening`
+      );
+    }
+    const start = range?.start ?? 0;
+    const limit =
+      range?.end === undefined ? stats.size : Math.min(range.end, stats.size);
+    let offset = start;
+    while (offset < limit) {
+      const buffer = new Uint8Array(Math.min(READ_CHUNK_BYTES, limit - offset));
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset);
+      if (bytesRead === 0) {
+        break;
+      }
+      offset += bytesRead;
+      yield buffer.subarray(0, bytesRead);
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
 export function confinedFileReader(
   allowedRoots: readonly string[] | undefined,
-  base: ExternalFileReader = nodeFileReader()
+  base?: ExternalFileReader
 ): ExternalFileReader {
+  if (base === undefined) {
+    return {
+      read(locator, range) {
+        return readConfinedNodeFile(locator, allowedRoots, range);
+      },
+      async stat(locator: string) {
+        const canonical = await assertConfinedFilePath(locator, allowedRoots);
+        const stats = await stat(canonical);
+        if (!stats.isFile()) {
+          throw new Error(`External file is not a regular file: ${locator}`);
+        }
+        return { bytes: stats.size };
+      },
+    };
+  }
   const baseStat = base.stat;
   const baseUrl = base.url;
   return {

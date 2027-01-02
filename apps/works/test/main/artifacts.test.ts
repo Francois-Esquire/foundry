@@ -369,6 +369,29 @@ describe("Works artifacts management", () => {
         "file inside allowedFileRoots reads back"
       ).toBe("# Inside workspace\n");
 
+      const ranged = await confined.readFileRange(
+        created.contentId as never,
+        "allowed.md",
+        { end: 8, start: 2 }
+      );
+      const rangedChunks: Uint8Array[] = [];
+      for await (const chunk of ranged?.body ?? []) {
+        rangedChunks.push(chunk);
+      }
+      expect(
+        new TextDecoder().decode(Buffer.concat(rangedChunks)),
+        "ranged read inside allowedFileRoots reads back"
+      ).toBe("Inside");
+
+      await rm(insideFile);
+      await symlink(outsideFile, insideFile);
+      await expect(
+        confined.readFile(created.contentId as never, "allowed.md"),
+        "blocks read when previously allowed file is swapped for an escaping symlink"
+      ).rejects.toBeInstanceOf(InvalidArtifactInputError);
+      await rm(insideFile);
+      await writeFile(insideFile, "# Inside workspace\n");
+
       for (const forbidden of [
         "/etc/passwd",
         outsideFile,

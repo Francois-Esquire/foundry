@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   renameSync,
   rmSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -167,6 +169,26 @@ it("migrates legacy per-scope blob files into the shared flat blobs directory on
   mkdirSync(blobsDir, { recursive: true });
   writeFileSync(join(blobsDir, conflictBlobName), "existing-destination");
 
+  const symlinkTargetScope = join(dir, "external-legacy-scope");
+  const symlinkTargetBlobs = join(symlinkTargetScope, "blobs");
+  const symlinkedBlobName = randomUUID();
+  mkdirSync(symlinkTargetBlobs, { recursive: true });
+  writeFileSync(join(symlinkTargetBlobs, symlinkedBlobName), "symlinked-scope");
+  const symlinkScopePath = join(artifactsDir, "ws-linked");
+  symlinkSync(symlinkTargetScope, symlinkScopePath);
+
+  const externalBlobsTarget = join(dir, "external-blobs-dir");
+  const symlinkedBlobsFile = randomUUID();
+  mkdirSync(externalBlobsTarget, { recursive: true });
+  writeFileSync(
+    join(externalBlobsTarget, symlinkedBlobsFile),
+    "symlinked-blobs"
+  );
+  const linkedBlobsScope = join(artifactsDir, "ws-linked-blobs");
+  mkdirSync(linkedBlobsScope, { recursive: true });
+  const linkedBlobsPath = join(linkedBlobsScope, "blobs");
+  symlinkSync(externalBlobsTarget, linkedBlobsPath);
+
   const hosted = await HostedWorkspaces.open({
     artifacts: artifactsDir,
     marblesDir,
@@ -178,6 +200,14 @@ it("migrates legacy per-scope blob files into the shared flat blobs directory on
     expect(readFileSync(join(blobsDir, conflictBlobName), "utf8")).toBe(
       "existing-destination"
     );
+    expect(readFileSync(join(blobsDir, symlinkedBlobName), "utf8")).toBe(
+      "symlinked-scope"
+    );
+    expect(lstatSync(symlinkScopePath).isSymbolicLink()).toBe(true);
+    expect(readFileSync(join(blobsDir, symlinkedBlobsFile), "utf8")).toBe(
+      "symlinked-blobs"
+    );
+    expect(lstatSync(linkedBlobsPath).isSymbolicLink()).toBe(true);
 
     const store = new SqliteArtifactStore({
       database: hosted.database,

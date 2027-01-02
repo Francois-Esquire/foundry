@@ -1210,4 +1210,82 @@ describe.each(adapters)("hybrid file-backed ContentTree on %s", (_, open) => {
       "delete never touches external files"
     ).toBe(true);
   });
+
+  it("validates full reads of 0-byte external files while keeping empty subranges empty", async () => {
+    const { files, store } = await open();
+    const external = new Map<string, Uint8Array>([
+      ["/workspace/empty.txt", new Uint8Array()],
+      ["/workspace/nonempty.txt", new TextEncoder().encode("abcdef")],
+    ]);
+    const fileReader = {
+      async *read(
+        locator: string,
+        range?: { readonly end?: number; readonly start: number }
+      ) {
+        const bytes = external.get(locator);
+        if (bytes === undefined) {
+          throw new Error(`Missing external file: ${locator}`);
+        }
+        const start = range?.start ?? 0;
+        const end = range?.end ?? bytes.byteLength;
+        if (start < end) {
+          yield await Promise.resolve(bytes.slice(start, end));
+        }
+      },
+      stat(locator: string) {
+        const bytes = external.get(locator);
+        if (bytes === undefined) {
+          return Promise.reject(new Error(`Missing external file: ${locator}`));
+        }
+        return Promise.resolve({ bytes: bytes.byteLength });
+      },
+    };
+    const artifacts = new Artifacts({
+      fileReader,
+      ...(files ? { files } : {}),
+      store,
+    });
+
+    const zeroByte = await artifacts.create({
+      entries: {
+        "bad-empty.txt": {
+          bytes: 0,
+          digest: "0".repeat(64),
+          file: "/workspace/empty.txt",
+        },
+        "empty.txt": { file: "/workspace/empty.txt", mime: "text/plain" },
+        "nonempty.txt": { file: "/workspace/nonempty.txt", mime: "text/plain" },
+      },
+      name: "Zero Byte",
+      type: "text/plain",
+    });
+    const content = required(zeroByte.content);
+
+    expect(
+      (await artifacts.readFile(content.id, "empty.txt"))?.blob.byteLength,
+      "valid 0-byte external file reads empty"
+    ).toBe(0);
+
+    const emptySubrange = required(
+      await artifacts.readFileRange(content.id, "nonempty.txt", {
+        end: 2,
+        start: 2,
+      })
+    );
+    expect(
+      await body(emptySubrange.body),
+      "empty subrange on non-empty file returns empty"
+    ).toBe("");
+
+    await expect(
+      artifacts.readFile(content.id, "bad-empty.txt"),
+      "0-byte external file with wrong digest rejects"
+    ).rejects.toThrow("File digest mismatch");
+
+    external.delete("/workspace/empty.txt");
+    await expect(
+      artifacts.readFile(content.id, "empty.txt"),
+      "deleted 0-byte external file fails to read"
+    ).rejects.toThrow("Missing external file");
+  });
 });

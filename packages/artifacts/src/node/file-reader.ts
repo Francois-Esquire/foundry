@@ -7,11 +7,13 @@ import type {
 } from "../substrate";
 
 const READ_CHUNK_BYTES = 64 * 1024;
+// biome-ignore lint/suspicious/noBitwiseOperators: POSIX open flags combine bitmasks.
+const OPEN_READ_FLAGS = constants.O_RDONLY | constants.O_NONBLOCK;
 
 export function nodeFileReader(): ExternalFileReader {
   return {
     async *read(file: string, range?: ExternalFileRange) {
-      const handle = await open(file, constants.O_RDONLY);
+      const handle = await open(file, OPEN_READ_FLAGS);
       try {
         const stats = await handle.stat();
         if (!stats.isFile()) {

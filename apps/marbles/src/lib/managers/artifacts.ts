@@ -54,7 +54,10 @@ function entriesOf(files: ArtifactFiles, fallbackMime?: string): FileInputs {
   return Object.fromEntries(
     Object.entries(files).map(([path, content]) => {
       if (isFileInput(content)) {
-        if ("file" in content || "path" in content) {
+        if (
+          ("file" in content && content.file !== undefined) ||
+          "path" in content
+        ) {
           throw new Error(
             "artifact.write(): external file references are not accepted from step code"
           );

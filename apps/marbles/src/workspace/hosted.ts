@@ -1,12 +1,14 @@
 import type { Dirent } from "node:fs";
 import {
   link,
+  lstat,
   mkdir,
   readdir,
   readFile,
   realpath,
   rename,
   rmdir,
+  stat,
   unlink,
 } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -137,10 +139,14 @@ async function moveLegacyBlobFile(
 
 async function removeEmptyDirectory(directory: string): Promise<void> {
   try {
+    if ((await lstat(directory)).isSymbolicLink()) {
+      return;
+    }
     await rmdir(directory);
   } catch (error) {
     if (
       hasErrorCode(error, "ENOENT") ||
+      hasErrorCode(error, "ENOTDIR") ||
       hasErrorCode(error, "ENOTEMPTY") ||
       hasErrorCode(error, "EEXIST")
     ) {
@@ -188,6 +194,21 @@ async function migrateScopeBlobs(
   await removeEmptyDirectory(scopeDir);
 }
 
+async function isDirectoryTarget(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isDirectory();
+  } catch (error) {
+    if (
+      hasErrorCode(error, "ENOENT") ||
+      hasErrorCode(error, "ENOTDIR") ||
+      hasErrorCode(error, "ELOOP")
+    ) {
+      return false;
+    }
+    throw error;
+  }
+}
+
 async function migrateLegacyArtifactBlobs(artifactsDir: string): Promise<void> {
   const root = resolve(artifactsDir);
   const children = await readDirectoryEntries(root);
@@ -196,8 +217,15 @@ async function migrateLegacyArtifactBlobs(artifactsDir: string): Promise<void> {
   }
   const targetBlobsDir = artifactBlobsPath(root);
   for (const child of children) {
-    if (child.isDirectory() && child.name !== "blobs") {
-      await migrateScopeBlobs(join(root, child.name), targetBlobsDir);
+    if (child.name === "blobs") {
+      continue;
+    }
+    const scopeDir = join(root, child.name);
+    if (
+      child.isDirectory() ||
+      (child.isSymbolicLink() && (await isDirectoryTarget(scopeDir)))
+    ) {
+      await migrateScopeBlobs(scopeDir, targetBlobsDir);
     }
   }
 }

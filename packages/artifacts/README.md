@@ -266,7 +266,9 @@ filesystem's directories. Hosts use them for a selected release's files.
 
 Use `blobFiles(root)` as `Artifacts`'s optional `files` capability to store managed blob
 bytes in flat, ID-addressed files (UUID filenames, never SHA-256 hashes). Those backing files
-remain separate from editable directories and from external `file`-backed entries.
+remain separate from editable directories and from external `file`-backed entries. The managed
+`<blobsDir>` directory is private to `blobFiles`; unmanaged external `file` entries must not
+target files stored inside it, because orphan blob pruning only checks `artifact_blobs` records.
 Changed bytes are staged before record commit. A rewritten object's previous
 backing file and every unreferenced blob are removed after commit. Each operation
 reclaims the blobs it released; `sweep` is the full backstop. `ArtifactApplicationError` means records
@@ -282,10 +284,10 @@ For `file`-backed entries on Node/Bun, `@foundry/artifacts/node` exports `nodeFi
 and `artifactFileWatcher()` (plus `trackedArtifactFiles(tree)`). `nodeFileReader()` reads
 any path recorded in `ContentTree` without path-confinement checks, so hosts accepting input
 from untrusted callers should wrap or confine `fileReader` (and validate incoming `file`
-locators) at their boundary. `artifactFileWatcher()` combines lazy `stat` (`mtimeMs` + `size`)
-caching before re-hashing with debounced OS-native `fs.watch` handles on unique parent
-directories—handling atomic editor saves/renames, filtering down to tracked filenames, and
-opening watchers only while subscribed.
+locators) at their boundary. `artifactFileWatcher()` combines lazy `stat` (`mtimeMs`, `ctimeMs`,
+`ino`, and `size`) caching before re-hashing with debounced OS-native `fs.watch` handles on
+unique parent directories—handling atomic editor saves/renames, filtering down to tracked
+filenames, and opening watchers only while subscribed.
 
 ## Public entries
 

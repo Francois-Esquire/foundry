@@ -8,6 +8,8 @@ import type { ContentTree } from "../schema";
 
 const DEFAULT_DEBOUNCE_MS = 50;
 const HASH_CHUNK_BYTES = 64 * 1024;
+// biome-ignore lint/suspicious/noBitwiseOperators: POSIX open flags combine bitmasks.
+const OPEN_READ_FLAGS = constants.O_RDONLY | constants.O_NONBLOCK;
 
 export interface TrackedArtifactFile {
   readonly bytes: number;
@@ -44,7 +46,9 @@ export interface ArtifactFileWatcher {
 
 interface StatCacheEntry {
   readonly bytes: number;
+  readonly ctimeMs: number;
   readonly digest: string;
+  readonly ino: number;
   readonly mtimeMs: number;
   readonly size: number;
 }
@@ -121,6 +125,8 @@ export function artifactFileWatcher(
     const cached = statCache.get(resolved);
     if (
       cached !== undefined &&
+      cached.ctimeMs === info.ctimeMs &&
+      cached.ino === info.ino &&
       cached.mtimeMs === info.mtimeMs &&
       cached.size === info.size
     ) {
@@ -139,7 +145,7 @@ export function artifactFileWatcher(
   > {
     let handle: Awaited<ReturnType<typeof open>>;
     try {
-      handle = await open(resolved, constants.O_RDONLY);
+      handle = await open(resolved, OPEN_READ_FLAGS);
     } catch (error) {
       if (hasErrorCode(error, "ENOENT") || hasErrorCode(error, "ENOTDIR")) {
         statCache.delete(resolved);
@@ -172,7 +178,9 @@ export function artifactFileWatcher(
       const digest = bytesToHex(hash.digest());
       statCache.set(resolved, {
         bytes: total,
+        ctimeMs: info.ctimeMs,
         digest,
+        ino: info.ino,
         mtimeMs: info.mtimeMs,
         size: info.size,
       });
@@ -268,6 +276,22 @@ export function artifactFileWatcher(
     }
   }
 
+  function deliverChanges(
+    dir: string,
+    pendingBySub: ReadonlyMap<Subscription, readonly ArtifactFileChange[]>
+  ): void {
+    for (const [subscription, changes] of pendingBySub) {
+      if (!subscription.active || changes.length === 0) {
+        continue;
+      }
+      try {
+        subscription.onChange(changes);
+      } catch (error) {
+        options.onError?.(error, dir);
+      }
+    }
+  }
+
   async function flushDirectory(
     dir: string,
     entry: DirectoryWatcher
@@ -291,11 +315,7 @@ export function artifactFileWatcher(
         options.onError?.(error, dir);
       }
     }
-    for (const [subscription, changes] of pendingBySub) {
-      if (subscription.active && changes.length > 0) {
-        subscription.onChange(changes);
-      }
-    }
+    deliverChanges(dir, pendingBySub);
   }
 
   function ensureDirectoryWatcher(dir: string): DirectoryWatcher {
