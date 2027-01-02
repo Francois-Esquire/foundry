@@ -602,8 +602,8 @@ it("creates only tables it can express, naming what it refuses", () => {
     sqliteTable("partial", { id: text("id").notNull() }, (table) => [
       index("partial_id").on(table.id).where(sql`${table.id} <> ''`),
     ]),
-    parents,
   ];
+  expect(tableStatements(parents)).toHaveLength(1);
   expect(
     refusals.map((table) => {
       try {
@@ -614,5 +614,5 @@ it("creates only tables it can express, naming what it refuses", () => {
       }
     }),
     "refused"
-  ).toEqual(["defaulted", "uniques", "children", "partial", "parents"]);
+  ).toEqual(["defaulted", "uniques", "children", "partial"]);
 });

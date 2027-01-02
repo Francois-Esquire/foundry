@@ -12,9 +12,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { sleep, spawn, spawnSync } from "bun";
 import { expect, test, vi } from "vitest";
-import { providerStoreAt } from "~/database/open";
-import { writeAsHost } from "../src/database/open";
-import { marblesProviderConfigurations } from "../src/database/tables";
+import { providerStoreAt } from "~/storage/providers";
+
 import { readProcess } from "../src/process/instance";
 import { type TestHome, testHome } from "./helpers/home";
 import { openTerminal } from "./helpers/screen";
@@ -137,10 +136,10 @@ test("first-run setup hub shows detected providers, can be skipped, and re-surfa
     await newlyDetected.dispose();
   }
   const brokenHome = testHome({ providers: false });
-  await writeAsHost(brokenHome.layout.marblesDir, (database) =>
-    database
-      .insert(marblesProviderConfigurations)
-      .values({ configuration: "{ broken", revision: 1, scope: "" })
+  mkdirSync(brokenHome.layout.marblesDir, { recursive: true });
+  writeFileSync(
+    join(brokenHome.layout.marblesDir, "provider-settings.json"),
+    JSON.stringify({ revision: 1, scopes: { "": false } })
   );
   const broken = openTestCli(brokenHome, config, []);
   try {

@@ -2,6 +2,7 @@ import type { SessionChangeEvent } from "@foundry/agents/session";
 import type { ArtifactEvent } from "@foundry/artifacts";
 import type { SandboxEvent } from "@foundry/sandbox/store";
 import type { TaskEvent } from "@foundry/tasks";
+import { taskFilter } from "@foundry/tasks";
 import type { WorkspaceEvent } from "@foundry/workspaces/schema";
 import type { workflow } from "~/authoring/builder";
 import type { worktree } from "~/authoring/git";
@@ -97,12 +98,12 @@ export function observe(
     throw new TypeError("observe: `tags` is only for the `tasks` source");
   }
   const called =
-    tagsAdded === undefined
-      ? (handler as Handler<unknown>)
-      : (whenTagAdded(
+    symbol === TASKS
+      ? (whenTagAdded(
           handler as Handler<DomainEvent<TaskEvent>>,
           tagsAdded
-        ) as Handler<unknown>);
+        ) as Handler<unknown>)
+      : (handler as Handler<unknown>);
   const explicitName = options.name !== undefined;
   const name = explicitName ? options.name.trim() : handler.name;
   const types = options.types === undefined ? undefined : [...options.types];
@@ -152,19 +153,14 @@ function addedTags(
 
 function whenTagAdded(
   handler: Handler<DomainEvent<TaskEvent>>,
-  tags: readonly string[]
+  tags: readonly string[] | undefined
 ): Handler<DomainEvent<TaskEvent>> {
+  const filter = taskFilter(tags ? { tags } : {});
   return (event) => {
-    const gained = event.data.tasks.filter(({ after, before }) =>
-      tags.some(
-        (tag) =>
-          after?.tags.includes(tag) === true &&
-          before?.tags.includes(tag) !== true
-      )
-    );
-    return gained.length === 0
-      ? undefined
-      : handler({ ...event, data: { ...event.data, tasks: gained } });
+    const data = filter(event.data);
+    if (data) {
+      return handler({ ...event, data });
+    }
   };
 }
 

@@ -16,7 +16,6 @@ import {
 } from "vitest";
 import { Catalog } from "~/authoring/catalog";
 import { createEngine } from "~/create";
-import { WorkspaceRegistry } from "~/database/workspaces";
 import type { Engine } from "~/lib/engine";
 import { Delivery, retryDelay } from "~/lib/events";
 import type { WorkspaceLocation } from "~/lib/events/paths";
@@ -25,15 +24,18 @@ import type { WorkspaceRecords } from "~/lib/events/records";
 import { MemoryWorkspaceRecords } from "~/lib/events/records";
 import type { DeliveredEvent, DomainEvent } from "~/lib/events/source";
 import { TASKS } from "~/lib/events/source";
+import { WorkspaceRegistry } from "~/storage/workspaces";
 import { ManualClock } from "./helpers/clock";
 import type { TestMachine } from "./helpers/records";
 import { testMachine } from "./helpers/records";
 
 const DAY = 24 * 60 * 60 * 1000;
 
-function taskTitles(events: readonly DomainEvent<TaskEvent>[]): string[] {
+function taskIds(events: readonly DomainEvent<TaskEvent>[]): string[] {
   return events.flatMap((event) =>
-    event.data.tasks.map((delta) => delta.after?.title ?? `-${delta.id}`)
+    event.data.tasks.map((delta) =>
+      delta.kind === "deleted" ? `-${delta.id}` : delta.id
+    )
   );
 }
 
@@ -188,7 +190,7 @@ async function openNestedFixture(
   symlinkSync(innerRoot, symlinkedInner);
 
   const registry = new WorkspaceRegistry({
-    database: machine.database.database,
+    directory: machine.root,
   });
   const ids = {
     inner: `${basename(base)}-inner`,
@@ -221,6 +223,7 @@ async function openNestedFixture(
         print: () => undefined,
         providers: [],
         root,
+        state: machine.root,
         workspaceId: resolvedId,
       });
       engines.push(engine);
@@ -270,7 +273,7 @@ describe.each(["memory", "sqlite"] as const)(
             tasksWord,
             async (event) => {
               middleRelaySeen.push(event);
-              const title = taskTitles([event])[0] ?? "";
+              const title = taskIds([event])[0] ?? "";
               if (title === "Chain") {
                 middleEntered.resolve();
                 await event.propagate();
@@ -282,7 +285,7 @@ describe.each(["memory", "sqlite"] as const)(
             tasksWord,
             async (event) => {
               middleAuditSeen.push(event);
-              if (taskTitles([event])[0] === "Chain") {
+              if (taskIds([event])[0] === "Chain") {
                 await event.propagate();
               }
             },
@@ -297,7 +300,7 @@ describe.each(["memory", "sqlite"] as const)(
           observe(
             tasksWord,
             async (event) => {
-              const title = taskTitles([event])[0] ?? "";
+              const title = taskIds([event])[0] ?? "";
               if (title === "Chain") {
                 await event.propagate();
                 await middleEntered.promise;
@@ -350,18 +353,18 @@ describe.each(["memory", "sqlite"] as const)(
       ]);
 
       const innerTasks = new Tasks({ store: innerEngine.taskStore });
-      await innerTasks.create({ title: "Chain" });
+      await innerTasks.create({ id: "Chain", title: "Chain" });
 
       await vi.waitFor(() =>
-        expect(taskTitles(outerSeen), "outer receives Chain").toEqual(["Chain"])
+        expect(taskIds(outerSeen), "outer receives Chain").toEqual(["Chain"])
       );
       expect(
-        taskTitles(middleRelaySeen),
+        taskIds(middleRelaySeen),
         "middle received before inner returned"
       ).toEqual(["Chain"]);
       await vi.waitFor(() =>
         expect(
-          taskTitles(middleAuditSeen),
+          taskIds(middleAuditSeen),
           "every observer in receiving workspace gets the event"
         ).toEqual(["Chain"])
       );
@@ -374,21 +377,21 @@ describe.each(["memory", "sqlite"] as const)(
 
       releaseInner.resolve();
 
-      await innerTasks.create({ title: "StopAtMiddle" });
+      await innerTasks.create({ id: "StopAtMiddle", title: "StopAtMiddle" });
       await vi.waitFor(() =>
         expect(
-          taskTitles(middleRelaySeen),
+          taskIds(middleRelaySeen),
           "middle relay receives StopAtMiddle"
         ).toEqual(["Chain", "StopAtMiddle"])
       );
       await vi.waitFor(() =>
         expect(
-          taskTitles(middleAuditSeen),
+          taskIds(middleAuditSeen),
           "middle audit receives StopAtMiddle"
         ).toEqual(["Chain", "StopAtMiddle"])
       );
 
-      await innerTasks.create({ title: "Flaky" });
+      await innerTasks.create({ id: "Flaky", title: "Flaky" });
       await vi.waitFor(
         () => expect(flakyAttempts, "flaky observer retried once").toBe(2),
         {
@@ -397,13 +400,16 @@ describe.each(["memory", "sqlite"] as const)(
       );
       await vi.waitFor(() =>
         expect(
-          taskTitles(middleRelaySeen),
+          taskIds(middleRelaySeen),
           "middle relay receives Flaky once across retries"
         ).toEqual(["Chain", "StopAtMiddle", "Flaky"])
       );
 
       const leafTasks = new Tasks({ store: leafEngine.taskStore });
-      await leafTasks.create({ title: "BlockedByQuietMiddle" });
+      await leafTasks.create({
+        id: "BlockedByQuietMiddle",
+        title: "BlockedByQuietMiddle",
+      });
       await leafDone.promise;
       if (backend === "sqlite") {
         await vi.waitFor(async () => {
@@ -415,7 +421,7 @@ describe.each(["memory", "sqlite"] as const)(
       }
 
       expect(
-        taskTitles(outerSeen),
+        taskIds(outerSeen),
         "outer never got StopAtMiddle, Flaky, BlockedByQuietMiddle, or a duplicate Chain"
       ).toEqual(["Chain"]);
 
@@ -503,7 +509,7 @@ describe.each(["memory", "sqlite"] as const)(
       await innerDelivery.idle();
 
       const tasks = new Tasks({ store: innerRecords.taskStore });
-      await tasks.create({ title: "BeforeFirstStart" });
+      await tasks.create({ id: "BeforeFirstStart", title: "BeforeFirstStart" });
       innerDelivery.wake();
       await innerDelivery.idle();
 
@@ -534,7 +540,7 @@ describe.each(["memory", "sqlite"] as const)(
 
       const outerFirst = await startOuter();
       expect(
-        taskTitles(outerSeen),
+        taskIds(outerSeen),
         "delivered when never-started workspace starts within 7 days"
       ).toEqual(["BeforeFirstStart"]);
       expect(
@@ -543,18 +549,21 @@ describe.each(["memory", "sqlite"] as const)(
       ).toBe(innerScope);
       await outerFirst.stop();
 
-      await tasks.create({ title: "WhileStopped" });
+      await tasks.create({ id: "WhileStopped", title: "WhileStopped" });
       innerDelivery.wake();
       await innerDelivery.idle();
 
       const outerSecond = await startOuter();
       expect(
-        taskTitles(outerSeen),
+        taskIds(outerSeen),
         "delivered when previously started workspace restarts"
       ).toEqual(["BeforeFirstStart", "WhileStopped"]);
       await outerSecond.stop();
 
-      await tasks.create({ title: "StaleAfterSevenDays" });
+      await tasks.create({
+        id: "StaleAfterSevenDays",
+        title: "StaleAfterSevenDays",
+      });
       innerDelivery.wake();
       await innerDelivery.idle();
 
@@ -563,7 +572,7 @@ describe.each(["memory", "sqlite"] as const)(
 
       const outerAfterExpiry = await startOuter();
       expect(
-        taskTitles(outerSeen),
+        taskIds(outerSeen),
         "undelivered receiver dropped after 7 days"
       ).toEqual(["BeforeFirstStart", "WhileStopped"]);
       await outerAfterExpiry.stop();
@@ -628,6 +637,7 @@ describe.each(["memory", "sqlite"] as const)(
       await innerDelivery.idle();
 
       await new Tasks({ store: innerRecords.taskStore }).create({
+        id: "RecentFailure",
         title: "RecentFailure",
       });
       innerDelivery.wake();
@@ -719,6 +729,7 @@ describe.each(["memory", "sqlite"] as const)(
       await Promise.all([innerDelivery.idle(), outerDelivery.idle()]);
 
       await new Tasks({ store: innerRecords.taskStore }).create({
+        id: "LongRunning",
         title: "LongRunning",
       });
       innerDelivery.wake();
@@ -811,6 +822,7 @@ describe.each(["memory", "sqlite"] as const)(
       await Promise.all([innerDelivery.idle(), outerDelivery.idle()]);
 
       await new Tasks({ store: innerRecords.taskStore }).create({
+        id: "TimedOut",
         title: "TimedOut",
       });
       innerDelivery.wake();
@@ -904,7 +916,7 @@ describe.each(["memory", "sqlite"] as const)(
       innerDelivery.observe(
         TASKS,
         async (event) => {
-          const title = taskTitles([event]).join(",");
+          const title = taskIds([event]).join(",");
           seenInner.push(title);
           if (title === "HungFirst") {
             firstEntered.resolve();
@@ -927,8 +939,8 @@ describe.each(["memory", "sqlite"] as const)(
       await Promise.all([innerDelivery.idle(), outerDelivery.idle()]);
 
       const tasks = new Tasks({ store: innerRecords.taskStore });
-      await tasks.create({ title: "HungFirst" });
-      await tasks.create({ title: "SecondUnblocked" });
+      await tasks.create({ id: "HungFirst", title: "HungFirst" });
+      await tasks.create({ id: "SecondUnblocked", title: "SecondUnblocked" });
       innerDelivery.wake();
       await firstEntered.promise;
 
@@ -941,7 +953,7 @@ describe.each(["memory", "sqlite"] as const)(
         "observer timed out on HungFirst and proceeded to SecondUnblocked"
       ).toEqual(["HungFirst", "SecondUnblocked"]);
       expect(
-        taskTitles(seenOuter),
+        taskIds(seenOuter),
         "only SecondUnblocked propagated to outer"
       ).toEqual(["SecondUnblocked"]);
 
@@ -949,7 +961,7 @@ describe.each(["memory", "sqlite"] as const)(
       await Promise.resolve();
       await outerDelivery.idle();
       expect(
-        taskTitles(seenOuter),
+        taskIds(seenOuter),
         "late parentScope resolution never adds receiver"
       ).toEqual(["SecondUnblocked"]);
     });
@@ -998,6 +1010,7 @@ describe.each(["memory", "sqlite"] as const)(
       await delivery.start();
       await delivery.idle();
       await new Tasks({ store: records.taskStore }).create({
+        id: "FireAndForget",
         title: "FireAndForget",
       });
       delivery.wake();
@@ -1073,6 +1086,7 @@ describe.each(["memory", "sqlite"] as const)(
       await Promise.all([innerDelivery.idle(), outerZero.idle()]);
 
       await new Tasks({ store: innerRecords.taskStore }).create({
+        id: "BeforeOuterObserverAdded",
         title: "BeforeOuterObserverAdded",
       });
       innerDelivery.wake();

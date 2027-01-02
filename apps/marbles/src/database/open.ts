@@ -15,6 +15,7 @@ import {
   sameProcess,
   thisProcess,
 } from "@foundry/lib/node/process-identity";
+import { withCommitEffects } from "@foundry/lib/sqlite";
 import type { Client } from "@libsql/client";
 import { createClient } from "@libsql/client";
 import { _createClient } from "@libsql/client/sqlite3";
@@ -34,19 +35,17 @@ import {
   IncompatibleDatabaseError,
   type ShippedMigration,
 } from "~/database/migrate-core";
-import { DatabaseProviderStore } from "~/database/providers";
-import { withCommitEffects } from "~/database/resource-changes";
+
 import { ResourceView, type ViewScope } from "~/database/resources";
 import { type ScheduleSnapshot, storedSchedules } from "~/database/triggers";
 import type { StoreDatabase } from "~/database/types";
-import { WorkspaceRegistry } from "~/database/workspaces";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import type { AutomationStore } from "~/lib/automation/store";
-import { keptConfigurations, type ProviderStore } from "~/lib/providers/store";
 import type { OwnerLiveness } from "~/lib/recovery/liveness";
 import { databasePath, defaultWorkspacesDir, lockFilePath } from "~/paths";
 import { acquireLock, DB_INIT_LOCK, PROCESS_LOCK } from "~/storage/locks";
 import { isInsideDir, type WorkspaceRecord } from "~/storage/workspace";
+import { WorkspaceRegistry } from "~/storage/workspaces";
 
 export type { StoreDatabase } from "~/database/types";
 
@@ -59,6 +58,7 @@ export interface MarblesDatabase {
 export interface OpenDatabaseOptions {
   readonly busyTimeout?: number;
   readonly migrations?: string;
+  readonly state?: string;
 }
 
 export class UnreadableDatabaseError extends Error {
@@ -88,7 +88,7 @@ export async function initializeDatabase(
   });
   try {
     const folder = options.migrations ?? MIGRATIONS;
-    await migrate(client, drizzle({ client }), path, folder);
+    await migrate(client, drizzle({ client }), path, folder, options.state);
     for (const side of [`${path}-wal`, `${path}-shm`]) {
       if (existsSync(side)) {
         chmodSync(side, OWNER_ONLY);
@@ -317,7 +317,13 @@ export function readResourceView<T>(
   scope: ViewScope = "all"
 ): Promise<T | undefined> {
   return readDatabase(databasePath(marblesDir), (database) =>
-    work(new ResourceView({ database, scope }))
+    work(
+      new ResourceView({
+        database,
+        registry: new WorkspaceRegistry({ directory: marblesDir }),
+        scope,
+      })
+    )
   );
 }
 
@@ -329,7 +335,7 @@ export async function readStoredSchedules(
   return (
     (await asBusy(() =>
       readDatabase(databasePath(marblesDir), (database) =>
-        storedSchedules(database, scope, liveness)
+        storedSchedules(database, marblesDir, scope, liveness)
       )
     )) ?? []
   );
@@ -339,13 +345,10 @@ export async function recordedWorkspaces(
   marblesDir: string,
   workspacesDir = defaultWorkspacesDir(marblesDir)
 ): Promise<readonly WorkspaceRecord[]> {
-  const records = await readDatabase(databasePath(marblesDir), (database) =>
-    new WorkspaceRegistry({
-      acceptWorkspace: (workspaceId) => isInsideDir(workspacesDir, workspaceId),
-      database,
-    }).list()
-  );
-  return records ?? [];
+  return new WorkspaceRegistry({
+    acceptWorkspace: (id) => isInsideDir(workspacesDir, id),
+    directory: marblesDir,
+  }).list();
 }
 
 function otherLiveDaemon(marblesDir: string): number | undefined {
@@ -497,34 +500,6 @@ export async function writeAsHost<T>(
   } finally {
     opened.close();
   }
-}
-
-export function providerStoreAt(marblesDir: string): ProviderStore {
-  const file = databasePath(marblesDir);
-  const reading = async <T>(
-    work: (store: DatabaseProviderStore) => Promise<T>,
-    none: T
-  ): Promise<T> =>
-    (await readDatabase(file, (database) =>
-      work(new DatabaseProviderStore({ database }))
-    )) ?? none;
-  const writing = <T>(
-    work: (store: DatabaseProviderStore) => Promise<T>
-  ): Promise<T> =>
-    writeAsHost(marblesDir, (database) =>
-      work(new DatabaseProviderStore({ database }))
-    );
-  return {
-    identityKey: (make) =>
-      make
-        ? writing((store) => store.identityKey(true))
-        : reading((store) => store.identityKey(false), undefined),
-    read: () =>
-      reading((store) => store.read(), keptConfigurations(new Map(), 0)),
-    revision: () => reading((store) => store.revision(), 0),
-    update: (workspace, edit) =>
-      writing((store) => store.update(workspace, edit)),
-  };
 }
 
 export interface HostDatabaseOptions extends OpenDatabaseOptions {

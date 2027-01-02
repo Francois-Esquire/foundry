@@ -1,6 +1,9 @@
 import { SQLITE_D1_MAX_PARAMETERS } from "@foundry/lib/sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { DatabaseDeliveryStore } from "~/database/changes";
+import {
+  DatabaseDeliveryStore,
+  type DatabaseDeliveryStoreOptions,
+} from "~/database/changes";
 import type { StoreDatabase } from "~/database/types";
 import { DELIVERY_POLL_MS, Delivery } from "~/lib/events";
 import { TASKS } from "~/lib/events/source";
@@ -9,7 +12,10 @@ import {
   MemoryDeliveryStore,
 } from "~/lib/events/store";
 import { ManualClock } from "./helpers/clock";
-import { describeDeliveryStore } from "./helpers/delivery-store";
+import {
+  type DeliveryStoreHarness,
+  describeDeliveryStore,
+} from "./helpers/delivery-store";
 import type { TestMachine } from "./helpers/records";
 import { testMachine } from "./helpers/records";
 
@@ -31,21 +37,26 @@ describeDeliveryStore("MemoryDeliveryStore", () => {
   };
 });
 
-describeDeliveryStore("DatabaseDeliveryStore", async () => {
-  const isolated = await testMachine();
-  return {
-    close: () => {
-      isolated.close();
-    },
-    forScope: (scope, options) =>
-      new DatabaseDeliveryStore({
-        database: isolated.database.database,
-        ...(options?.onWake === undefined ? {} : { onWake: options.onWake }),
-        ...(options?.ownerId === undefined ? {} : { ownerId: options.ownerId }),
-        scope,
-      }),
-  };
-});
+describeDeliveryStore(
+  "DatabaseDeliveryStore",
+  async (): Promise<DeliveryStoreHarness> => {
+    const isolated = await testMachine();
+    return {
+      close: () => {
+        isolated.close();
+      },
+      forScope: (scope, options) =>
+        new DatabaseDeliveryStore({
+          database: isolated.database.database,
+          ...(options?.onWake === undefined ? {} : { onWake: options.onWake }),
+          ...(options?.ownerId === undefined
+            ? {}
+            : { ownerId: options.ownerId }),
+          scope,
+        }),
+    };
+  }
+);
 
 describe("DatabaseDeliveryStore batch-only and D1 parameter guards", () => {
   it("never opens an interactive transaction and stays within D1 parameter limits", async () => {
@@ -67,14 +78,14 @@ describe("DatabaseDeliveryStore batch-only and D1 parameter guards", () => {
     scopeCounter += 1;
     const scope = `batch-only-${String(scopeCounter)}`;
     const receiverScope = `batch-receiver-${String(scopeCounter)}`;
-    const store = new DatabaseDeliveryStore({
+    const options: DatabaseDeliveryStoreOptions = {
       database: noTransactions,
       maxParameters: SQLITE_D1_MAX_PARAMETERS,
       scope,
-    });
+    };
+    const store = new DatabaseDeliveryStore(options);
     const receiver = new DatabaseDeliveryStore({
-      database: noTransactions,
-      maxParameters: SQLITE_D1_MAX_PARAMETERS,
+      ...options,
       scope: receiverScope,
     });
 

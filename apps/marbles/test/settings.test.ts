@@ -12,9 +12,9 @@ import {
   saveSettings,
 } from "~/cli/settings";
 import { theme } from "~/components/ui/theme";
-import { providerStoreAt } from "~/database/open";
 import { THEME_NAMES } from "~/model/settings";
 import { settingsPath } from "~/paths";
+import { providerStoreAt } from "~/storage/providers";
 import { applyTheme, settingsView, terminalTheme } from "~/tui/theme";
 import { fakeClaude } from "./helpers/claude";
 

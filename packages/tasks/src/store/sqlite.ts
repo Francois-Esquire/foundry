@@ -1,4 +1,6 @@
 import type { Page } from "@foundry/core/pagination";
+import { EVENTS, type EventRecorder } from "@foundry/events/binding";
+import { SqliteEvents } from "@foundry/events/binding/sqlite";
 import { canonicalizeJson } from "@foundry/lib/json";
 import { ownedWrite } from "@foundry/lib/plain-json";
 import { checkExpectedRevisions, type Revision } from "@foundry/lib/revision";
@@ -13,6 +15,7 @@ import {
   type SqliteTransaction,
   storableText,
   UNSTORABLE_TEXT,
+  withCommitEffects,
 } from "@foundry/lib/sqlite";
 import { Turns } from "@foundry/lib/turns";
 import {
@@ -63,6 +66,7 @@ export type TaskTransaction = SqliteTransaction;
 
 export interface SqliteTaskStoreOptions {
   readonly database: TaskDatabase;
+  readonly events?: EventRecorder;
   readonly maxParameters?: number;
   readonly onCommit?: (
     transaction: TaskTransaction,
@@ -70,6 +74,7 @@ export interface SqliteTaskStoreOptions {
     scope: string
   ) => Promise<void>;
   readonly scope: string;
+  readonly [EVENTS]?: SqliteEvents;
 }
 
 const { position: _position, ...taskColumns } = getTableColumns(tasks);
@@ -90,7 +95,8 @@ const REENTRY =
 export async function getTask(
   database: TaskDatabase,
   id: TaskId,
-  options: DepthOptions = {}
+  options: DepthOptions = {},
+  scope?: string
 ): Promise<TaskNode | null> {
   const depth = requireDepth(options.depth);
   if (!storableText(id)) {
@@ -100,7 +106,12 @@ export async function getTask(
     const [row] = await source
       .select(taskColumns)
       .from(tasks)
-      .where(eq(tasks.id, id));
+      .where(
+        and(
+          eq(tasks.id, id),
+          scope === undefined ? undefined : eq(tasks.scope, scope)
+        )
+      );
     if (row === undefined) {
       return null;
     }
@@ -184,6 +195,7 @@ export function listTaskPage(
 
 export class SqliteTaskStore implements TaskStore {
   readonly scope: string;
+  readonly [EVENTS]: SqliteEvents;
   readonly #database: TaskDatabase;
   readonly #maxParameters: number;
   readonly #onCommit: SqliteTaskStoreOptions["onCommit"];
@@ -191,7 +203,8 @@ export class SqliteTaskStore implements TaskStore {
 
   constructor(options: SqliteTaskStoreOptions) {
     assertScope(options.scope);
-    this.#database = options.database;
+    this[EVENTS] = options[EVENTS] ?? new SqliteEvents("tasks", options);
+    this.#database = withCommitEffects(options.database);
     this.#maxParameters = resolveMaxParameters(options.maxParameters);
     this.scope = options.scope;
     this.#onCommit = options.onCommit;
@@ -237,6 +250,7 @@ export class SqliteTaskStore implements TaskStore {
           owned.putDependencies ?? [],
           writeScope
         );
+        await this[EVENTS].record(transaction, owned.events, writeScope);
         await this.#onCommit?.(transaction, owned, writeScope);
       }, IMMEDIATE_TRANSACTION)
     );
@@ -347,6 +361,7 @@ export class SqliteTaskStore implements TaskStore {
         (transaction) =>
           work(
             new SqliteTaskStore({
+              [EVENTS]: this[EVENTS],
               database: transaction,
               maxParameters: this.#maxParameters,
               scope: this.scope,

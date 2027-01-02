@@ -1,4 +1,5 @@
 import type { Page } from "@foundry/core/pagination";
+import { EVENTS, MemoryEvents } from "@foundry/events/binding";
 import { pageAfter } from "@foundry/lib/pagination";
 import { ownedEvents } from "@foundry/lib/plain-json";
 import { Turns } from "@foundry/lib/turns";
@@ -15,6 +16,11 @@ const REENTRY =
   "MemorySessionStore was called from inside its own transaction; use the view passed to the transaction's work instead";
 
 export class MemorySessionStore implements SessionStore {
+  readonly #events = new MemoryEvents("sessions");
+  get [EVENTS]() {
+    return this.#events.channel;
+  }
+
   readonly #sessions = new Map<string, SessionRecord>();
   readonly #messages = new Map<string, readonly SessionMessage[]>();
   readonly #owners = new Map<string, string>();
@@ -28,7 +34,9 @@ export class MemorySessionStore implements SessionStore {
       return Promise.reject(error);
     }
     return this.#turns.run(() => {
+      const commit = this.#events.stage(copied.events);
       this.#apply(copied);
+      commit();
       return Promise.resolve();
     });
   }
@@ -38,6 +46,7 @@ export class MemorySessionStore implements SessionStore {
       const draft = this.#draft();
       const result = await work(draft);
       this.#adopt(draft);
+      draft.#events.apply();
       return result;
     });
   }
@@ -116,6 +125,7 @@ export class MemorySessionStore implements SessionStore {
 
   #draft(): MemorySessionStore {
     const draft = new MemorySessionStore();
+    draft.#events.inherit(this.#events);
     draft.#adopt(this);
     return draft;
   }
@@ -225,19 +235,23 @@ export class MemorySessionStore implements SessionStore {
 }
 
 interface Copied {
+  readonly events: SessionStoreWrite["events"];
   readonly expectedRevision?: readonly (readonly [string, number | null])[];
   readonly messages: readonly SessionMessage[];
   readonly sessions: readonly SessionRecord[];
 }
 
 function copyOf(write: SessionStoreWrite): Copied {
-  ownedEvents(write.events);
+  const events = ownedEvents<import("../schema").SessionChangeEvent>(
+    write.events
+  );
   const expectedRevision =
     write.expectedRevision === undefined
       ? undefined
       : Object.entries(validateExpectedRevision(write.expectedRevision));
   return {
     ...(expectedRevision === undefined ? {} : { expectedRevision }),
+    events,
     messages: (write.putMessages ?? []).map((m) => structuredClone(m)),
     sessions: (write.putSessions ?? []).map((s) => structuredClone(s)),
   };

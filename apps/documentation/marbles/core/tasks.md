@@ -4,7 +4,7 @@ description: Keep a durable backlog in a Marbles workspace, track dependencies, 
 sidebar:
   label: Tasks
 date: 2026-12-04
-lastModified: 2027-01-01
+lastModified: 2027-01-02
 ---
 
 `tasks` is the workspace's durable backlog, backed by
@@ -147,3 +147,17 @@ coding agents over the [MCP server](/marbles/reference/mcp). See
 [The outer loop](/marbles/get-started/outer-loop) for a complete walkthrough.
 
 Next: [Artifacts](/marbles/core/artifacts).
+
+## Observing changes
+
+A single `tasks.changed` event describes an atomic change. Each entry in
+`event.data.tasks` has an `id` and a `kind`. Created tasks include their
+revision, status and initial tags in `tagsAdded`. Updates identify the
+revision and `changed` fields, with the entered status and gained or lost
+tags when applicable. Deleted tasks carry only their ID and kind.
+Dependency edges appear in `event.data.dependencies.added` and `.removed`.
+
+Use the event to detect transitions. Use `await tasks.get(id)` to check
+current eligibility. A later edit may have changed the tags or removed
+the task by the time the observer runs. Existing handlers that read
+`before` or `after` must switch to the compact facts.

@@ -1,12 +1,9 @@
-import { sql } from "drizzle-orm";
 import { afterEach, describe, expect, it } from "vitest";
-import { openDatabase, readDatabase } from "~/database/open";
-import { marblesUsageFacts } from "~/database/tables";
-import { DatabaseUsageStore } from "~/database/usage";
 import type { RecordedUsageFact, UsageRecords } from "~/lib/usage";
 import { UsageLedger } from "~/lib/usage";
 import type { UsageStore } from "~/lib/usage/store";
-import { databasePath } from "~/paths";
+import { editJson, scopedFile } from "~/storage/state";
+import { usageAt, usageHistory } from "~/storage/usage";
 
 export interface UsageStoreFixture {
   close(): Promise<void>;
@@ -185,9 +182,7 @@ export async function storedUsage(
   state: string,
   scope = "test"
 ): Promise<UsageRecords | undefined> {
-  return await readDatabase(databasePath(state), (database) =>
-    new UsageLedger(new DatabaseUsageStore({ database, scope })).read()
-  );
+  return new UsageLedger(usageAt(state, scope)).read();
 }
 
 export async function putStoredFact(
@@ -199,28 +194,23 @@ export async function putStoredFact(
   },
   scope = "test"
 ): Promise<void> {
-  const opened = await openDatabase(databasePath(state));
-  if (opened === undefined) {
-    throw new Error(`no Marbles database at ${state}`);
-  }
-  try {
-    const values = {
-      fact: row.value,
-      revision: sql<number>`(select coalesce(max("revision"), 0) + 1 from "marbles_usage_facts" where "scope" = ${scope})`,
-      runId: row.runId,
-      scope,
-      turnId: row.turnId,
-    };
-    await opened.database
-      .insert(marblesUsageFacts)
-      .values(values)
-      .onConflictDoUpdate({
-        set: values,
-        target: [marblesUsageFacts.scope, marblesUsageFacts.turnId],
-      });
-  } finally {
-    opened.close();
-  }
+  await editJson(
+    scopedFile(state, "usage", scope),
+    usageHistory,
+    (current) => ({
+      revision: current.revision + 1,
+      turns: {
+        ...current.turns,
+        [row.turnId]: {
+          owner:
+            row.runId === null
+              ? { kind: "direct" as const }
+              : { kind: "run" as const, runId: row.runId },
+          value: row.value,
+        },
+      },
+    })
+  );
 }
 
 export class FailingUsageStore implements UsageStore {

@@ -1,3 +1,4 @@
+import { type CommitEffects, runAfterCommit } from "@foundry/core/storage";
 import type {
   ExtractTablesWithRelations,
   SQL,
@@ -274,4 +275,82 @@ export function joinFieldPath(at: string, path: string): string {
     return at;
   }
   return path.startsWith("[") ? `${at}${path}` : `${at}.${path}`;
+}
+
+const txCommitEffects = new WeakMap<object, CommitEffects>();
+const wrappedDatabases = new WeakSet<SqliteDatabase>();
+const databaseWrappers = new WeakMap<SqliteDatabase, SqliteDatabase>();
+
+function attachCommitEffects<Tx extends object>(
+  tx: Tx,
+  effects: CommitEffects
+): Tx {
+  const scoped = Object.create(tx) as Tx & {
+    transaction?: <R>(
+      work: (nested: Tx) => Promise<R>,
+      config?: unknown
+    ) => Promise<R>;
+  };
+  txCommitEffects.set(scoped, effects);
+  if (typeof scoped.transaction === "function") {
+    const baseTransaction = scoped.transaction.bind(tx);
+    scoped.transaction = async <R>(
+      work: (nested: Tx) => Promise<R>,
+      config?: unknown
+    ): Promise<R> => {
+      const nestedCallbacks: (() => Promise<void>)[] = [];
+      const nestedEffects: CommitEffects = {
+        afterCommit(operation) {
+          nestedCallbacks.push(operation);
+        },
+      };
+      const result = await baseTransaction(
+        (childTx) => work(attachCommitEffects(childTx, nestedEffects)),
+        config
+      );
+      for (const callback of nestedCallbacks) {
+        effects.afterCommit(callback);
+      }
+      return result;
+    };
+  }
+  return scoped;
+}
+
+export function withCommitEffects<D extends SqliteDatabase>(database: D): D {
+  if (wrappedDatabases.has(database) || txCommitEffects.has(database)) {
+    return database;
+  }
+  const existing = databaseWrappers.get(database);
+  if (existing !== undefined) {
+    return existing as D;
+  }
+  const baseTransaction = database.transaction.bind(database);
+  const wrapped = Object.create(database) as SqliteDatabase;
+  wrapped.transaction = (async <T>(
+    work: (
+      tx: Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0]
+    ) => Promise<T>,
+    config?: Parameters<SqliteDatabase["transaction"]>[1]
+  ): Promise<T> => {
+    const callbacks: (() => Promise<void>)[] = [];
+    const effects: CommitEffects = {
+      afterCommit(operation) {
+        callbacks.push(operation);
+      },
+    };
+    const result = await baseTransaction(
+      (tx) => work(attachCommitEffects(tx, effects)),
+      config
+    );
+    await runAfterCommit(callbacks);
+    return result;
+  }) as SqliteDatabase["transaction"];
+  wrappedDatabases.add(wrapped);
+  databaseWrappers.set(database, wrapped);
+  return wrapped as D;
+}
+
+export function commitEffects(tx: object): CommitEffects | undefined {
+  return txCommitEffects.get(tx);
 }

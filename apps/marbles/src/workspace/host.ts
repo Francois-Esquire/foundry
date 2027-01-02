@@ -265,6 +265,7 @@ export async function stageWorkspace(
               : workspaceFeed({
                   artifacts: hostOptions.artifacts,
                   database: database.database,
+                  marblesDir: hostOptions.marblesDir,
                   own: engine.feed,
                   workspace: opened.workspace.id,
                   workspacesDir,
@@ -275,6 +276,7 @@ export async function stageWorkspace(
             : {
                 others: otherWorkspaces({
                   database: database.database,
+                  marblesDir: hostOptions.marblesDir,
                   workspace: opened.workspace.id,
                   workspacesDir,
                 }),

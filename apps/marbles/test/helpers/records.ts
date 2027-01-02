@@ -1,11 +1,14 @@
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import {
+  marblesEventReceivers,
+  marblesEvents,
+} from "@foundry/events/store/tables";
 import { and, asc, eq } from "drizzle-orm";
 import { ChangeRecorder } from "~/database/changes";
 import type { MarblesDatabase } from "~/database/open";
 import { initializeDatabase } from "~/database/open";
-import { marblesEventReceivers, marblesEvents } from "~/database/tables";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
 import type { MarblesEvent, MarblesEventData } from "~/lib/events/source";
 import { databasePath } from "~/paths";

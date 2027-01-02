@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
@@ -9,9 +9,8 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { z } from "zod";
 import { Catalog } from "~/authoring/catalog";
 import { createEngine } from "~/create";
-import { providerStoreAt, writeAsHost } from "~/database/open";
-import { marblesIdentityKeys } from "~/database/tables";
 import type { AgentDefinition, SessionRef } from "~/lib/definitions/types";
+import { providerStoreAt } from "~/storage/providers";
 import { pluginOf } from "./helpers/plugins";
 
 const usage = {
@@ -109,9 +108,7 @@ beforeEach(async () => {
   state = mkdtempSync(join(tmpdir(), "marbles-identity-"));
   workspaceDir = join(state, "ws1");
   mkdirSync(workspaceDir);
-  await writeAsHost(state, (database) =>
-    database.insert(marblesIdentityKeys).values({ id: 1, key: "a".repeat(64) })
-  );
+  writeFileSync(join(state, "identity.json"), JSON.stringify("a".repeat(64)));
 });
 
 afterEach(() => {

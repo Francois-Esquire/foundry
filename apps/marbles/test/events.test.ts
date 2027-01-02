@@ -55,9 +55,11 @@ function causedBy(pattern: RegExp): (error: unknown) => boolean {
   };
 }
 
-function titles(events: readonly DomainEvent<TaskEvent>[]): string[] {
+function taskIds(events: readonly DomainEvent<TaskEvent>[]): string[] {
   return events.flatMap((event) =>
-    event.data.tasks.map((delta) => delta.after?.title ?? `-${delta.id}`)
+    event.data.tasks.map((delta) =>
+      delta.kind === "deleted" ? `-${delta.id}` : delta.id
+    )
   );
 }
 
@@ -155,7 +157,10 @@ describe.each(BACKENDS)("event delivery lifecycle ($name)", (backend) => {
     const { close, records, scope, state } = backend.open();
     const clock = new ManualClock();
     const tasks = new Tasks({ store: records.taskStore });
-    await tasks.create({ title: "Before any observer" });
+    await tasks.create({
+      id: "Before any observer",
+      title: "Before any observer",
+    });
 
     const seenA: DeliveredEvent<DomainEvent<TaskEvent>>[] = [];
     const seenB: string[] = [];
@@ -175,10 +180,13 @@ describe.each(BACKENDS)("event delivery lifecycle ($name)", (backend) => {
         seenA.push(event);
         const created = event.data.tasks.find(
           (delta) =>
-            delta.before === null && delta.after?.tags.includes("follow")
+            delta.kind === "created" && delta.tagsAdded?.includes("follow")
         );
         if (created !== undefined) {
-          await tasks.create({ title: `Follow ${created.after?.title}` });
+          await tasks.create({
+            id: `Follow ${created.id}`,
+            title: `Follow ${created.id}`,
+          });
         }
       },
       { name: "alpha" }
@@ -186,7 +194,7 @@ describe.each(BACKENDS)("event delivery lifecycle ($name)", (backend) => {
     delivery.observe(
       TASKS,
       async (event) => {
-        seenB.push(titles([event]).join(","));
+        seenB.push(taskIds([event]).join(","));
         if (seenB.length === 1) {
           hungEntered.resolve();
           await hungGate.promise;
@@ -198,13 +206,13 @@ describe.each(BACKENDS)("event delivery lifecycle ($name)", (backend) => {
     await delivery.start();
     await delivery.idle();
 
-    await tasks.create({ tags: ["follow"], title: "First" });
-    await tasks.create({ title: "Second" });
+    await tasks.create({ id: "First", tags: ["follow"], title: "First" });
+    await tasks.create({ id: "Second", title: "Second" });
     delivery.wake();
 
     await hungEntered.promise;
     await vi.waitFor(() =>
-      expect(titles(seenA), "alpha never blocked by slow").toEqual([
+      expect(taskIds(seenA), "alpha never blocked by slow").toEqual([
         "First",
         "Second",
         "Follow First",
@@ -243,7 +251,7 @@ describe.each(BACKENDS)("event delivery lifecycle ($name)", (backend) => {
     }
 
     const lateSeen: string[] = [];
-    await tasks.create({ title: "Between restarts" });
+    await tasks.create({ id: "Between restarts", title: "Between restarts" });
     const next = new Delivery({ clock, print: () => undefined, records });
     next.observe(
       TASKS,
@@ -255,14 +263,14 @@ describe.each(BACKENDS)("event delivery lifecycle ($name)", (backend) => {
     next.observe(
       TASKS,
       (event) => {
-        lateSeen.push(titles([event]).join(","));
+        lateSeen.push(taskIds([event]).join(","));
       },
       { name: "late" }
     );
     await next.start();
     await next.idle();
     expect(
-      titles(seenA),
+      taskIds(seenA),
       "persisted observer receives event recorded while stopped"
     ).toEqual(["First", "Second", "Follow First", "Between restarts"]);
     expect(
@@ -270,7 +278,7 @@ describe.each(BACKENDS)("event delivery lifecycle ($name)", (backend) => {
       "observer added after event was recorded gets nothing for it"
     ).toEqual([]);
 
-    await tasks.create({ title: "After late joined" });
+    await tasks.create({ id: "After late joined", title: "After late joined" });
     next.wake();
     await next.idle();
     expect(lateSeen, "late observer receives subsequent events").toEqual([
@@ -305,7 +313,7 @@ describe.each(BACKENDS)("event delivery lifecycle ($name)", (backend) => {
     delivery.observe(
       TASKS,
       (event) => {
-        const title = titles([event]).join(",");
+        const title = taskIds([event]).join(",");
         calls.push(title);
         if (title === "Flaky") {
           throw new Error("always fails");
@@ -316,7 +324,7 @@ describe.each(BACKENDS)("event delivery lifecycle ($name)", (backend) => {
     delivery.observe(
       TASKS,
       (event) => {
-        const title = titles([event]).join(",");
+        const title = taskIds([event]).join(",");
         if (title !== "Timeout") {
           return;
         }
@@ -349,10 +357,10 @@ describe.each(BACKENDS)("event delivery lifecycle ($name)", (backend) => {
     await delivery.start();
     await delivery.idle();
 
-    await tasks.create({ title: "Flaky" });
-    await tasks.create({ title: "Behind" });
-    await tasks.create({ title: "Third" });
-    await tasks.create({ title: "Fourth" });
+    await tasks.create({ id: "Flaky", title: "Flaky" });
+    await tasks.create({ id: "Behind", title: "Behind" });
+    await tasks.create({ id: "Third", title: "Third" });
+    await tasks.create({ id: "Fourth", title: "Fourth" });
     delivery.wake();
 
     await vi.waitFor(() => expect(gates).toHaveLength(3));
@@ -385,7 +393,7 @@ describe.each(BACKENDS)("event delivery lifecycle ($name)", (backend) => {
     await delivery.idle();
     expect(calls, "no further retries after retries used up").toHaveLength(5);
 
-    await tasks.create({ title: "Timeout" });
+    await tasks.create({ id: "Timeout", title: "Timeout" });
     delivery.wake();
     await vi.waitFor(() => expect(gates).toHaveLength(1));
     for (const release of gates.splice(0)) {
@@ -500,9 +508,9 @@ describe("observe options and refusals", () => {
     engines.push(hosted);
     await hosted.start();
     const tasks = new Tasks({ store: hosted.taskStore });
-    await tasks.create({ title: "One" });
-    await tasks.create({ title: "Two" });
-    await tasks.create({ title: "Three" });
+    await tasks.create({ id: "One", title: "One" });
+    await tasks.create({ id: "Two", title: "Two" });
+    await tasks.create({ id: "Three", title: "Three" });
     await vi.waitFor(() => expect(gates).toHaveLength(2));
     expect(peak).toBe(2);
     for (const release of gates.splice(0)) {
@@ -526,8 +534,8 @@ describe("delivery guards", () => {
     });
     const tasks = new Tasks({ store: engine.taskStore });
     await engine.start();
-    await tasks.create({ title: "Before" });
-    await vi.waitFor(() => expect(titles(seen)).toEqual(["Before"]));
+    await tasks.create({ id: "Before", title: "Before" });
+    await vi.waitFor(() => expect(taskIds(seen)).toEqual(["Before"]));
     const { database } = machine.database;
     await database.run(
       sql.raw(
@@ -540,20 +548,20 @@ describe("delivery guards", () => {
       )
     );
     try {
-      await expect(tasks.create({ title: "Lost change" })).rejects.toSatisfy(
-        causedBy(REFUSED)
-      );
-      await expect(tasks.create({ title: "Lost task" })).rejects.toSatisfy(
-        causedBy(REFUSED)
-      );
+      await expect(
+        tasks.create({ id: "Lost change", title: "Lost change" })
+      ).rejects.toSatisfy(causedBy(REFUSED));
+      await expect(
+        tasks.create({ id: "Lost task", title: "Lost task" })
+      ).rejects.toSatisfy(causedBy(REFUSED));
     } finally {
       await database.run(sql.raw("DROP TRIGGER refuse_delivery"));
       await database.run(sql.raw("DROP TRIGGER refuse_task"));
     }
 
     expect((await tasks.list()).items.map((t) => t.title)).toEqual(["Before"]);
-    await tasks.create({ title: "After" });
-    await vi.waitFor(() => expect(titles(seen)).toEqual(["Before", "After"]));
+    await tasks.create({ id: "After", title: "After" });
+    await vi.waitFor(() => expect(taskIds(seen)).toEqual(["Before", "After"]));
     await vi.waitFor(async () =>
       expect(await machine.deliveries(state)).toEqual([])
     );
@@ -600,6 +608,7 @@ setInterval(() => undefined, 1000);
       await said("delivering");
       const writer = machine.records(state);
       await new Tasks({ store: writer.taskStore }).create({
+        id: "Interrupted",
         title: "Interrupted",
       });
       await writer.close();
@@ -621,8 +630,11 @@ setInterval(() => undefined, 1000);
       { leaseTtlMs: 1200 }
     );
     await next.start();
-    await new Tasks({ store: next.taskStore }).create({ title: "After crash" });
-    await vi.waitFor(() => expect(titles(seen)).toEqual(["After crash"]), {
+    await new Tasks({ store: next.taskStore }).create({
+      id: "After crash",
+      title: "After crash",
+    });
+    await vi.waitFor(() => expect(taskIds(seen)).toEqual(["After crash"]), {
       timeout: DELIVERY_POLL_MS * 5,
     });
     const probe = machine.records(state);
@@ -662,13 +674,11 @@ setInterval(() => undefined, 1000);
       type,
     });
     await caller.run("caller-context", async () => {
-      await machine.database.database.transaction((transaction) =>
-        records.changes.record(transaction, "tasks", [
-          makeEvent("a", "tasks.wanted"),
-          makeEvent("b", "tasks.other"),
-          makeEvent("c", "tasks.wanted"),
-        ])
-      );
+      await records.record("tasks", [
+        makeEvent("a", "tasks.wanted"),
+        makeEvent("b", "tasks.other"),
+        makeEvent("c", "tasks.wanted"),
+      ]);
       delivery.wake();
     });
     await delivery.idle();
@@ -709,7 +719,7 @@ setInterval(() => undefined, 1000);
     const calls: string[] = [];
     const older = engineWith(state, {
       notify: (event) => {
-        calls.push(`old:${titles([event]).join()}`);
+        calls.push(`old:${taskIds([event]).join()}`);
       },
     });
     await older.start();
@@ -718,7 +728,7 @@ setInterval(() => undefined, 1000);
       state,
       {
         notify: (event) => {
-          calls.push(`new:${titles([event]).join()}`);
+          calls.push(`new:${taskIds([event]).join()}`);
         },
       },
       (line) => lines.push(line)
@@ -728,14 +738,14 @@ setInterval(() => undefined, 1000);
       true
     );
     const tasks = new Tasks({ store: newer.taskStore });
-    await tasks.create({ title: "One" });
+    await tasks.create({ id: "One", title: "One" });
     await vi.waitFor(() => expect(calls).toEqual(["old:One"]), {
       timeout: DELIVERY_POLL_MS * 5,
     });
 
     await older.dispose();
     engines.splice(engines.indexOf(older), 1);
-    await tasks.create({ title: "Two" });
+    await tasks.create({ id: "Two", title: "Two" });
     await vi.waitFor(() => expect(calls).toEqual(["old:One", "new:Two"]), {
       timeout: DELIVERY_POLL_MS * 5,
     });
@@ -790,7 +800,10 @@ process.stdout.write("started\\n");
       { name: "hung" }
     );
     await delivery.start();
-    await new Tasks({ store: records.taskStore }).create({ title: "Late" });
+    await new Tasks({ store: records.taskStore }).create({
+      id: "Late",
+      title: "Late",
+    });
     delivery.wake();
     await entered.promise;
 
@@ -857,11 +870,15 @@ setInterval(() => undefined, 1000);
         { timeout: DELIVERY_POLL_MS * 5 }
       );
       await new Tasks({ store: survivor.taskStore }).create({
+        id: "After takeover",
         title: "After takeover",
       });
-      await vi.waitFor(() => expect(titles(seen)).toEqual(["After takeover"]), {
-        timeout: DELIVERY_POLL_MS * 5,
-      });
+      await vi.waitFor(
+        () => expect(taskIds(seen)).toEqual(["After takeover"]),
+        {
+          timeout: DELIVERY_POLL_MS * 5,
+        }
+      );
     } finally {
       holder.kill("SIGKILL");
     }
@@ -891,11 +908,15 @@ setInterval(() => undefined, 1000);
     });
     try {
       await new Tasks({ store: otherRecords.taskStore }).create({
+        id: "From elsewhere",
         title: "From elsewhere",
       });
-      await vi.waitFor(() => expect(titles(seen)).toEqual(["From elsewhere"]), {
-        timeout: DELIVERY_POLL_MS * 5,
-      });
+      await vi.waitFor(
+        () => expect(taskIds(seen)).toEqual(["From elsewhere"]),
+        {
+          timeout: DELIVERY_POLL_MS * 5,
+        }
+      );
     } finally {
       await otherRecords.close();
       elsewhere.close();
@@ -931,7 +952,7 @@ it("wakes the owning workspace immediately on cross-workspace task writes", asyn
     );
     const ownerTasks = new Tasks({ store: owner.taskStore });
     const writerTasks = new Tasks({ store: writer.taskStore });
-    const created = await ownerTasks.create({ title: "Owned" });
+    const created = await ownerTasks.create({ id: "Owned", title: "Owned" });
     await vi.waitFor(() => expect(wakes, "after own create").toBe(1), {
       timeout: 300,
     });
@@ -965,7 +986,7 @@ it("routes MemoryWorkspaceRecords events using any existing referenced task ID",
       0
     );
     const ownerTasks = new Tasks({ store: owner.taskStore });
-    const created = await ownerTasks.create({ title: "Owned" });
+    const created = await ownerTasks.create({ id: "Owned", title: "Owned" });
     const initial = await owner.deliveries.claimNext(
       { name: "notify", source: "tasks" },
       1
@@ -1048,7 +1069,14 @@ it("rejects malformed event scopes before mutating MemoryWorkspaceRecords", asyn
             at: new Date(0).toISOString(),
             dependencies: { added: [], removed: [] },
             id: "ev-bad-scope",
-            tasks: [{ after: malformed, before: null, id: malformed.id }],
+            tasks: [
+              {
+                id: malformed.id,
+                kind: "created" as const,
+                revision: malformed.revision,
+                status: malformed.status,
+              },
+            ],
             type: "tasks.changed",
           },
         ],
@@ -1096,6 +1124,7 @@ it("clears stale observers on restart with zero observers without holding the cl
     await probe.releaseDelivery();
 
     await new Tasks({ store: second.taskStore }).create({
+      id: "After removing all observers",
       title: "After removing all observers",
     });
     const rows = await machine.database.database.all<{ count: number }>(
@@ -1147,7 +1176,7 @@ it("enforces exclusive delivery claims across MemoryWorkspaceRecords sharing a s
     await d1.start();
     await d2.start();
     const tasks = new Tasks({ store: first.taskStore });
-    await tasks.create({ title: "Once" });
+    await tasks.create({ id: "Once", title: "Once" });
     await d1.idle();
     await d2.idle();
     expect(seenFirst).toHaveLength(1);
@@ -1156,7 +1185,7 @@ it("enforces exclusive delivery claims across MemoryWorkspaceRecords sharing a s
     await d1.stop();
     clock.advance(DELIVERY_POLL_MS);
     await d2.idle();
-    await tasks.create({ title: "After handoff" });
+    await tasks.create({ id: "After handoff", title: "After handoff" });
     await d2.idle();
     expect(seenFirst).toHaveLength(1);
     expect(seenSecond).toHaveLength(1);
@@ -1198,6 +1227,7 @@ it("handles special prototype property names as scopes and observer names", asyn
     await delivery.start();
     await delivery.idle();
     await new Tasks({ store: records.taskStore }).create({
+      id: "Special names",
       title: "Special names",
     });
     delivery.wake();
@@ -1284,6 +1314,7 @@ it("releases an unrun claim when stop({ grace }) begins while claimNext is in fl
 
     holdNext = true;
     await new Tasks({ store: memory.taskStore }).create({
+      id: "Raced with stop",
       title: "Raced with stop",
     });
     delivery.wake();
@@ -1351,11 +1382,12 @@ it("reclaims and resumes delivery after losing the claim mid-run", async () => {
     await delivery.idle();
 
     await new Tasks({ store: memory.taskStore }).create({
+      id: "During competing hold",
       title: "During competing hold",
     });
     clock.advance(DELIVERY_POLL_MS);
     await delivery.idle();
-    expect(titles(seen), "not delivered while competitor holds claim").toEqual(
+    expect(taskIds(seen), "not delivered while competitor holds claim").toEqual(
       []
     );
 
@@ -1363,7 +1395,7 @@ it("reclaims and resumes delivery after losing the claim mid-run", async () => {
     competitorHolding = false;
     clock.advance(DELIVERY_POLL_MS);
     await delivery.idle();
-    expect(titles(seen), "delivered after reclaiming").toEqual([
+    expect(taskIds(seen), "delivered after reclaiming").toEqual([
       "During competing hold",
     ]);
   } finally {
@@ -1396,7 +1428,10 @@ it("wakes standalone ManagedWorkspaceRecords across separate handles on the same
     await ownerDelivery.idle();
     const ownerTasks = new Tasks({ store: owner.taskStore });
     const writerTasks = new Tasks({ store: writer.taskStore });
-    const created = await ownerTasks.create({ title: "Managed owned" });
+    const created = await ownerTasks.create({
+      id: "Managed owned",
+      title: "Managed owned",
+    });
     await vi.waitFor(() => expect(wakes, "after own create").toBe(1), {
       timeout: 300,
     });
@@ -1551,7 +1586,10 @@ it("retries persisting a transient recordOutcome failure so retries still execut
   try {
     await delivery.start();
     await delivery.idle();
-    await new Tasks({ store: memory.taskStore }).create({ title: "Retry me" });
+    await new Tasks({ store: memory.taskStore }).create({
+      id: "Retry me",
+      title: "Retry me",
+    });
     delivery.wake();
     await delivery.idle();
     expect(attempts, "first attempt ran before transient outcome failure").toBe(
@@ -1604,6 +1642,7 @@ it("retries zero-observer cleanup after an earlier host releases delivery", asyn
       "zero-observer successor cleared stale observers after handoff"
     ).toEqual([]);
     await new Tasks({ store: second.taskStore }).create({
+      id: "After zero-observer cleanup",
       title: "After zero-observer cleanup",
     });
     const rows = await machine.database.database.all<{ count: number }>(
@@ -1646,7 +1685,10 @@ it("scopes pruneFailed to each workspace", async () => {
   try {
     await dA.start();
     await dA.idle();
-    await new Tasks({ store: recA.taskStore }).create({ title: "Fail A" });
+    await new Tasks({ store: recA.taskStore }).create({
+      id: "Fail A",
+      title: "Fail A",
+    });
     dA.wake();
     await dA.idle();
     expect(await recA.deliveries.failed()).toHaveLength(1);
@@ -1677,7 +1719,10 @@ it("scopes pruneFailed to each workspace", async () => {
     );
     await mdA.start();
     await mdA.idle();
-    await new Tasks({ store: memA.taskStore }).create({ title: "Fail mem A" });
+    await new Tasks({ store: memA.taskStore }).create({
+      id: "Fail mem A",
+      title: "Fail mem A",
+    });
     mdA.wake();
     await mdA.idle();
     expect(await memB.deliveries.pruneFailed(clock.now() + 100_000)).toBe(0);

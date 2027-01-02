@@ -1,5 +1,4 @@
 import { Models } from "@foundry/models";
-import { providerStoreAt } from "~/database/open";
 import {
   clearClaudeSandboxLogin,
   foundryRootFrom,
@@ -22,6 +21,7 @@ import type {
   ProviderSettingSnapshot,
 } from "~/model/settings";
 import { DEFAULT_PROVIDERS, unavailableReason } from "~/providers/defaults";
+import { providerStoreAt } from "~/storage/providers";
 import { type HostOptions, openWorkspace } from "~/workspace/open";
 
 interface ConfiguredProviderSummary {

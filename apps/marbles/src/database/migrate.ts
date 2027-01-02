@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-
 import type { Client } from "@libsql/client";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import {
@@ -12,7 +11,9 @@ import {
 } from "~/database/migrate-core";
 import { BUNDLED_MIGRATIONS } from "~/database/migrations/bundled";
 import type { StoreDatabase } from "~/database/types";
+import { exportHostFiles } from "~/database/upgrade";
 import { distUrl } from "~/dist-layout";
+import { recoveryDirectory } from "~/storage/state";
 
 export type { SchemaState, ShippedMigration } from "~/database/migrate-core";
 // biome-ignore lint/performance/noBarrelFile: Node migration entry point keeps the error its existing callers catch.
@@ -51,9 +52,11 @@ export function migrate(
   client: Client,
   database: StoreDatabase,
   file: string,
-  folder: string = MIGRATIONS
+  folder: string = MIGRATIONS,
+  state = recoveryDirectory(file)
 ): Promise<void> {
   return applyMigrations(database, {
+    exportHostFiles: (tx) => exportHostFiles(tx, state),
     file,
     foreignKeys: async (enabled) => {
       await client.execute(`PRAGMA foreign_keys = ${enabled ? "ON" : "OFF"}`);

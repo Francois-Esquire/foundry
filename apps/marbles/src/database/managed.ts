@@ -10,7 +10,8 @@ import { SqliteAuthorizationStore } from "@foundry/authorization/store/sqlite";
 import type { Page } from "@foundry/core/pagination";
 import { ownedWrite } from "@foundry/lib/plain-json";
 import type { QueueStoreService } from "@foundry/queue/store";
-import type { ScheduleStoreService } from "@foundry/scheduling/store";
+import { makeSqliteScheduleStore } from "@foundry/scheduling/store/sqlite";
+
 import type { TaskStore, TaskStoreWrite } from "@foundry/tasks";
 import { DatabaseAutomationStore } from "~/database/automations";
 import { surfacingBusy } from "~/database/busy";
@@ -20,10 +21,7 @@ import { openHostDatabase } from "~/database/open";
 import { DatabaseRunStore } from "~/database/runs";
 import { DatabaseSessionStore } from "~/database/sessions";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
-import { DatabaseTriggerStore } from "~/database/triggers";
 import type { StoreDatabase } from "~/database/types";
-import { DatabaseUsageStore } from "~/database/usage";
-import { parentScopeInDatabase } from "~/database/workspaces";
 import type { AutomationRecord } from "~/lib/automation";
 import type {
   AutomationStore,
@@ -38,33 +36,29 @@ import type { RawEvent } from "~/lib/events/source";
 import type { DeliveryStore } from "~/lib/events/store";
 import type { RecordedScope } from "~/lib/runs/scope";
 import type { RunStore, StoredScope } from "~/lib/runs/store";
-import type {
-  MonitorFailure,
-  MonitorFailureStage,
-  MonitorState,
-  TriggerStore,
-} from "~/lib/schedule/store";
-import { gatedScheduleStore } from "~/lib/schedule/store";
+import type { TriggerStore } from "~/lib/schedule/store";
 import { inTurn } from "~/lib/shared/in-turn";
-import type { RecordedUsageFact } from "~/lib/usage";
 import type { ListedSessionStore, SessionStamp } from "~/lib/usage/evidence";
-import type { StoredUsage, UsageStore } from "~/lib/usage/store";
-import { storedUsageFact } from "~/lib/usage/store";
+import type { UsageStore } from "~/lib/usage/store";
 import { resolveMarblesDir, resolveWorkspacesDir } from "~/paths";
+import { triggersAt } from "~/storage/monitors";
+import { usageAt } from "~/storage/usage";
 import { isInsideDir, realPathOf } from "~/storage/workspace";
+import { WorkspaceRegistry } from "~/storage/workspaces";
 
 export function localParentScope(
-  database: StoreDatabase,
+  directory: string,
   root: string,
   workspaceId: string,
   workspacesDir?: string
 ): () => Promise<string | undefined> {
-  return parentScopeInDatabase(database, root, workspaceId, {
+  const registry = new WorkspaceRegistry({
+    directory,
     ...(workspacesDir === undefined
       ? {}
       : { acceptWorkspace: (id) => isInsideDir(workspacesDir, id) }),
-    canonicalize: realPathOf,
   });
+  return () => registry.parentScope(root, workspaceId, realPathOf);
 }
 
 export interface OpenWorkspaceRecordsOptions extends HostDatabaseOptions {
@@ -103,12 +97,12 @@ export function openWorkspaceDatabase(
   );
   const sessions = new ManagedSessionStore(database, changes);
   const runs = new ManagedRunStore(database, changes, () => Promise.resolve());
-  const triggers = new ManagedTriggerStore(database, options.workspaceId, () =>
-    Promise.resolve()
+  const triggers = localTriggers(
+    database,
+    options.marblesDir,
+    options.workspaceId
   );
-  const usage = new ManagedUsageStore(database, options.workspaceId, () =>
-    Promise.resolve()
-  );
+  const usage = usageAt(options.marblesDir, options.workspaceId);
   const automations = new ManagedAutomationStore(
     database,
     options.workspaceId,
@@ -190,7 +184,30 @@ export function defaultWorkspaceTriggers(
     marblesDir: resolveMarblesDir(dataDir, root, workspaceId),
     workspaceId,
   });
-  return new ManagedTriggerStore(database, workspaceId, () => database.close());
+  return localTriggers(
+    database,
+    resolveMarblesDir(dataDir, root, workspaceId),
+    workspaceId,
+    () => database.close()
+  );
+}
+
+function localTriggers(
+  database: LazyDatabase,
+  directory: string,
+  scope: string,
+  release?: () => Promise<void>
+) {
+  return triggersAt(
+    directory,
+    scope,
+    async () =>
+      makeSqliteScheduleStore({
+        database: (await database.open()).database,
+        scope,
+      }),
+    release
+  );
 }
 
 type SideStores = Required<Pick<EngineOptions, "authorizationStore">>;
@@ -231,7 +248,7 @@ function sideStores(
 
 type DatabaseKept = Pick<
   EngineOptions,
-  "automationStore" | "records" | "runs" | "triggers" | "usageStore"
+  "automationStore" | "records" | "runs" | "triggers"
 >;
 
 export interface WorkspaceDatabaseOptions {
@@ -265,8 +282,7 @@ export function withWorkspaceDatabase(
       new ManagedAutomationStore(database, workspaceId, done),
     records: (done) => new ManagedWorkspaceRecords(database, changes, done),
     runs: (done) => new ManagedRunStore(database, changes, done),
-    triggers: (done) => new ManagedTriggerStore(database, workspaceId, done),
-    usageStore: (done) => new ManagedUsageStore(database, workspaceId, done),
+    triggers: (done) => localTriggers(database, marblesDir, workspaceId, done),
   };
   const missing = (Object.keys(make) as (keyof DatabaseKept)[]).filter(
     (key) => options[key] === undefined
@@ -291,8 +307,11 @@ export function withWorkspaceDatabase(
     };
   };
   const sides = sideStores(database, workspaceId, side);
-  const resolveParent = new OverDatabase(database, (opened) =>
-    localParentScope(opened.database, root, workspaceId, workspacesDir)
+  const resolveParent = localParentScope(
+    marblesDir,
+    root,
+    workspaceId,
+    workspacesDir
   );
   return {
     options: {
@@ -300,9 +319,8 @@ export function withWorkspaceDatabase(
       ...Object.fromEntries(missing.map((key) => [key, make[key](claim())])),
       authorizationStore:
         options.authorizationStore ?? sides.authorizationStore,
-      parentScope:
-        options.parentScope ??
-        (() => side.run(async () => (await resolveParent.get())())),
+      parentScope: options.parentScope ?? (() => side.run(resolveParent)),
+      usageStore: options.usageStore ?? usageAt(marblesDir, workspaceId),
     },
     release: claim(),
   };
@@ -381,7 +399,6 @@ class ManagedWorkspaceRecords implements WorkspaceRecords {
   readonly taskStore: TaskStore;
   readonly deliveries: DeliveryStore;
   readonly #gate = new RecordsGate();
-  readonly #changes: ChangeRecorder;
   readonly #records: OverDatabase<DatabaseWorkspaceRecords>;
   readonly #release: () => Promise<void>;
   readonly #watchers = new Set<() => void>();
@@ -394,7 +411,6 @@ class ManagedWorkspaceRecords implements WorkspaceRecords {
     release: () => Promise<void>
   ) {
     this.#release = release;
-    this.#changes = changes;
     this.#records = new OverDatabase(database, (opened) => {
       const built = new DatabaseWorkspaceRecords({
         changes,
@@ -528,10 +544,8 @@ class ManagedWorkspaceRecords implements WorkspaceRecords {
   }
 
   watch(listener: () => void): () => void {
-    const offChanges = this.#changes.watch(listener);
     this.#watchers.add(listener);
     return () => {
-      offChanges();
       this.#watchers.delete(listener);
     };
   }
@@ -660,159 +674,6 @@ class ManagedRunStore implements RunStore {
   }
 
   #run<T>(call: (store: DatabaseRunStore) => Promise<T>): Promise<T> {
-    return this.#gate.run(async () => call(await this.#store.get()));
-  }
-}
-
-class ManagedTriggerStore implements TriggerStore {
-  readonly #gate = new RecordsGate("the trigger store is closed");
-  readonly #release: () => Promise<void>;
-  #closing: Promise<void> | undefined;
-  readonly #store: OverDatabase<DatabaseTriggerStore>;
-
-  constructor(
-    database: LazyDatabase,
-    workspaceId: string,
-    release: () => Promise<void>
-  ) {
-    this.#release = release;
-    this.#store = new OverDatabase(
-      database,
-      (opened) =>
-        new DatabaseTriggerStore({
-          database: opened.database,
-          scope: workspaceId,
-        })
-    );
-  }
-
-  clearMonitorFailure(key: string, stage?: MonitorFailureStage): Promise<void> {
-    return this.#run((store) => store.clearMonitorFailure(key, stage));
-  }
-
-  clearPendingLaunch(key: string): Promise<void> {
-    return this.#run((store) => store.clearPendingLaunch(key));
-  }
-
-  close(): Promise<void> {
-    this.#closing ??= this.#shutDown();
-    return this.#closing;
-  }
-
-  async #shutDown(): Promise<void> {
-    await this.#gate.close();
-    await inTurn(
-      async () => {
-        await (await this.#store.built())?.close();
-      },
-      () => this.#release(),
-      "Failed to close a store and give up its database"
-    );
-  }
-
-  forgetMonitor(key: string): Promise<void> {
-    return this.#run((store) => store.forgetMonitor(key));
-  }
-
-  monitorFailures(): Promise<ReadonlyMap<string, MonitorFailure>> {
-    return this.#run((store) => store.monitorFailures());
-  }
-
-  monitorState(key: string): Promise<MonitorState | undefined> {
-    return this.#run((store) => store.monitorState(key));
-  }
-
-  saveMonitorFailure(key: string, failure: MonitorFailure): Promise<void> {
-    return this.#run((store) => store.saveMonitorFailure(key, failure));
-  }
-
-  saveMonitorState(key: string, state: MonitorState): Promise<void> {
-    return this.#run((store) => store.saveMonitorState(key, state));
-  }
-
-  async schedules(): Promise<ScheduleStoreService> {
-    return gatedScheduleStore(
-      await this.#run((store) => store.schedules()),
-      (call) => this.#gate.run(call)
-    );
-  }
-
-  #run<T>(call: (store: DatabaseTriggerStore) => Promise<T>): Promise<T> {
-    return this.#gate.run(async () => call(await this.#store.get()));
-  }
-}
-
-class ManagedUsageStore implements UsageStore {
-  readonly #gate = new RecordsGate("the usage store is closed");
-  readonly #release: () => Promise<void>;
-  #closing: Promise<void> | undefined;
-  readonly #store: OverDatabase<DatabaseUsageStore>;
-
-  constructor(
-    database: LazyDatabase,
-    workspaceId: string,
-    release: () => Promise<void>
-  ) {
-    this.#release = release;
-    this.#store = new OverDatabase(
-      database,
-      (opened) =>
-        new DatabaseUsageStore({
-          database: opened.database,
-          scope: workspaceId,
-        })
-    );
-  }
-
-  close(): Promise<void> {
-    this.#closing ??= this.#shutDown();
-    return this.#closing;
-  }
-
-  async #shutDown(): Promise<void> {
-    await this.#gate.close();
-    await inTurn(
-      async () => {
-        await (await this.#store.built())?.close();
-      },
-      () => this.#release(),
-      "Failed to close a store and give up its database"
-    );
-  }
-
-  facts(): Promise<{
-    readonly facts: readonly StoredUsage[];
-    readonly revision: number;
-  }> {
-    return this.#run((store) => store.facts());
-  }
-
-  mark(marker: RecordedUsageFact): Promise<void> {
-    return this.#owning(marker, (store, owned) => store.mark(owned));
-  }
-
-  revision(): Promise<number> {
-    return this.#run((store) => store.revision());
-  }
-
-  save(fact: RecordedUsageFact): Promise<void> {
-    return this.#owning(fact, (store, owned) => store.save(owned));
-  }
-
-  #owning(
-    fact: RecordedUsageFact,
-    call: (store: DatabaseUsageStore, owned: RecordedUsageFact) => Promise<void>
-  ): Promise<void> {
-    let owned: RecordedUsageFact;
-    try {
-      owned = storedUsageFact(fact);
-    } catch (error) {
-      return Promise.reject(error);
-    }
-    return this.#run((store) => call(store, owned));
-  }
-
-  #run<T>(call: (store: DatabaseUsageStore) => Promise<T>): Promise<T> {
     return this.#gate.run(async () => call(await this.#store.get()));
   }
 }

@@ -4,7 +4,6 @@ import { UsageError as UsageDomainError } from "@foundry/usage";
 import { DatabaseBusyError } from "~/database/busy";
 import { IncompatibleDatabaseError } from "~/database/migrate";
 import { UnreadableDatabaseError } from "~/database/open";
-import { DuplicateResourceIdError } from "~/database/resource-changes";
 import { TaskStorageError } from "~/database/tasks";
 import { MissingKnowledgeError } from "~/knowledge";
 import { ResourceNotFoundError } from "~/lib/definitions/resources";
@@ -32,7 +31,6 @@ export function isActionableError(error: unknown): error is Error {
     error instanceof ConfigurationError ||
     error instanceof DaemonCommandError ||
     error instanceof DatabaseBusyError ||
-    error instanceof DuplicateResourceIdError ||
     error instanceof IncompatibleDatabaseError ||
     error instanceof LaunchInputError ||
     error instanceof McpConfigError ||

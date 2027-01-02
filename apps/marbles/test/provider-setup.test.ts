@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { Provider } from "@foundry/models";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { providerStoreAt } from "~/database/open";
+import { providerStoreAt } from "~/storage/providers";
 import {
   discoverProviderSetup,
   setupProviders,

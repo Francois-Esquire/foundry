@@ -73,7 +73,7 @@ npx skills add Francois-Esquire/foundry --skill <name>
   </picture>
 </a>
 
-The 16 shared libraries in `packages/*` follow a strict three-tier dependency graph — **Primitives** (`core`, `lib`) ← **Tools & Engines** (`assets`, `models`, `prompts`, `usage`) ← **Domains** (`workflows`, `queue`, `scheduling`, `tasks`, `agents`, `authorization`, `sandbox`, `workspaces`, `artifacts`, `modules`) — governed by [ADR-0001](docs/adr/0001-package-architecture-and-runtime-boundaries.md)–[ADR-0004](docs/adr/0004-host-owned-telemetry-and-execution-evidence.md). Every library's `.` and `./store/memory` entry points are 100% Web-standard TypeScript with zero `node:*` imports; OS adapters live under `./node` and provider integrations under `./providers/*`.
+The 17 shared libraries in `packages/*` follow a strict three-tier dependency graph — **Primitives** (`core`, `lib`) ← **Tools & Engines** (`assets`, `models`, `prompts`, `usage`) ← **Domains** (`workflows`, `queue`, `scheduling`, `events`, `tasks`, `agents`, `authorization`, `sandbox`, `workspaces`, `artifacts`, `modules`) — governed by [ADR-0001](docs/adr/0001-package-architecture-and-runtime-boundaries.md)–[ADR-0004](docs/adr/0004-host-owned-telemetry-and-execution-evidence.md). Every library's `.` and `./store/memory` entry points are 100% Web-standard TypeScript with zero `node:*` imports; OS adapters live under `./node` and provider integrations under `./providers/*`.
 
 <details>
 <summary><strong>Shared libraries (16 packages across 3 tiers)</strong></summary>
@@ -91,6 +91,7 @@ The 16 shared libraries in `packages/*` follow a strict three-tier dependency gr
 | [`@foundry/queue`](packages/queue/README.md) | Durable job execution, concurrency pools, retries, leases, and suspensions. |
 | [`@foundry/sandbox`](packages/sandbox/README.md) | Portable `Sandbox` interface and container orchestration over microVMs or an in-memory filesystem. |
 | [`@foundry/scheduling`](packages/scheduling/README.md) | Recurring and future schedules that claim and dispatch each due occurrence once. |
+| [`@foundry/events`](packages/events/README.md) | Live subscriptions and durable observers for committed changes. |
 | [`@foundry/tasks`](packages/tasks/README.md) | Task backlog with dependencies, parents, derived availability, and atomic batch commands. |
 | [`@foundry/workflows`](packages/workflows/README.md) | Durable workflow runtime: composable step trees, retries, restarts, and human suspensions. |
 | [`@foundry/workspaces`](packages/workspaces/README.md) | Durable registration of source directories: identity, inclusion rules, and reconciled file inventories. |

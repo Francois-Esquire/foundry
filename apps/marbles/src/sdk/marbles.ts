@@ -9,6 +9,7 @@ import type { PoolConfig } from "~/lib/executions";
 import type { RunQuery, RunView } from "~/lib/managers/runs";
 import { idempotencyKeyOf, type Launched } from "~/lib/runs";
 import type { MarblesStore, OpenedStore } from "~/sdk/store";
+import { recoveryDirectory } from "~/storage/state";
 
 export type Execution = "own" | "external";
 
@@ -19,6 +20,7 @@ export interface MarblesOptions {
   readonly pools?: Readonly<Record<string, PoolConfig>>;
   readonly print?: (line: string) => void;
   readonly root: string;
+  readonly state?: string;
   readonly store?: MarblesStore;
   readonly workspaceId?: string;
 }
@@ -94,12 +96,16 @@ export class Marbles {
     const external = execution === "external";
     const spawned = spawnRecoveryDirectory();
     const catalog = Catalog.collect(this.#options.definitions ?? []);
-    this.#opened = await store?.open();
+    this.#opened = await store?.open(this.#options.state);
+    const state =
+      this.#options.state ??
+      (this.#opened?.file ? recoveryDirectory(this.#opened.file) : undefined);
     this.#engine = createEngine({
       ...(this.#options.askable === undefined
         ? {}
         : { askable: this.#options.askable }),
       catalog,
+      ...(state ? { state } : { stores: {} }),
       ...(this.#opened === undefined
         ? {}
         : { database: this.#opened.database }),

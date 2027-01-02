@@ -1,9 +1,14 @@
+import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { createClient } from "@libsql/client";
+import { drizzle } from "drizzle-orm/libsql";
 import { afterEach, expect, it, vi } from "vitest";
 import { observe, run, schedule, step, workflow } from "~/authoring";
 import { Marbles, sqliteStore } from "~/entries/sdk";
+import { WorkspaceRegistry } from "~/storage/workspaces";
 import { occurrencesOf, startScheduler } from "./helpers/schedules";
 import { temporaryDirectory } from "./helpers/temporary";
+import { directFact } from "./helpers/usage-store";
 
 const open: Marbles[] = [];
 
@@ -299,4 +304,89 @@ it("tells observers how a run ended once it is out of attempts, and answers them
 it("refuses work before it starts", () => {
   const marbles = new Marbles({ root: temporaryDirectory("sdk-") });
   expect(() => marbles.engine).toThrow("Marbles has not started");
+});
+
+it("keeps host state in memory by default and restores only opted-in JSON state", async () => {
+  const root = temporaryDirectory("marbles-host-state-");
+  const directory = join(root, "host");
+  const workspaceId = "scope";
+  const first = await started({ root, workspaceId });
+  await first.engine.usage.record(directFact("ephemeral"));
+  await first.dispose();
+  const second = await started({ root, workspaceId });
+  expect((await second.engine.usage.read()).facts).toEqual([]);
+  expect(existsSync(directory)).toBe(false);
+  await second.dispose();
+
+  const local = await started({ root, state: directory, workspaceId });
+  await local.engine.usage.record(directFact("saved"));
+  await local.engine.triggers.saveMonitorState("health", {
+    observed: { last: "ready" },
+  });
+  await local.dispose();
+  const again = await started({ root, state: directory, workspaceId });
+  expect(
+    (await again.engine.usage.read()).facts.map((row) => row.turnId)
+  ).toEqual(["saved"]);
+  expect(await again.engine.triggers.monitorState("health")).toEqual({
+    observed: { last: "ready" },
+  });
+  await again.dispose();
+  const other = await started({ root, state: directory, workspaceId: "other" });
+  expect((await other.engine.usage.read()).facts).toEqual([]);
+  expect(await other.engine.triggers.monitorState("health")).toBeUndefined();
+  expect(readdirSync(directory).every((file) => file.endsWith(".json"))).toBe(
+    true
+  );
+  expect(existsSync(join(root, "marbles.db"))).toBe(false);
+});
+
+it("keeps registry updates across independent JSON writers and leaves a rejected edit intact", async () => {
+  const directory = temporaryDirectory("marbles-registry-");
+  const registry = () => new WorkspaceRegistry({ directory });
+  await Promise.all([
+    registry().touch({ id: "a", root: "/a" }, null, { hosted: true }),
+    registry().touch({ id: "b", root: "/a/b" }, "config"),
+  ]);
+  expect(await registry().parentScope("/a/b", "b")).toBe("a");
+  await expect(
+    registry().touch({ id: "a", root: "/changed" }, null)
+  ).rejects.toThrow("different root");
+  expect(await registry().read("a")).toMatchObject({
+    hosted: true,
+    root: "/a",
+  });
+  expect(await registry().unhost("a")).toBe(true);
+  expect(await registry().unhost("a")).toBe(false);
+  expect((await registry().list()).map((item) => item.id)).toEqual(["a", "b"]);
+  expect(existsSync(join(directory, "marbles.db"))).toBe(false);
+});
+
+it("keeps host data outside a caller-owned SQLite database", async () => {
+  const root = temporaryDirectory("sdk-caller-");
+  const client = createClient({ url: "file::memory:?cache=shared" });
+  const store = sqliteStore(drizzle({ client }));
+  try {
+    const first = await started({ root, store });
+    await first.engine.triggers.saveMonitorState("ready", {
+      observed: { value: true },
+    });
+    await first.engine.usage.record(directFact("first"));
+    await first.dispose();
+    const second = await started({ root, store });
+    expect(await second.engine.triggers.monitorState("ready")).toBeUndefined();
+    expect((await second.engine.usage.read()).facts).toEqual([]);
+    await second.dispose();
+    expect(readdirSync(root)).toEqual([]);
+    const state = join(root, "local");
+    const local = await started({ root, state, store });
+    await local.engine.usage.record(directFact("saved"));
+    await local.dispose();
+    const withoutSqlite = await started({ root, state });
+    expect(
+      (await withoutSqlite.engine.usage.read()).facts.map((fact) => fact.turnId)
+    ).toEqual(["saved"]);
+  } finally {
+    client.close();
+  }
 });

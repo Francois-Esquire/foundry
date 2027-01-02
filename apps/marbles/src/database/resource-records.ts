@@ -17,7 +17,6 @@ import { SqliteContainerStore } from "@foundry/sandbox/store/sqlite";
 import { sandboxContainers } from "@foundry/sandbox/store/tables";
 import { and, eq, ne, sql } from "drizzle-orm";
 import { asBusy } from "~/database/busy";
-import { inList } from "~/database/lists";
 import { DatabaseSessionStore } from "~/database/sessions";
 import type { StoreDatabase } from "~/database/types";
 import { FEED_ENTRY_TYPE } from "~/lib/feed/entry";
@@ -64,42 +63,23 @@ export async function recordCount(
 
 export async function recordWorkspaces(
   database: StoreDatabase,
-  kind: AttributedKind
+  kind: AttributedKind,
+  id?: string
 ) {
+  if (id !== undefined && !storableText(id)) {
+    return [];
+  }
   const table = recordTables[kind];
   const rows = await asBusy(() =>
     database
       .selectDistinct({ scope: table.scope })
       .from(table)
-      .where(visibleRows(kind))
+      .where(
+        and(visibleRows(kind), id === undefined ? undefined : eq(table.id, id))
+      )
       .orderBy(table.scope)
   );
   return rows.map(({ scope }) => scope);
-}
-
-export async function recordAttributions(
-  database: StoreDatabase,
-  kind: AttributedKind,
-  ids: readonly string[]
-) {
-  const valid = ids.filter(storableText);
-  const result = new Map<string, string>();
-  if (valid.length > 0) {
-    const table = recordTables[kind];
-    const rows = await asBusy(() =>
-      database
-        .select({ id: table.id, scope: table.scope })
-        .from(table)
-        .where(and(visibleRows(kind), inList(table.id, valid)))
-    );
-    for (const { id, scope } of rows) {
-      if (result.has(id)) {
-        throw new Error(`Duplicate ${kind} ID "${id}" in the Marbles database`);
-      }
-      result.set(id, scope);
-    }
-  }
-  return result;
 }
 
 export async function sessionRecords(

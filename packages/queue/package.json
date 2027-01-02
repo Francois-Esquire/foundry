@@ -61,6 +61,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@foundry/events": "workspace:*",
     "@foundry/lib": "workspace:*",
     "effect": "^4.1.7"
   },

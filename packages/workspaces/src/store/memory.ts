@@ -1,4 +1,5 @@
 import type { Page, PageInput } from "@foundry/core/pagination";
+import { EVENTS, MemoryEvents } from "@foundry/events/binding";
 import { pageLimit, sliceRanked } from "@foundry/lib/pagination";
 import { ownedWrite } from "@foundry/lib/plain-json";
 import { Turns } from "@foundry/lib/turns";
@@ -32,18 +33,28 @@ const REENTRY =
   "MemoryWorkspaceStore was called from inside its own transaction; use the view passed to the transaction's work instead";
 
 export class MemoryWorkspaceStore implements WorkspaceStore {
+  readonly #events = new MemoryEvents("workspaces");
+  get [EVENTS]() {
+    return this.#events.channel;
+  }
+
   private storage = new Storage();
   private readonly turns = new Turns(REENTRY);
 
   commit(write: WorkspaceStoreWrite): Promise<void> {
     return withOwnCopy(write, (copy) =>
-      this.inTurn((storage) => storage.apply(copy))
+      this.inTurn((storage) => {
+        const commit = this.#events.stage(copy.events);
+        storage.apply(copy);
+        commit();
+      })
     );
   }
 
   transaction<T>(work: (view: WorkspaceStore) => Promise<T>): Promise<T> {
     return this.turns.run(async () => {
       const staged = this.storage.copy();
+      const pending = this.#events.draft();
       let open = true;
       const onStaged = <R>(answer: (storage: Storage) => R): Promise<R> =>
         new Promise((resolve) => resolve(answer(staged)));
@@ -54,7 +65,9 @@ export class MemoryWorkspaceStore implements WorkspaceStore {
               if (!open) {
                 throw new Error("This transaction has ended");
               }
+              const commit = pending.stage(copy.events);
               storage.apply(copy);
+              commit();
             })
           ),
         countEntries: (workspaceId, query) => {
@@ -91,6 +104,7 @@ export class MemoryWorkspaceStore implements WorkspaceStore {
       try {
         const result = await work(view);
         this.storage = staged;
+        pending.apply();
         return result;
       } finally {
         open = false;

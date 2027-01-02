@@ -41,15 +41,15 @@ const successor = () => ({
   started: thisProcess().started,
 });
 
-function titles(event: unknown): string[] {
+function taskIds(event: unknown): string[] {
   const { data } = event as {
     readonly data: {
       readonly tasks: readonly {
-        readonly after?: { readonly title?: string };
+        readonly id: string;
       }[];
     };
   };
-  return data.tasks.map((change) => change.after?.title ?? "-");
+  return data.tasks.map((change) => change.id);
 }
 
 it("lets the next engine deliver while the retired engine's observer is still handling a change", async () => {
@@ -65,7 +65,10 @@ it("lets the next engine deliver while the retired engine's observer is still ha
     { name: "watcher" }
   );
   await old.start();
-  await new Tasks({ store: old.taskStore }).create({ title: "first" });
+  await new Tasks({ store: old.taskStore }).create({
+    id: "first",
+    title: "first",
+  });
   await entered.promise;
   const retired = await old.retire(successor());
 
@@ -74,12 +77,15 @@ it("lets the next engine deliver while the retired engine's observer is still ha
   next.observe(
     TASKS,
     (payload) => {
-      seen.push(...titles(payload));
+      seen.push(...taskIds(payload));
     },
     { name: "watcher" }
   );
   await next.start();
-  await new Tasks({ store: next.taskStore }).create({ title: "second" });
+  await new Tasks({ store: next.taskStore }).create({
+    id: "second",
+    title: "second",
+  });
   await vi.waitFor(() => expect(seen).toContain("second"), {
     interval: 50,
     timeout: 10_000,
@@ -93,7 +99,7 @@ it("counts an in-flight handler as used on retire, never re-runs it, and writes 
   const oldCall = Promise.withResolvers<void>();
   const entered = Promise.withResolvers<void>();
   const handler: Handler<MarblesEvent> = async (event) => {
-    const what = titles(event).join(",");
+    const what = taskIds(event).join(",");
     calls.push(what);
     if (calls.length === 1) {
       entered.resolve();
@@ -103,7 +109,10 @@ it("counts an in-flight handler as used on retire, never re-runs it, and writes 
   const old = engineHere();
   old.observe(TASKS, handler, { name: "watcher" });
   await old.start();
-  await new Tasks({ store: old.taskStore }).create({ title: "first" });
+  await new Tasks({ store: old.taskStore }).create({
+    id: "first",
+    title: "first",
+  });
   await entered.promise;
   await old.retire(successor());
 
@@ -112,7 +121,10 @@ it("counts an in-flight handler as used on retire, never re-runs it, and writes 
   await next.start();
   oldCall.resolve();
   await old.dispose();
-  await new Tasks({ store: next.taskStore }).create({ title: "second" });
+  await new Tasks({ store: next.taskStore }).create({
+    id: "second",
+    title: "second",
+  });
   await vi.waitFor(() => expect(calls).toContain("second"), {
     interval: 50,
     timeout: 10_000,
@@ -133,7 +145,10 @@ it("ends a retired engine whose handler never returns once its runs have, and st
   );
   old.task({ name: "work", run: () => 1 });
   await old.start();
-  await new Tasks({ store: old.taskStore }).create({ title: "stuck" });
+  await new Tasks({ store: old.taskStore }).create({
+    id: "stuck",
+    title: "stuck",
+  });
   await entered.promise;
   const running = await old.launch("work", {});
   const retired = await old.retire(successor());
@@ -190,7 +205,10 @@ it("lets an in-flight observer finish within the grace window on retire and pres
     { name: "retrying-watcher", retries: 1 }
   );
   await old.start();
-  await new Tasks({ store: old.taskStore }).create({ title: "retry-me" });
+  await new Tasks({ store: old.taskStore }).create({
+    id: "retry-me",
+    title: "retry-me",
+  });
   await entered.promise;
 
   const retiring = old.retire(successor());
@@ -204,7 +222,7 @@ it("lets an in-flight observer finish within the grace window on retire and pres
   next.observe(
     TASKS,
     (payload) => {
-      delivered.push(...titles(payload));
+      delivered.push(...taskIds(payload));
     },
     { name: "retrying-watcher", retries: 1 }
   );

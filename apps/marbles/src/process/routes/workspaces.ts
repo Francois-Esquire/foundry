@@ -1,6 +1,4 @@
-import { DatabaseProviderStore } from "~/database/providers";
 import type { StoreDatabase } from "~/database/types";
-import type { WorkspaceRegistry } from "~/database/workspaces";
 import type { ProviderStore } from "~/lib/providers/store";
 import type { WorkspaceSummary } from "~/model/connection";
 import { type CommandHandlers, DaemonCommandError } from "~/process/contract";
@@ -13,7 +11,9 @@ import {
   resolveWorkspace,
   type WorkspaceInventoryEntry,
 } from "~/process/resolve";
+import { providerStoreAt } from "~/storage/providers";
 import type { WorkspaceRecord } from "~/storage/workspace";
+import type { WorkspaceRegistry } from "~/storage/workspaces";
 
 interface WorkspaceLifecycleCommandDeps {
   attach(
@@ -144,10 +144,10 @@ export function workspaceLifecycleCommands(
 type KeptProviders = Awaited<ReturnType<ProviderStore["read"]>>;
 
 async function readProviderConfigurations(
-  database: StoreDatabase
+  directory: string
 ): Promise<KeptProviders | undefined> {
   try {
-    return await new DatabaseProviderStore({ database }).read();
+    return await providerStoreAt(directory).read();
   } catch {
     return undefined;
   }
@@ -193,7 +193,7 @@ export function workspaceReadCommands(
         return {
           item: attachWarnings(
             live,
-            await readProviderConfigurations(deps.database)
+            await readProviderConfigurations(deps.marblesDir)
           ),
         };
       }
@@ -202,7 +202,7 @@ export function workspaceReadCommands(
         return {
           item: attachWarnings(
             recordedSummary(recorded),
-            await readProviderConfigurations(deps.database)
+            await readProviderConfigurations(deps.marblesDir)
           ),
         };
       }
@@ -228,7 +228,7 @@ export function workspaceReadCommands(
       const kept =
         page.length === 0
           ? undefined
-          : await readProviderConfigurations(deps.database);
+          : await readProviderConfigurations(deps.marblesDir);
       return {
         items: page.map((item) => attachWarnings(item, kept)),
         ...(end < all.length ? { nextCursor: end } : {}),

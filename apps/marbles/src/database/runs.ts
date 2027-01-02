@@ -1,3 +1,4 @@
+import { SqliteEvents } from "@foundry/events/binding/sqlite";
 import {
   type Job,
   type QueueEvent,
@@ -13,12 +14,7 @@ import { Effect } from "effect";
 import { asBusy } from "~/database/busy";
 import { ChangeRecorder } from "~/database/changes";
 import { inList } from "~/database/lists";
-import {
-  DuplicateResourceIdError,
-  recordResourceChanges,
-  trackedResourceIds,
-  withCommitEffects,
-} from "~/database/resource-changes";
+
 import type { StoreDatabase } from "~/database/types";
 import { RecordsGate } from "~/lib/events/records-gate";
 import { RUNS, sourceKey } from "~/lib/events/source";
@@ -61,62 +57,32 @@ export class DatabaseRunStore implements RunStore {
   open(
     recorded: (runId: string) => RecordedScope | undefined
   ): Promise<QueueStoreService> {
+    const database = this.#database;
+    const scope = this.#scope;
+    const events = new SqliteEvents(RUNS_KEY, {
+      database,
+      events: this.#changes.bind(database),
+      scope,
+    });
     const store = makeSqliteQueueStore({
-      database: withCommitEffects(this.#database),
+      database,
       onCommit: async (transaction, write) => {
-        const deleted = write.deleteRuns ?? [];
-        const jobs = await this.#loadJobs(transaction, write);
-        const runIds: string[] = [];
-        const taskRunIds: RunId[] = [];
-        for (const run of write.runs ?? []) {
-          const job = jobs.get(run.jobId);
-          if (job === undefined || !isTask(job)) {
-            runIds.push(run.id);
-          } else {
-            taskRunIds.push(run.id);
-          }
-        }
-        if (taskRunIds.length > 0) {
+        const ids = write.runs?.map((run) => run.id);
+        if (ids?.length) {
           const [collision] = await transaction
-            .select({ id: queueRuns.id, scope: queueRuns.scope })
+            .select({ id: queueRuns.id })
             .from(queueRuns)
-            .where(
-              and(
-                inList(queueRuns.id, taskRunIds),
-                ne(queueRuns.scope, this.#scope)
-              )
-            )
+            .where(and(inList(queueRuns.id, ids), ne(queueRuns.scope, scope)))
             .limit(1);
-          if (collision !== undefined) {
-            throw new DuplicateResourceIdError(
-              "run",
-              collision.id,
-              collision.scope
+          if (collision) {
+            throw new Error(
+              `Run "${collision.id}" already has an output journal in another workspace`
             );
           }
         }
-        const trackedDeleted = await trackedResourceIds(
+        const jobs = await this.#loadJobs(transaction, write);
+        await events.record(
           transaction,
-          "run",
-          deleted
-        );
-        await recordResourceChanges(transaction, [
-          ...runIds.map((id) => ({
-            id,
-            kind: "run" as const,
-            removed: false,
-            workspaceId: this.#scope,
-          })),
-          ...[...trackedDeleted].map((id) => ({
-            id,
-            kind: "run" as const,
-            removed: true,
-            workspaceId: this.#scope,
-          })),
-        ]);
-        await this.#changes.record(
-          transaction,
-          RUNS_KEY,
           runEventsOf(this.#workflowEvents(write, jobs))
         );
       },
@@ -163,11 +129,6 @@ export class DatabaseRunStore implements RunStore {
       (write.jobs ?? []).map((job) => [job.id, job])
     );
     const missing = new Set<string>();
-    for (const run of write.runs ?? []) {
-      if (!jobs.has(run.jobId)) {
-        missing.add(run.jobId);
-      }
-    }
     for (const event of write.events ?? []) {
       if ("run" in event && !jobs.has(event.run.jobId)) {
         missing.add(event.run.jobId);

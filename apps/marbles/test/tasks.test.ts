@@ -130,7 +130,12 @@ describe("tasks", () => {
     expect(seen[0]?.type).toBe("tasks.changed");
     expect(Number.isNaN(Date.parse(seen[0]?.timestamp ?? ""))).toBe(false);
     expect(seen[0]?.scope).toBe(engine.workspaceId);
-    expect(seen[0]?.data.tasks[0]?.after).toEqual(task);
+    expect(seen[0]?.data.tasks[0]).toMatchObject({
+      id: task.id,
+      kind: "created",
+      revision: task.revision,
+      status: task.status,
+    });
     expect("workspace" in (seen[0] ?? {})).toBe(false);
     expect("tasks" in (seen[0] ?? {})).toBe(false);
     expect("at" in (seen[0] ?? {})).toBe(false);
@@ -195,7 +200,13 @@ describe("tasks", () => {
       "task's own workspace records the cross-workspace change"
     ).toMatchObject({
       data: {
-        tasks: [{ after: { id: task.id, title: "Hosted updated from next" } }],
+        tasks: [
+          {
+            changed: expect.arrayContaining(["title"]),
+            id: task.id,
+            kind: "updated",
+          },
+        ],
       },
       scope: basename(state),
       type: "tasks.changed",
@@ -214,15 +225,13 @@ describe("tasks", () => {
     });
     const writer = step("waking-writer").do(async () => {
       ids.writer = run.id ?? "";
-      await tasks.create({ title: "Trigger" });
+      await tasks.create({ id: "Trigger", title: "Trigger" });
       return await run.invoke(nested);
     });
     const triggerObs = observe(
       tasks,
       (event) => {
-        if (
-          event.data.tasks.some((delta) => delta.after?.title === "Trigger")
-        ) {
+        if (event.data.tasks.some((delta) => delta.id === "Trigger")) {
           ids.handler = current.getStore()?.scope.id ?? "outside any run";
           run.invoke(asked).catch(() => undefined);
         }
@@ -314,7 +323,7 @@ describe("tasks", () => {
   });
 
   it("hands an observer with tags only the tasks that gained one", async () => {
-    const seen: { scope: string; titles: (string | undefined)[] }[] = [];
+    const seen: { scope: string; ids: (string | undefined)[] }[] = [];
     const either: (string | undefined)[][] = [];
     const staged = observe(
       tasks,
@@ -323,8 +332,8 @@ describe("tasks", () => {
         expect(event.signal).toBeInstanceOf(AbortSignal);
         expect(event.propagate).toBeTypeOf("function");
         seen.push({
+          ids: event.data.tasks.map((delta) => delta.id),
           scope: event.scope,
-          titles: event.data.tasks.map((delta) => delta.after?.title),
         });
       },
       { name: "staged", tags: ["review"] }
@@ -332,7 +341,7 @@ describe("tasks", () => {
     const eitherStage = observe(
       tasks,
       (event) => {
-        either.push(event.data.tasks.map((delta) => delta.after?.title));
+        either.push(event.data.tasks.map((delta) => delta.id));
       },
       { name: "either", tags: ["review", "ship"] }
     );
@@ -348,13 +357,13 @@ describe("tasks", () => {
     const engine = host(state, false, [staged, eitherStage, unfiltered]);
     await engine.start();
 
-    const plain = await tasks.create({ title: "Plain" });
+    const plain = await tasks.create({ id: "Plain", title: "Plain" });
     await tasks.update(plain.id, { tags: ["review"] });
     await tasks.update(plain.id, { title: "Plain again" });
     await tasks.update(plain.id, { tags: ["review", "ship"] });
-    await tasks.create({ tags: ["review"], title: "Born" });
+    await tasks.create({ id: "Born", tags: ["review"], title: "Born" });
     await tasks.create([
-      { tags: ["review"], title: "Tagged" },
+      { id: "Tagged", tags: ["review"], title: "Tagged" },
       { title: "Untagged" },
     ]);
     await tasks.delete(plain.id);
@@ -363,13 +372,13 @@ describe("tasks", () => {
     await vi.waitFor(() => expect(either).toHaveLength(4));
     await vi.waitFor(() => expect(seen).toHaveLength(3));
     expect(seen, "review only").toEqual([
-      { scope: engine.workspaceId, titles: ["Plain"] },
-      { scope: engine.workspaceId, titles: ["Born"] },
-      { scope: engine.workspaceId, titles: ["Tagged"] },
+      { ids: ["Plain"], scope: engine.workspaceId },
+      { ids: ["Born"], scope: engine.workspaceId },
+      { ids: ["Tagged"], scope: engine.workspaceId },
     ]);
     expect(either, "review or ship").toEqual([
       ["Plain"],
-      ["Plain again"],
+      ["Plain"],
       ["Born"],
       ["Tagged"],
     ]);

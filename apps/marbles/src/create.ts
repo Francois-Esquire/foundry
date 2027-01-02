@@ -32,12 +32,10 @@ import {
   setDefaultRoot,
   setDefaultRuntime,
 } from "~/authoring/runtime";
-import { ChangeRecorder } from "~/database/changes";
 import type { WorkspaceDatabase } from "~/database/managed";
 import { defaultWorkspaceDatabase, localParentScope } from "~/database/managed";
 import type { StoreDatabase } from "~/database/open";
-import { providerStoreAt, readAutomations } from "~/database/open";
-import { DatabaseProviderStore } from "~/database/providers";
+import { readAutomations } from "~/database/open";
 import type { WorkspaceStores } from "~/database/stores";
 import { assembleSqliteWorkspaceStores } from "~/database/stores";
 import { Engine as PublishedEngine } from "~/entries/engine";
@@ -92,6 +90,7 @@ import type { RunStore } from "~/lib/runs/store";
 import type { ActivityStore } from "~/lib/sandbox/activities";
 import { containerHolder } from "~/lib/sandbox/holders";
 import type { TriggerStore } from "~/lib/schedule/store";
+import { MemoryTriggerStore } from "~/lib/schedule/store";
 import { inTurn } from "~/lib/shared/in-turn";
 import type { LogLevel, LogOrigin } from "~/lib/shared/log";
 import type { UsageStore } from "~/lib/usage/store";
@@ -102,7 +101,10 @@ import {
   resolveMarblesDir,
 } from "~/paths";
 import { DEFAULT_PROVIDERS } from "~/providers/defaults";
+import { triggersAt } from "~/storage/monitors";
 import { FileRunOutputSink } from "~/storage/output";
+import { providerStoreAt } from "~/storage/providers";
+import { usageAt } from "~/storage/usage";
 
 installNodeContextRuntime();
 
@@ -150,6 +152,7 @@ export interface CreateEngineOptions {
   readonly root: string;
   readonly sandboxDriver?: Driver | (() => Promise<Driver>);
   readonly spawned?: string;
+  readonly state?: string;
   readonly stores?: WorkspaceStoreBundle;
   readonly workspaceId: string;
   readonly workspaceMaterialization?: WorkspaceMaterialization;
@@ -282,31 +285,21 @@ function pluginsFor({
   return [...chosen.values()];
 }
 
-function providerStoreFor(
-  options: CreateEngineOptions,
-  fallback?: ProviderStore
-): ProviderStore {
-  if (options.stores?.providers !== undefined) {
+function providerStoreFor(options: CreateEngineOptions): ProviderStore {
+  if (options.stores?.providers) {
     return options.stores.providers;
   }
-  if (
-    options.stores !== undefined &&
-    options.database === undefined &&
-    options.marblesDir === undefined &&
-    options.dataDir === undefined
-  ) {
+  const directory = options.state ?? options.marblesDir;
+  if (directory) {
+    return providerStoreAt(directory);
+  }
+  if (options.stores || options.database) {
     return new MemoryProviderStore();
   }
-  if (options.database === undefined) {
-    return providerStoreAt(options.marblesDir ?? layout().marblesDir);
-  }
-  return fallback ?? new DatabaseProviderStore({ database: options.database });
+  return providerStoreAt(layout().marblesDir);
 }
 
-function modelsFor(
-  options: CreateEngineOptions,
-  fallback?: ProviderStore
-): {
+function modelsFor(options: CreateEngineOptions): {
   readonly models: Models;
   readonly priceFeed: PriceFeed;
   readonly providers: ProviderConfiguration;
@@ -346,7 +339,7 @@ function modelsFor(
     liveEnv: () => process.env,
     models,
     plugins: pluginsFor(options),
-    store: providerStoreFor(options, fallback),
+    store: providerStoreFor(options),
     usage,
     ...(options.dataDir
       ? {
@@ -386,7 +379,7 @@ function injectedRecords(injected: WorkspaceStoreBundle) {
 function recordsFor(
   dataDir: string | undefined,
   injected: WorkspaceStoreBundle | undefined,
-  { root, workspaceId }: CreateEngineOptions,
+  { root, workspaceId, state, marblesDir }: CreateEngineOptions,
   assembled: ReturnType<typeof assembleSqliteWorkspaceStores> | undefined
 ): Pick<
   EngineOptions,
@@ -402,6 +395,15 @@ function recordsFor(
   readonly own?: WorkspaceDatabase;
 } {
   const overrides = injected === undefined ? {} : injectedRecords(injected);
+  const directory = state ?? marblesDir;
+  if (directory && !dataDir && !assembled) {
+    return {
+      sessions: new MemorySessionStore(),
+      triggers: triggersAt(directory, workspaceId),
+      usageStore: usageAt(directory, workspaceId),
+      ...overrides,
+    };
+  }
   if (assembled !== undefined) {
     return {
       authorizationStore: assembled.authorization,
@@ -409,8 +411,16 @@ function recordsFor(
       records: assembled.records,
       runs: assembled.runs,
       sessions: assembled.sessions,
-      triggers: assembled.triggers,
-      usageStore: assembled.usage,
+      ...(directory
+        ? {
+            triggers: triggersAt(
+              directory,
+              workspaceId,
+              async () => assembled.schedules
+            ),
+            usageStore: usageAt(directory, workspaceId),
+          }
+        : { triggers: new MemoryTriggerStore(assembled.schedules) }),
       ...overrides,
     };
   }
@@ -632,7 +642,7 @@ export function createEngine(options: CreateEngineOptions): Engine {
   const outputSink =
     options.outputSink ??
     (marblesDir === undefined ? undefined : new FileRunOutputSink(marblesDir));
-  const parentScope = parentScopeFor(options, database);
+  const parentScope = parentScopeFor(options);
   const engineOptions: EngineOptions = {
     pools: {
       [DEFAULT_POOL]: DEFAULT_HOSTED_POOL_LIMIT,
@@ -665,7 +675,7 @@ export function createEngine(options: CreateEngineOptions): Engine {
     ...(outputSink === undefined ? {} : { outputSink }),
     ...(parentScope === undefined ? {} : { parentScope }),
     ...(options.log ? { log: options.log } : {}),
-    ...modelsFor(options, assembled?.providers),
+    ...modelsFor(options),
     print,
     promptSources: workspacePromptSources({ home }),
     readFeedMedia,
@@ -821,22 +831,17 @@ function installDefaultRuntime(): void {
 installDefaultRuntime();
 
 function parentScopeFor(
-  options: CreateEngineOptions,
-  database: StoreDatabase | undefined
+  options: CreateEngineOptions
 ): EngineOptions["parentScope"] {
-  if (options.parentScope !== undefined || database === undefined) {
+  const directory = options.state ?? options.marblesDir;
+  if (options.parentScope !== undefined || !directory) {
     return options.parentScope;
   }
-  const workspacesDir =
-    options.workspacesDir ??
-    (options.marblesDir === undefined
-      ? undefined
-      : defaultWorkspacesDir(options.marblesDir));
   return localParentScope(
-    database,
+    directory,
     options.root,
     options.workspaceId,
-    workspacesDir
+    options.workspacesDir ?? defaultWorkspacesDir(directory)
   );
 }
 
@@ -847,7 +852,6 @@ function databaseStoresFor(
   return database === undefined
     ? undefined
     : assembleSqliteWorkspaceStores(database, options.workspaceId, {
-        changes: new ChangeRecorder(options.workspaceId),
         ...(options.artifacts === undefined
           ? {}
           : {

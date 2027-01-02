@@ -1,4 +1,6 @@
 import type { Page, PageInput } from "@foundry/core/pagination";
+import { EVENTS, type EventRecorder } from "@foundry/events/binding";
+import { SqliteEvents } from "@foundry/events/binding/sqlite";
 import { FILE_KINDS, type FileKind } from "@foundry/lib/file-classification";
 import { buildPage, pageLimit } from "@foundry/lib/pagination";
 import { ownedWrite } from "@foundry/lib/plain-json";
@@ -12,6 +14,7 @@ import {
   type SqliteTransaction,
   storableText,
   whyUnstorable,
+  withCommitEffects,
 } from "@foundry/lib/sqlite";
 import { Turns } from "@foundry/lib/turns";
 import {
@@ -56,6 +59,7 @@ export type WorkspaceTransaction = SqliteTransaction;
 
 export interface SqliteWorkspaceStoreOptions {
   readonly database: WorkspaceDatabase;
+  readonly events?: EventRecorder;
   readonly exactTotal?: boolean;
   readonly maxParameters?: number;
   readonly onCommit?: (
@@ -63,6 +67,7 @@ export interface SqliteWorkspaceStoreOptions {
     write: WorkspaceStoreWrite
   ) => Promise<void>;
   readonly scope: string;
+  readonly [EVENTS]?: SqliteEvents;
 }
 
 type WorkspaceRow = typeof workspaces.$inferSelect;
@@ -84,6 +89,7 @@ const REENTRY =
   "SqliteWorkspaceStore was called from inside its own transaction or onCommit hook; use the view passed to the transaction's work, or the transaction passed to onCommit, instead";
 
 export class SqliteWorkspaceStore implements WorkspaceStore {
+  readonly [EVENTS]: SqliteEvents;
   readonly #database: WorkspaceDatabase;
   readonly #exactTotal: boolean;
   readonly #maxParameters: number;
@@ -93,7 +99,8 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
 
   constructor(options: SqliteWorkspaceStoreOptions) {
     assertScope(options.scope);
-    this.#database = options.database;
+    this[EVENTS] = options[EVENTS] ?? new SqliteEvents("workspaces", options);
+    this.#database = withCommitEffects(options.database);
     this.#exactTotal = options.exactTotal ?? true;
     this.#maxParameters = resolveMaxParameters(options.maxParameters);
     this.#scope = options.scope;
@@ -120,6 +127,7 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
         } else {
           await this.#save(transaction, owned);
         }
+        await this[EVENTS].record(transaction, owned.events);
         await this.#onCommit?.(transaction, owned);
       })
     );
@@ -130,6 +138,7 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
       this.#database.transaction((transaction) =>
         work(
           new SqliteWorkspaceStore({
+            [EVENTS]: this[EVENTS],
             database: transaction,
             exactTotal: this.#exactTotal,
             maxParameters: this.#maxParameters,

@@ -1,9 +1,6 @@
 import { defineCommand } from "~/cli/command";
 import type { CliContext } from "~/cli/context";
 import { UsageError } from "~/cli/errors";
-import { writeDatabase } from "~/database/open";
-import { WorkspaceRegistry } from "~/database/workspaces";
-import { databasePath } from "~/paths";
 import {
   connect,
   type MarblesClient,
@@ -12,6 +9,7 @@ import {
 } from "~/process/client";
 import { canonicalWorkspacePlacement } from "~/process/resolve";
 import { isInsideDir, workspaceStorage } from "~/storage/workspace";
+import { WorkspaceRegistry } from "~/storage/workspaces";
 
 async function tryConnectDaemon(
   ctx: CliContext
@@ -39,13 +37,11 @@ async function detachWorkspace(ctx: CliContext): Promise<void> {
   const workspace = workspaceStorage(ctx.layout.workspacesDir, placed.root);
   const where = `${workspace.root} (${workspace.id})`;
   const forget = async (): Promise<void> => {
-    await writeDatabase(databasePath(ctx.layout.marblesDir), (database) =>
-      new WorkspaceRegistry({
-        acceptWorkspace: (workspaceId) =>
-          isInsideDir(ctx.layout.workspacesDir, workspaceId),
-        database,
-      }).unhost(workspace.id)
-    );
+    await new WorkspaceRegistry({
+      acceptWorkspace: (workspaceId) =>
+        isInsideDir(ctx.layout.workspacesDir, workspaceId),
+      directory: ctx.layout.marblesDir,
+    }).unhost(workspace.id);
   };
   const client = await tryConnectDaemon(ctx);
   if (client === undefined) {

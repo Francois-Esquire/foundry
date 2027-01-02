@@ -1,9 +1,6 @@
 import { copyFileSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { gc } from "bun";
-import { initializeDatabase } from "~/database/open";
-import { DatabaseProviderStore } from "~/database/providers";
-import { databasePath } from "~/paths";
+import { providerStoreAt } from "~/storage/providers";
 import { fakeAntigravity } from "./antigravity";
 import { fakeClaude } from "./claude";
 import { fakeCodex } from "./codex";
@@ -19,13 +16,13 @@ const TEST_PROVIDERS = [
   "opencode",
 ] as const;
 
-export const PROVIDERS_TEMPLATE_ENV = "MARBLES_TEST_PROVIDERS_DB";
+export const PROVIDERS_TEMPLATE_ENV = "MARBLES_TEST_PROVIDER_SETTINGS";
 
 export async function makeProvidersTemplate(
   dir: string,
   ids: readonly string[] = TEST_PROVIDERS
 ): Promise<string> {
-  const file = join(dir, "providers-template.db");
+  const file = join(dir, "provider-settings.json");
   const bins = new Map<string, string>();
   if (ids.includes("antigravity")) {
     bins.set("antigravity", fakeAntigravity(dir));
@@ -42,35 +39,20 @@ export async function makeProvidersTemplate(
   if (ids.includes("opencode")) {
     bins.set("opencode", fakeOpencode(dir));
   }
-  const opened = await initializeDatabase(file);
-  try {
-    await new DatabaseProviderStore({ database: opened.database }).update(
-      undefined,
-      () => ({
-        machine: {
-          providers: ids.map((id) => {
-            const binPath = bins.get(id);
-            return {
-              enabled: true,
-              id,
-              plugin: id,
-              ...(binPath ? { settings: { binPath } } : {}),
-            };
-          }),
-          version: 1,
-        },
-      })
-    );
-  } finally {
-    opened.close();
-  }
-  for (let attempt = 0; existsSync(`${file}-wal`); attempt += 1) {
-    if (attempt === 100) {
-      throw new Error(`the template database at ${file} kept its WAL file`);
-    }
-    gc(true);
-    await new Promise((settle) => setTimeout(settle, 50));
-  }
+  await providerStoreAt(dir).update(undefined, () => ({
+    machine: {
+      providers: ids.map((id) => {
+        const binPath = bins.get(id);
+        return {
+          enabled: true,
+          id,
+          plugin: id,
+          ...(binPath ? { settings: { binPath } } : {}),
+        };
+      }),
+      version: 1,
+    },
+  }));
   return file;
 }
 
@@ -82,5 +64,5 @@ export function configureProviders(
     throw new Error("configureProviders runs inside the suite's setup only");
   }
   mkdirSync(state, { recursive: true });
-  copyFileSync(template, databasePath(state));
+  copyFileSync(template, join(state, "provider-settings.json"));
 }

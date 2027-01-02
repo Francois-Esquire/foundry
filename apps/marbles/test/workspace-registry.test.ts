@@ -2,11 +2,10 @@ import { existsSync, mkdirSync, mkdtempSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { MarblesDatabase } from "~/database/open";
-import { initializeDatabase, recordedWorkspaces } from "~/database/open";
-import { WorkspaceRegistry } from "~/database/workspaces";
+import { recordedWorkspaces } from "~/database/open";
 import { databasePath } from "~/paths";
 import { isInsideDir, workspaceStorage } from "~/storage/workspace";
+import { WorkspaceRegistry } from "~/storage/workspaces";
 import { recordedWorkspace } from "~/workspace/open";
 
 function scratch(prefix: string): string {
@@ -16,22 +15,19 @@ function scratch(prefix: string): string {
 describe("WorkspaceRegistry", () => {
   let state: string;
   let workspacesDir: string;
-  let opened: MarblesDatabase;
   let registry: WorkspaceRegistry;
 
   beforeEach(async () => {
     state = scratch("marbles-state-");
     workspacesDir = scratch("marbles-workspaces-");
-    opened = await initializeDatabase(databasePath(state));
     registry = new WorkspaceRegistry({
       acceptWorkspace: (workspaceId) => isInsideDir(workspacesDir, workspaceId),
-      database: opened.database,
+      directory: state,
     });
   });
 
   afterEach(() => {
     vi.useRealTimers();
-    opened.close();
   });
 
   it("records the first sight once and every sight after", async () => {
@@ -116,41 +112,15 @@ describe("WorkspaceRegistry", () => {
     expect((await registry.read(workspace.id))?.root).toBe(workspace.root);
   });
 
-  it("keeps its records across closing and reopening the database", async () => {
+  it("reopens the workspace list without a database", async () => {
     const workspace = workspaceStorage(workspacesDir, scratch("marbles-ws-"));
     await registry.touch(workspace, null);
-    opened.close();
-    opened = await initializeDatabase(databasePath(state));
+    expect(existsSync(databasePath(state))).toBe(false);
     const reopened = new WorkspaceRegistry({
       acceptWorkspace: (workspaceId) => isInsideDir(workspacesDir, workspaceId),
-      database: opened.database,
+      directory: state,
     });
     expect((await reopened.read(workspace.id))?.root).toBe(workspace.root);
-  });
-
-  it("writes inside a transaction it is handed, and rolls back with it", async () => {
-    const kept = workspaceStorage(workspacesDir, scratch("marbles-ws-"));
-    const dropped = workspaceStorage(workspacesDir, scratch("marbles-ws-"));
-    await opened.database.transaction((tx) =>
-      new WorkspaceRegistry({
-        acceptWorkspace: (workspaceId) =>
-          isInsideDir(workspacesDir, workspaceId),
-        database: tx,
-      }).touch(kept, null)
-    );
-    await expect(
-      opened.database.transaction(async (tx) => {
-        await new WorkspaceRegistry({
-          acceptWorkspace: (workspaceId) =>
-            isInsideDir(workspacesDir, workspaceId),
-          database: tx,
-        }).touch(dropped, null);
-        throw new Error("the change failed");
-      })
-    ).rejects.toThrow("the change failed");
-    expect((await registry.list()).map((record) => record.id)).toEqual([
-      kept.id,
-    ]);
   });
 
   it("leaves out a workspace whose directory links out of the workspaces directory", async () => {

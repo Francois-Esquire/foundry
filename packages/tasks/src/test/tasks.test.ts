@@ -790,10 +790,11 @@ describe("store commits", () => {
     await tasks.delete("t");
 
     const events = recording.events();
-    expect(
-      events.map((e) => e.tasks.map((d) => [d.before?.title, d.after?.title])),
-      "deltas"
-    ).toEqual([[[undefined, "T"]], [["T", "U"]], [["U", undefined]]]);
+    expect(events.flatMap((event) => event.tasks)).toEqual([
+      { id: "t", kind: "created", revision: 1, status: "open" },
+      { changed: ["title"], id: "t", kind: "updated", revision: 2 },
+      { id: "t", kind: "deleted" },
+    ]);
     expect(new Set(events.map((e) => e.id)).size, "unique ids").toBe(3);
     expect(events[0]?.at, "timestamp").toBe(
       new Date(task.createdAt).toISOString()
@@ -807,7 +808,7 @@ describe("store events", () => {
     return { store, tasks: new Tasks({ clock: steppingClock(), store }) };
   }
 
-  it("sends the removed record and every dropped edge with a delete", async () => {
+  it("sends the removed ID and every dropped edge with a delete", async () => {
     const { store, tasks } = recorded();
     const a = await tasks.create({ title: "A" });
     const b = await tasks.create({ dependsOn: [a.id], title: "B" });
@@ -824,15 +825,12 @@ describe("store events", () => {
       },
       tasks: [
         {
-          after: {
-            ...c,
-            revision: c.revision + 1,
-            updatedAt: expect.any(Number),
-          },
-          before: c,
+          changed: ["dependencies"],
           id: c.id,
+          kind: "updated",
+          revision: c.revision + 1,
         },
-        { after: null, before: b, id: b.id },
+        { id: b.id, kind: "deleted" },
       ],
     });
   });
@@ -851,13 +849,13 @@ describe("store events", () => {
       store
         .events()
         .at(-1)
-        ?.tasks.map((d) => [d.id, d.after?.path]),
+        ?.tasks.map((d) => [d.id, d.kind === "updated" && d.changed]),
       "re-pathed"
     ).toEqual([
-      [rootA?.id, "000002000001"],
-      [rootB?.id, "000002"],
-      [childA?.id, "000002000001000001"],
-      [grandA?.id, "000002000001000001000001"],
+      [rootA?.id, ["parentId", "path", "depth"]],
+      [rootB?.id, ["children"]],
+      [childA?.id, ["path", "depth"]],
+      [grandA?.id, ["path", "depth"]],
     ]);
     expect(
       Object.keys(store.writes.at(-1)?.expectedRevisions ?? {}).sort(),

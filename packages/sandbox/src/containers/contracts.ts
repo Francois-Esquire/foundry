@@ -1,4 +1,5 @@
 import type { Storage, StorageObserver } from "@foundry/core/storage";
+import type { EventSource } from "@foundry/events/binding";
 import type { Clock } from "@foundry/lib/time";
 import type {
   Sandbox,
@@ -10,7 +11,11 @@ import type {
   SandboxVolumesFacet,
 } from "../sandbox";
 import type { ContainerStore } from "../store/index";
-import type { ContainerRow, ContainerRowStatus } from "../store/schema";
+import type {
+  ContainerRow,
+  ContainerRowStatus,
+  SandboxEvent,
+} from "../store/schema";
 import type {
   ContainerDefaults,
   ContainerMount,
@@ -49,7 +54,7 @@ export interface CreateContainersOptions {
   readonly store?: ContainerStore;
 }
 
-export interface Containers {
+export interface Containers extends EventSource<SandboxEvent> {
   readonly capabilities: DriverCapabilities;
   delete(id: string): Promise<void>;
   get(id: string): Promise<ContainerRow | null>;

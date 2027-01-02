@@ -2,7 +2,7 @@
 title: Knowledge maintenance
 description: Catch docs made untrue by code, dead links, and stale commands, capture lessons from finished work, and ship checked, approved PRs.
 date: 2026-12-29
-lastModified: 2027-01-01
+lastModified: 2027-01-02
 ---
 
 ## The problem
@@ -592,14 +592,14 @@ export const weeklyReferences = schedule(references).at({
 });
 
 export const captureKnowledge = observe(tasks, async (event) => {
-  for (const { after, before } of event.data.tasks) {
-    const finished =
-      after?.status === "completed" && before?.status !== "completed";
-    if (finished && after.tags.includes("factory")) {
+  for (const delta of event.data.tasks) {
+    if (delta.kind === "deleted" || delta.status !== "completed") continue;
+    const task = await tasks.get(delta.id);
+    if (task?.tags.includes("factory")) {
       await run.enqueue(
         capture,
-        { task: after.id },
-        { key: `knowledge-capture:${after.id}` }
+        { task: delta.id },
+        { key: `knowledge-capture:${delta.id}` }
       );
     }
   }

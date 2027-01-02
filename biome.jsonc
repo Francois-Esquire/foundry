@@ -37,6 +37,26 @@
   },
   "overrides": [
     {
+      "includes": [
+        "apps/marbles/src/database/changes.ts",
+        "apps/marbles/src/database/tables.ts",
+        "apps/marbles/src/lib/events/index.ts",
+        "apps/marbles/src/lib/events/records-gate.ts",
+        "apps/marbles/src/lib/events/source.ts",
+        "apps/marbles/src/lib/events/store.ts",
+        "apps/marbles/test/helpers/delivery-store.ts",
+        "packages/events/src/host.ts",
+        "packages/events/src/index.ts"
+      ],
+      "linter": {
+        "rules": {
+          "performance": {
+            "noBarrelFile": "off"
+          }
+        }
+      }
+    },
+    {
       "includes": ["**/test/helpers/index.ts"],
       "linter": {
         "rules": {

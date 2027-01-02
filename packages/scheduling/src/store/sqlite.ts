@@ -1,3 +1,5 @@
+import { EVENTS, type EventRecorder } from "@foundry/events/binding";
+import { SqliteEvents } from "@foundry/events/binding/sqlite";
 import { sameInstance } from "@foundry/lib/instance-identity";
 import { canonicalizeJson } from "@foundry/lib/json";
 import {
@@ -6,6 +8,7 @@ import {
   rowBatches,
   type SqliteDatabase,
   type SqliteTransaction,
+  withCommitEffects,
 } from "@foundry/lib/sqlite";
 import { Turns } from "@foundry/lib/turns";
 import type { SQL } from "drizzle-orm";
@@ -39,6 +42,7 @@ import {
   type ScheduleCursor,
   StoreError,
 } from "../domain";
+import { factOf } from "../facts";
 import {
   ScheduleStore,
   type ScheduleStoreService,
@@ -56,12 +60,14 @@ export type ScheduleTransaction = SqliteTransaction;
 
 export interface SqliteScheduleStoreOptions {
   readonly database: ScheduleDatabase;
+  readonly events?: EventRecorder;
   readonly maxParameters?: number;
   readonly onCommit?: (
     transaction: ScheduleTransaction,
     write: ScheduleWrite
   ) => Promise<void>;
   readonly scope: string;
+  readonly [EVENTS]?: SqliteEvents;
 }
 
 const REENTRY =
@@ -297,7 +303,9 @@ export const makeSqliteScheduleStore = (
   options: SqliteScheduleStoreOptions
 ): ScheduleStoreService => {
   assertScope(options.scope);
-  const { database, scope } = options;
+  const { scope } = options;
+  const database = withCommitEffects(options.database);
+  const channel = options[EVENTS] ?? new SqliteEvents("scheduling", options);
   const maxParameters = resolveMaxParameters(
     options.maxParameters ?? DEFAULT_BATCH_PARAMETERS
   );
@@ -401,6 +409,9 @@ export const makeSqliteScheduleStore = (
         database.transaction(
           async (transaction) => {
             await writeRecords(transaction, scope, write, maxParameters);
+            if (channel.recorder) {
+              await channel.record(transaction, write.events?.map(factOf));
+            }
             await options.onCommit?.(transaction, write);
           },
           { behavior: "immediate" }
@@ -542,5 +553,12 @@ export const makeSqliteScheduleStore = (
 
 export const SqliteScheduleStore = (
   options: SqliteScheduleStoreOptions
-): Layer.Layer<ScheduleStore> =>
-  Layer.sync(ScheduleStore, () => makeSqliteScheduleStore(options));
+): Layer.Layer<ScheduleStore> => {
+  const channel = new SqliteEvents("scheduling", options);
+  return Object.assign(
+    Layer.sync(ScheduleStore, () =>
+      makeSqliteScheduleStore({ ...options, [EVENTS]: channel })
+    ),
+    { [EVENTS]: channel }
+  );
+};

@@ -145,8 +145,9 @@ export function tableStatements(table: SQLiteTable): SQL[] {
     config.uniqueConstraints.length > 0 && "unique constraints",
     config.checks.length > 0 && "checks",
     ...config.columns.flatMap((column) => [
-      column.primary && `a column primary key on ${column.name}`,
-      column.hasDefault && `a default on ${column.name}`,
+      column.hasDefault &&
+        !(column.primary && column.default === undefined) &&
+        `a default on ${column.name}`,
       column.isUnique && `a unique column ${column.name}`,
       column.generated !== undefined && `a generated column ${column.name}`,
     ]),
@@ -165,6 +166,10 @@ export function tableStatements(table: SQLiteTable): SQL[] {
     [
       quote(column.name),
       column.getSQLType(),
+      ...(column.primary ? ["PRIMARY KEY"] : []),
+      ...("autoIncrement" in column && column.autoIncrement
+        ? ["AUTOINCREMENT"]
+        : []),
       ...(column.notNull ? ["NOT NULL"] : []),
     ].join(" ")
   );

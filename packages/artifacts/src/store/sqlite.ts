@@ -1,4 +1,6 @@
 import type { Page } from "@foundry/core/pagination";
+import { EVENTS, type EventRecorder } from "@foundry/events/binding";
+import { SqliteEvents } from "@foundry/events/binding/sqlite";
 import { pageFromRows } from "@foundry/lib/pagination";
 import { checkExpectedRevisions, type Revision } from "@foundry/lib/revision";
 import {
@@ -12,6 +14,7 @@ import {
   type SqliteTransaction,
   storableText,
   whyUnstorable,
+  withCommitEffects,
 } from "@foundry/lib/sqlite";
 import type { Clock, Timestamp } from "@foundry/lib/time";
 import { Turns } from "@foundry/lib/turns";
@@ -134,6 +137,7 @@ export function pruneOrphanBlobFiles(
 export interface SqliteArtifactStoreOptions {
   readonly database: ArtifactDatabase;
   readonly durability?: ArtifactStoreDurability;
+  readonly events?: EventRecorder;
   readonly exactTotal?: boolean;
   readonly maxParameters?: number;
   readonly onCommit?: (
@@ -141,6 +145,7 @@ export interface SqliteArtifactStoreOptions {
     write: ArtifactStoreWrite
   ) => Promise<void>;
   readonly scope: string;
+  readonly [EVENTS]?: SqliteEvents;
 }
 
 type ContentRow = typeof artifactContents.$inferSelect;
@@ -181,6 +186,7 @@ const SETTLED = "Artifact store transaction has settled";
 
 export class SqliteArtifactStore implements ArtifactStore {
   readonly durability: ArtifactStoreDurability;
+  readonly [EVENTS]: SqliteEvents;
   readonly #database: ArtifactDatabase;
   readonly #exactTotal: boolean;
   readonly #maxParameters: number;
@@ -199,7 +205,8 @@ export class SqliteArtifactStore implements ArtifactStore {
       );
     }
     this.durability = joined ? "host" : (options.durability ?? "commit");
-    this.#database = options.database;
+    this[EVENTS] = options[EVENTS] ?? new SqliteEvents("artifacts", options);
+    this.#database = withCommitEffects(options.database);
     this.#exactTotal = options.exactTotal ?? true;
     this.#maxParameters = resolveMaxParameters(options.maxParameters);
     this.#scope = options.scope;
@@ -223,6 +230,7 @@ export class SqliteArtifactStore implements ArtifactStore {
       return this.#database.transaction(async (transaction) => {
         await this.#checkPreconditions(transaction, owned.preconditions);
         await this.#apply(transaction, rows);
+        await this[EVENTS].record(transaction, owned.events);
         await this.#onCommit?.(transaction, owned);
       });
     });
@@ -232,6 +240,7 @@ export class SqliteArtifactStore implements ArtifactStore {
     return this.#run(() =>
       this.#database.transaction(async (transaction) => {
         const view = new SqliteArtifactStore({
+          [EVENTS]: this[EVENTS],
           database: transaction,
           exactTotal: this.#exactTotal,
           maxParameters: this.#maxParameters,

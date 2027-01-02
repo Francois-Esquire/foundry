@@ -1,5 +1,4 @@
 import { sql } from "drizzle-orm";
-
 import { BUNDLED_MIGRATIONS } from "~/database/migrations/bundled";
 import type { StoreDatabase } from "~/database/types";
 
@@ -49,6 +48,7 @@ export async function schemaState(
 }
 
 export interface ApplyMigrationsOptions {
+  readonly exportHostFiles?: (tx: StoreDatabase) => Promise<void>;
   readonly file?: string;
   readonly foreignKeys?: (enabled: boolean) => Promise<void>;
   readonly shipped?: readonly ShippedMigration[];
@@ -78,6 +78,9 @@ export async function applyMigrations(
       for (const migration of state.kind === "empty"
         ? shipped
         : state.missing) {
+        if (state.kind === "behind") {
+          await exportBeforeDrop(tx, migration, options);
+        }
         for (const statement of migration.sql) {
           if (UNIQUE_TASKS_SCOPE_PATH.test(statement)) {
             await repairDuplicateTaskPaths(tx);
@@ -98,6 +101,26 @@ export async function applyMigrations(
   } finally {
     await foreignKeys(true);
   }
+}
+
+async function exportBeforeDrop(
+  tx: StoreDatabase,
+  migration: ShippedMigration,
+  options: ApplyMigrationsOptions
+): Promise<void> {
+  if (
+    !migration.sql.some((statement) =>
+      statement.includes("DROP TABLE `marbles_workspaces`")
+    )
+  ) {
+    return;
+  }
+  if (!options.exportHostFiles) {
+    throw new IncompatibleDatabaseError(
+      "Use the Marbles host to export existing state before upgrading this database"
+    );
+  }
+  await options.exportHostFiles(tx);
 }
 
 async function pragmaForeignKeys(

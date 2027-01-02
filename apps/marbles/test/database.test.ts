@@ -15,23 +15,34 @@ import {
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { marblesObserverScopes } from "@foundry/events/store/tables";
 import { taskPathSchema } from "@foundry/tasks";
+import { observe, tasks as taskSource } from "@foundry.sh/marbles";
 import type { Client } from "@libsql/client";
 import { createClient } from "@libsql/client";
 import { count, sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/libsql";
 import type { BaseSQLiteDatabase } from "drizzle-orm/sqlite-core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { DatabaseDeliveryStore } from "~/database/changes";
 import { fileIdentity, queuedFiles, serialClient } from "~/database/client";
 import { MIGRATIONS, shippedMigrations } from "~/database/migrate";
-import { schemaState } from "~/database/migrate-core";
+import { applyMigrations, schemaState } from "~/database/migrate-core";
 import type { StoreDatabase } from "~/database/open";
 import {
   initializeDatabase,
   readDatabase,
   writeDatabase,
 } from "~/database/open";
-import { marblesWorkspaces } from "~/database/tables";
+import { sqliteStore } from "~/entries/sdk";
+import { Delivery } from "~/lib/events";
+import { TASKS } from "~/lib/events/source";
 import { recordSpawned } from "~/process/spawned";
+import { triggersAt } from "~/storage/monitors";
+import { providerStoreAt } from "~/storage/providers";
+import { recoveryDirectory } from "~/storage/state";
+import { usageAt } from "~/storage/usage";
+import { WorkspaceRegistry } from "~/storage/workspaces";
 import {
   checkMigrations,
   generateMigrations,
@@ -67,15 +78,14 @@ async function applied(database: StoreDatabase): Promise<number> {
   return Number(row?.[0]);
 }
 
-function workspaceRow(id: string) {
-  const now = new Date().toISOString();
-  return { firstSeen: now, id, lastSeen: now, root: `/r/${id}` };
+function observerRow(id: string) {
+  return { scope: id, syncedAt: 1 };
 }
 
 async function rows(database: StoreDatabase): Promise<number> {
   const [row] = await database
     .select({ total: count() })
-    .from(marblesWorkspaces);
+    .from(marblesObserverScopes);
   return row?.total ?? 0;
 }
 
@@ -106,7 +116,9 @@ describe("the Marbles database", () => {
     const made = join(dir, "made", "marbles.db");
     const opened = await initializeDatabase(made);
     try {
-      await opened.database.insert(marblesWorkspaces).values(workspaceRow("a"));
+      await opened.database
+        .insert(marblesObserverScopes)
+        .values(observerRow("a"));
       for (const path of [made, `${made}-wal`, `${made}-shm`]) {
         expect(mode(path), path).toBe(0o600);
       }
@@ -128,7 +140,7 @@ describe("the Marbles database", () => {
   it("reopens an existing database with its rows, and applies nothing twice", async () => {
     const file = join(scratch(), "marbles.db");
     const first = await initializeDatabase(file);
-    await first.database.insert(marblesWorkspaces).values(workspaceRow("a"));
+    await first.database.insert(marblesObserverScopes).values(observerRow("a"));
     first.close();
 
     const again = await initializeDatabase(file);
@@ -148,7 +160,7 @@ describe("the Marbles database", () => {
     const held = await writer.transaction("write");
     try {
       await held.execute(
-        "INSERT INTO marbles_workspaces (id, root, first_seen, last_seen) VALUES ('w', '/w', 'x', 'x')"
+        "INSERT INTO marbles_observer_scopes (scope,synced_at) VALUES ('w',1)"
       );
       const reader = await initializeDatabase(file, { busyTimeout: 50 });
       try {
@@ -258,9 +270,9 @@ describe("the Marbles database", () => {
       const pause = () => new Promise((settle) => setTimeout(settle, 20));
       const write = (database: StoreDatabase, id: string) =>
         database.transaction(async (tx) => {
-          await tx.insert(marblesWorkspaces).values(workspaceRow(`${id}-1`));
+          await tx.insert(marblesObserverScopes).values(observerRow(`${id}-1`));
           await pause();
-          await tx.insert(marblesWorkspaces).values(workspaceRow(`${id}-2`));
+          await tx.insert(marblesObserverScopes).values(observerRow(`${id}-2`));
         });
       await Promise.all([
         write(a.database, "a"),
@@ -296,9 +308,9 @@ describe("the Marbles database", () => {
       const pause = () => new Promise((settle) => setTimeout(settle, 20));
       const write = (database: StoreDatabase, id: string) =>
         database.transaction(async (tx) => {
-          await tx.insert(marblesWorkspaces).values(workspaceRow(`${id}-1`));
+          await tx.insert(marblesObserverScopes).values(observerRow(`${id}-1`));
           await pause();
-          await tx.insert(marblesWorkspaces).values(workspaceRow(`${id}-2`));
+          await tx.insert(marblesObserverScopes).values(observerRow(`${id}-2`));
         });
       await Promise.all([
         write(lower.database, "lower"),
@@ -319,7 +331,9 @@ describe("the Marbles database", () => {
     const linked = join(dir, "linked.db");
     const holder = await initializeDatabase(file);
     try {
-      await holder.database.insert(marblesWorkspaces).values(workspaceRow("a"));
+      await holder.database
+        .insert(marblesObserverScopes)
+        .values(observerRow("a"));
       symlinkSync(file, linked);
       const wal = statSync(`${file}-wal`).ino;
       (await initializeDatabase(linked)).close();
@@ -329,15 +343,17 @@ describe("the Marbles database", () => {
       writeFileSync(
         other,
         `import { writeDatabase } from ${JSON.stringify(join(SRC, "database/open.ts"))};
-import { marblesWorkspaces } from ${JSON.stringify(join(SRC, "database/tables.ts"))};
-await writeDatabase(${JSON.stringify(file)}, (db) => db.insert(marblesWorkspaces).values({ firstSeen: "x", id: "b", lastSeen: "x", root: "/r" }));
+import { marblesObserverScopes } from ${JSON.stringify(import.meta.resolve("@foundry/events/store/tables"))};
+await writeDatabase(${JSON.stringify(file)}, (db) => db.insert(marblesObserverScopes).values({scope:"b",syncedAt:1}));
 Bun.gc(true);
 `
       );
       const left = spawnSync("bun", [other], { encoding: "utf8" });
       expect(left.status, left.stderr).toBe(0);
       expect(statSync(`${file}-wal`).ino).toBe(wal);
-      await holder.database.insert(marblesWorkspaces).values(workspaceRow("c"));
+      await holder.database
+        .insert(marblesObserverScopes)
+        .values(observerRow("c"));
       expect(await readDatabase(file, rows)).toBe(3);
     } finally {
       holder.close();
@@ -395,12 +411,12 @@ Bun.gc(true);
       const pause = () => new Promise((settle) => setTimeout(settle, 20));
       const write = (database: StoreDatabase, id: string) =>
         database.transaction(async (tx) => {
-          await tx.insert(marblesWorkspaces).values(workspaceRow(`${id}-1`));
+          await tx.insert(marblesObserverScopes).values(observerRow(`${id}-1`));
           await pause();
-          await tx.insert(marblesWorkspaces).values(workspaceRow(`${id}-2`));
+          await tx.insert(marblesObserverScopes).values(observerRow(`${id}-2`));
         });
       const failing = a.database.transaction(async (tx) => {
-        await tx.insert(marblesWorkspaces).values(workspaceRow("gone"));
+        await tx.insert(marblesObserverScopes).values(observerRow("gone"));
         await pause();
         throw new Error("rolled back");
       });
@@ -428,7 +444,7 @@ Bun.gc(true);
       async commit(ids: readonly string[]): Promise<void> {
         await this.#database.transaction(async (tx) => {
           for (const id of ids) {
-            await tx.insert(marblesWorkspaces).values(workspaceRow(id));
+            await tx.insert(marblesObserverScopes).values(observerRow(id));
           }
         });
       }
@@ -444,11 +460,11 @@ Bun.gc(true);
       ).rejects.toThrow("the host's own write failed");
       await opened.database.transaction(async (tx) => {
         await new PackageStore({ database: tx }).commit(["d"]);
-        await tx.insert(marblesWorkspaces).values(workspaceRow("e"));
+        await tx.insert(marblesObserverScopes).values(observerRow("e"));
       });
       const ids = await opened.database
-        .select({ id: marblesWorkspaces.id })
-        .from(marblesWorkspaces);
+        .select({ id: marblesObserverScopes.scope })
+        .from(marblesObserverScopes);
       expect(ids.map(({ id }) => id).sort()).toEqual(["a", "d", "e"]);
     } finally {
       opened.close();
@@ -485,7 +501,7 @@ Bun.gc(true);
       script,
       `import { existsSync } from "node:fs";
 import { initializeDatabase } from ${JSON.stringify(join(SRC, "database/open.ts"))};
-import { marblesWorkspaces } from ${JSON.stringify(join(SRC, "database/tables.ts"))};
+import { marblesObserverScopes } from ${JSON.stringify(import.meta.resolve("@foundry/events/store/tables"))};
 const [name] = process.argv.slice(2);
 process.stdout.write("ready\\n");
 while (!existsSync(${JSON.stringify(go)})) {
@@ -493,12 +509,12 @@ while (!existsSync(${JSON.stringify(go)})) {
 }
 const opened = await initializeDatabase(${JSON.stringify(file)});
 const now = new Date().toISOString();
-const row = (id) => ({ firstSeen: now, id, lastSeen: now, root: "/r" });
+const row = (id) => ({scope:id,syncedAt:1});
 for (let i = 0; i < ${String(transactions)}; i += 1) {
   await opened.database.transaction(async (tx) => {
-    await tx.insert(marblesWorkspaces).values(row(name + "-" + i + "-a"));
+    await tx.insert(marblesObserverScopes).values(row(name + "-" + i + "-a"));
     await new Promise((settle) => setTimeout(settle, 1));
-    await tx.insert(marblesWorkspaces).values(row(name + "-" + i + "-b"));
+    await tx.insert(marblesObserverScopes).values(row(name + "-" + i + "-b"));
   });
 }
 opened.close();
@@ -642,7 +658,7 @@ opened.close();
 
     const initial = await initializeDatabase(file, { migrations: folder });
     try {
-      const kept = workspaceRow("kept");
+      const kept = { firstSeen: "x", id: "kept", lastSeen: "x", root: "/kept" };
       await initial.database.run(
         sql`insert into marbles_workspaces (id, root, first_seen, last_seen, hosted) values (${kept.id}, ${kept.root}, ${kept.firstSeen}, ${kept.lastSeen}, 0)`
       );
@@ -773,7 +789,11 @@ export const marblesIncrementalProbe = sqliteTable("marbles_incremental_probe", 
       expect(await applied(upgraded.database)).toBe(
         afterJournal.entries.length
       );
-      expect(await rows(upgraded.database)).toBe(1);
+      expect(
+        await new WorkspaceRegistry({
+          directory: recoveryDirectory(file),
+        }).read("kept")
+      ).toMatchObject({ root: "/kept" });
       await upgraded.database.run(
         sql`INSERT INTO marbles_incremental_probe (id, note) VALUES ('p1', 'ok')`
       );
@@ -916,7 +936,7 @@ export const marblesIncrementalProbe = sqliteTable("marbles_incremental_probe", 
     }
 
     const nextIdx = journal.entries.length;
-    const nextWhen = (journal.entries.at(-1)?.when ?? 0) + 1;
+    const nextWhen = (journal.entries[nextIdx - 1]?.when ?? 0) + 1;
     const tag = `${String(nextIdx).padStart(4, "0")}_unique_tasks_scope_path`;
     writeFileSync(
       join(folder, `${tag}.sql`),
@@ -988,4 +1008,195 @@ export const marblesIncrementalProbe = sqliteTable("marbles_incremental_probe", 
       reopened.close();
     }
   });
+});
+
+it("replaces the five host tables and the resource index while keeping the host records", async () => {
+  const file = join(scratch(), "old-host.db");
+  const client = createClient({ url: `file:${file}` });
+  try {
+    const db = drizzle({ client });
+    await applyMigrations(db, { shipped: shippedMigrations().slice(0, 3) });
+    await db.run(
+      sql`insert into marbles_workspaces (id, root, first_seen, last_seen, hosted, triggers, config) values ('ws','/repo','first','last',1,0,'config.ts')`
+    );
+    await db.run(
+      sql`insert into marbles_monitor_states (scope,key,observed,pending) values ('ws','poll','{"rev":2}','{"input":0,"workflow":"next"}')`
+    );
+    await db.run(
+      sql`insert into marbles_provider_configurations (scope,configuration,revision) values ('','{"version":1,"providers":[]}',4)`
+    );
+    await db.run(
+      sql`insert into marbles_identity_keys (id,key) values (1,${"ab".repeat(32)})`
+    );
+    await db.run(
+      sql`insert into marbles_usage_facts (scope,turn_id,run_id,revision,fact) values ('ws','t','r',6,'{"turnId":"t"}')`
+    );
+    await db.run(
+      sql`insert into marbles_resource_changes (kind,id,workspace_id) values ('session','stale','ws')`
+    );
+  } finally {
+    client.close();
+  }
+  const current = await initializeDatabase(file);
+  try {
+    const { database } = current;
+    const removed = await database.values(
+      sql`select name from sqlite_master where type='table' and name in ('marbles_resource_changes','marbles_workspaces','marbles_usage_facts','marbles_monitor_states','marbles_provider_configurations','marbles_identity_keys')`
+    );
+    expect(removed).toEqual([]);
+    const directory = recoveryDirectory(file);
+    expect(await new WorkspaceRegistry({ directory }).read("ws")).toEqual({
+      config: "config.ts",
+      cwd: "/repo",
+      firstSeen: "first",
+      hosted: true,
+      id: "ws",
+      lastSeen: "last",
+      root: "/repo",
+      triggers: false,
+    });
+    const providers = providerStoreAt(directory);
+    expect((await providers.read()).machine).toEqual({
+      providers: [],
+      version: 1,
+    });
+    expect(await providers.revision()).toBe(4);
+    expect(await providers.identityKey(true)).toEqual(
+      new Uint8Array(32).fill(171)
+    );
+    const monitor = triggersAt(directory, "ws");
+    expect(await monitor.monitorState("poll")).toEqual({
+      observed: { rev: 2 },
+      pending: { input: 0, workflow: "next" },
+    });
+    const usage = usageAt(directory, "ws");
+    expect(await usage.facts()).toEqual({
+      facts: [{ owner: { kind: "run", runId: "r" }, value: { turnId: "t" } }],
+      revision: 6,
+    });
+    await monitor.close();
+    await usage.close();
+  } finally {
+    current.close();
+  }
+});
+
+it("delivers a pending snapshot from the previous schema as a compact tag gain and fences the old reader", async () => {
+  const file = join(scratch(), "legacy.sqlite");
+  const client = createClient({ url: `file:${file}` });
+  const database = drizzle({ client });
+  const old = shippedMigrations().slice(0, 3);
+  const scope = "upgrade";
+  try {
+    await applyMigrations(database, { shipped: old });
+    const data = JSON.stringify({
+      dependencies: { added: [], removed: [] },
+      tasks: [
+        {
+          after: {
+            id: "t",
+            metadata: { private: "omit" },
+            revision: 1,
+            status: "open",
+            tags: ["review"],
+          },
+          before: null,
+          id: "t",
+        },
+      ],
+    });
+    await database.run(
+      sql`insert into marbles_events (scope,id,source,type,timestamp,data,recorded_at) values ('upgrade','legacy','tasks','tasks.changed','2026-01-01T00:00:00.000Z',${data},1)`
+    );
+    await database.run(
+      sql`insert into marbles_event_receivers (event_scope,event_id,scope,state) values ('upgrade','legacy','upgrade','assigned')`
+    );
+    await database.run(
+      sql`insert into marbles_event_deliveries (event_scope,event_id,scope,source,observer,status,attempts,retry_at) values ('upgrade','legacy','upgrade','tasks','review','retry',1,1)`
+    );
+  } finally {
+    client.close();
+  }
+  const current = await initializeDatabase(file);
+  const delivery = new Delivery({
+    print: () => undefined,
+    store: new DatabaseDeliveryStore({ database: current.database, scope }),
+  });
+  try {
+    await expect(schemaState(current.database, old, file)).rejects.toThrow(
+      NEWER
+    );
+    const seen: unknown[] = [];
+    const declaration = observe(
+      taskSource,
+      (event) => {
+        seen.push([event.id, event.data.tasks]);
+      },
+      { tags: ["review"] }
+    );
+    delivery.observe(TASKS, declaration.handler, { name: "review" });
+    await delivery.start();
+    await vi.waitFor(() =>
+      expect(seen).toEqual([
+        [
+          "legacy",
+          [
+            {
+              id: "t",
+              kind: "created",
+              revision: 1,
+              status: "open",
+              tagsAdded: ["review"],
+            },
+          ],
+        ],
+      ])
+    );
+  } finally {
+    await delivery.stop();
+    current.close();
+  }
+});
+
+it("leaves the old database intact when a host file conflicts and retries a partial export", async () => {
+  const directory = scratch();
+  const client = createClient({ url: "file::memory:?cache=shared" });
+  try {
+    const db = drizzle({ client });
+    await applyMigrations(db, { shipped: shippedMigrations().slice(0, 3) });
+    await db.run(
+      sql`insert into marbles_workspaces(id,root,first_seen,last_seen,hosted) values('ws','/repo','first','last',1)`
+    );
+    const key = "aa".repeat(32);
+    await db.run(
+      sql`insert into marbles_identity_keys(id,key) values(1,${key})`
+    );
+    await expect(sqliteStore(db).open()).rejects.toThrow(
+      "requires a state directory"
+    );
+    const identity = join(directory, "identity.json");
+    writeFileSync(identity, JSON.stringify("bb".repeat(32)));
+    await expect(sqliteStore(db).open(directory)).rejects.toThrow(
+      "Cannot replace existing"
+    );
+    expect(JSON.parse(readFileSync(identity, "utf8"))).toBe("bb".repeat(32));
+    expect(await db.all(sql`select key from marbles_identity_keys`)).toEqual([
+      { key },
+    ]);
+    expect(statSync(join(directory, "workspaces.json")).mode % 0o1000).toBe(
+      0o600
+    );
+    writeFileSync(identity, JSON.stringify(key));
+    await sqliteStore(db).open(directory);
+    expect(await new WorkspaceRegistry({ directory }).read("ws")).toMatchObject(
+      { root: "/repo" }
+    );
+    expect(
+      await db.values(
+        sql`select name from sqlite_master where name='marbles_identity_keys'`
+      )
+    ).toEqual([]);
+  } finally {
+    client.close();
+  }
 });

@@ -7,10 +7,9 @@ import {
 } from "@foundry/lib/node/process-identity";
 import { asBusy } from "~/database/busy";
 import { readObserverStatus } from "~/database/changes";
-import { readDatabase } from "~/database/open";
-import type { RunResource, Shown, StoredResource } from "~/database/resources";
+import { readDatabase, recordedWorkspaces } from "~/database/open";
+import type { RunResource, Shown } from "~/database/resources";
 import { ResourceView } from "~/database/resources";
-import { marblesWorkspaces } from "~/database/tables";
 import { type ScheduleSnapshot, storedSchedules } from "~/database/triggers";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import type { FailedDelivery, ObserverSummary } from "~/lib/events/store";
@@ -29,7 +28,7 @@ import {
 } from "~/process/protocol";
 import { dialSocket } from "~/process/transport";
 import { isRecord } from "~/storage/json";
-import { isInsideDir } from "~/storage/workspace";
+import type { WorkspaceRecord } from "~/storage/workspace";
 
 type GenerationState = "loading" | "current" | "retiring";
 
@@ -218,46 +217,35 @@ export async function readStatus(
   workspacesDir = defaultWorkspacesDir(marblesDir)
 ): Promise<StatusReport> {
   const proc = readProcess(marblesDir);
+  const records = await recordedWorkspaces(marblesDir, workspacesDir);
   const [durable, liveSteward] = await Promise.all([
     asBusy(() =>
       readDatabase(databasePath(marblesDir), async (database) => {
-        const rootView = new ResourceView({ database });
-        const listed = (await rootView.all("workspace")).filter(({ ref }) =>
-          isInsideDir(workspacesDir, ref.id)
-        );
-        const hostedRows = await database
-          .select({
-            hosted: marblesWorkspaces.hosted,
-            id: marblesWorkspaces.id,
-          })
-          .from(marblesWorkspaces);
-        const hostedById = new Map(
-          hostedRows.map((row) => [row.id, row.hosted])
-        );
         const shows = new Map<string, Shows>();
-        for (const { ref } of listed) {
+        for (const { id } of records) {
           const view = new ResourceView({
             database,
-            scope: { workspace: ref.id },
+            scope: { workspace: id },
           });
-          shows.set(ref.id, {
+          shows.set(id, {
             artifacts: await view.count("artifact"),
-            delivery: await readObserverStatus(database, ref.id),
+            delivery: await readObserverStatus(database, id),
             runs: await view.runs(),
             schedules: await storedSchedules(
               database,
-              ref.id,
+              marblesDir,
+              id,
               NODE_OWNER_LIVENESS
             ),
             sessions: await view.count("session"),
           });
         }
-        return { hostedById, listed, shows };
+        return shows;
       })
     ),
     queryLiveSteward(marblesDir, proc),
   ]);
-  const records = durable?.listed ?? [];
+
   const rawGenerations =
     liveSteward?.generations ?? readProcessGenerations(marblesDir);
   const daemonAlive = liveSteward !== undefined || proc?.alive === true;
@@ -277,8 +265,7 @@ export async function readStatus(
       readWorkspaceStatus(
         readyWorkspaces,
         record,
-        durable?.hostedById.get(record.ref.id) ?? false,
-        durable?.shows.get(record.ref.id) ?? NOTHING_SHOWN
+        durable?.get(record.id) ?? NOTHING_SHOWN
       )
     ),
   };
@@ -341,10 +328,10 @@ function readyPidFor(
 
 function readWorkspaceStatus(
   readyWorkspaces: ReadonlyMap<string, number> | undefined,
-  { value: record }: StoredResource<"workspace">,
-  hosted: boolean,
+  record: WorkspaceRecord,
   shows: Shows
 ): WorkspaceStatus {
+  const { hosted } = record;
   const readyPid = readyPidFor(readyWorkspaces, record.id, hosted);
   const alive = readyPid !== undefined;
   return {

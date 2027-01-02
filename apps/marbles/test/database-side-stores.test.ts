@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Authorization } from "@foundry/authorization";
 import { afterEach, describe, expect, it } from "vitest";
+import { DatabaseAutomationStore } from "~/database/automations";
 import type { WorkspaceDatabaseOptions } from "~/database/managed";
 import {
   defaultWorkspaceTriggers,
@@ -11,7 +12,6 @@ import {
 } from "~/database/managed";
 import { initializeDatabase } from "~/database/open";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
-import { DatabaseUsageStore } from "~/database/usage";
 import { MemoryAutomationStore } from "~/lib/automation/store";
 import { MemoryWorkspaceRecords } from "~/lib/events/records";
 import { MemoryRunStore } from "~/lib/runs/store";
@@ -214,21 +214,21 @@ describe("the stores an engine keeps beside its records", () => {
       workspaceId: "drain",
     });
     const { close } = DatabaseWorkspaceRecords.prototype;
-    const { facts } = DatabaseUsageStore.prototype;
+    const { list } = DatabaseAutomationStore.prototype;
     const held = Promise.withResolvers<undefined>();
     const reading = Promise.withResolvers<undefined>();
-    DatabaseUsageStore.prototype.facts = async function (
-      this: DatabaseUsageStore
+    DatabaseAutomationStore.prototype.list = async function (
+      this: DatabaseAutomationStore
     ) {
       reading.resolve(undefined);
       await held.promise;
-      return await facts.call(this);
+      return await list.call(this);
     };
     DatabaseWorkspaceRecords.prototype.close = () =>
       Promise.reject(new Error("records cleanup failed"));
     try {
       await database.records.taskStore.list();
-      const read = database.usage.facts().catch((error: unknown) => error);
+      const read = database.automations.list().catch((error: unknown) => error);
       await reading.promise;
       const closing = database.close();
       expect(database.close()).toBe(closing);
@@ -238,7 +238,7 @@ describe("the stores an engine keeps beside its records", () => {
       );
       await new Promise((settle) => setTimeout(settle, 50));
       held.resolve(undefined);
-      expect(await read).toEqual({ facts: [], revision: 0 });
+      expect(await read).toEqual([]);
       const failure = (await closed) as AggregateError;
       expect(failure).toBeInstanceOf(AggregateError);
       expect(failure.errors.map((error: Error) => error.message)).toEqual([
@@ -251,7 +251,7 @@ describe("the stores an engine keeps beside its records", () => {
     } finally {
       held.resolve(undefined);
       DatabaseWorkspaceRecords.prototype.close = close;
-      DatabaseUsageStore.prototype.facts = facts;
+      DatabaseAutomationStore.prototype.list = list;
     }
   });
 

@@ -117,7 +117,14 @@ function creating(title: string): TaskStoreWrite & { events: TaskEvent[] } {
         at: new Date(task.createdAt).toISOString(),
         dependencies: { added: [], removed: [] },
         id: `event-${task.id}`,
-        tasks: [{ after: structuredClone(task), before: null, id: task.id }],
+        tasks: [
+          {
+            id: task.id,
+            kind: "created" as const,
+            revision: task.revision,
+            status: task.status,
+          },
+        ],
         type: "tasks.changed",
       },
     ],
@@ -131,8 +138,8 @@ function tamper(write: TaskStoreWrite & { events: TaskEvent[] }): void {
     (task as { title: string }).title = "Changed";
   }
   const [delta] = write.events[0]?.tasks ?? [];
-  if (delta?.after) {
-    (delta.after as { title: string }).title = "Changed";
+  if (delta) {
+    Object.assign(delta, { id: "changed" });
   }
 }
 
@@ -170,12 +177,12 @@ async function kept(records: WorkspaceRecords) {
   const tasks = await records.taskStore.list();
   const events = await drainTaskEvents(records);
   return {
-    changes: events.map((event) => event.data.tasks[0]?.after?.title),
+    changes: events.map((event) => event.data.tasks[0]?.id),
     tasks: tasks.map((task) => task.title),
   };
 }
 
-const AS_CALLED = { changes: ["Kept"], tasks: ["Kept"] };
+const AS_CALLED = { changes: ["tk-00000001"], tasks: ["Kept"] };
 
 describe("records own a write from the call", () => {
   for (const kind of KINDS) {
@@ -294,9 +301,11 @@ describe("cross-workspace task changes record events in the task's workspace", (
         "C received all four cross-workspace changes"
       ).toHaveLength(4);
       const cEvents = cChanges.map((event) => event.data);
-      expect(cEvents[0]?.tasks[0]?.after?.title, "update recorded in C").toBe(
-        "C one from B"
-      );
+      expect(cEvents[0]?.tasks[0], "update recorded in C").toMatchObject({
+        changed: ["title", "status"],
+        id: firstC.id,
+        kind: "updated",
+      });
       expect(
         cEvents[1]?.dependencies.added,
         "dependency add recorded in C"
@@ -305,7 +314,9 @@ describe("cross-workspace task changes record events in the task's workspace", (
         cEvents[2]?.dependencies.removed,
         "dependency remove recorded in C"
       ).toEqual([{ dependsOnId: firstC.id, taskId: secondC.id }]);
-      expect(cEvents[3]?.tasks[0]?.after, "delete recorded in C").toBeNull();
+      expect(cEvents[3]?.tasks[0]?.kind, "delete recorded in C").toBe(
+        "deleted"
+      );
 
       await expect(
         tasksB.update([

@@ -2,13 +2,16 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { initializeDatabase } from "~/database/open";
-import { marblesUsageFacts } from "~/database/tables";
-import { DatabaseUsageStore } from "~/database/usage";
 import { UsageLedger } from "~/lib/usage";
 import { MemoryUsageStore } from "~/lib/usage/store";
-import { databasePath } from "~/paths";
-import { describeUsageStore, directFact, runFact } from "./helpers/usage-store";
+import { usageAt } from "~/storage/usage";
+
+import {
+  describeUsageStore,
+  directFact,
+  putStoredFact,
+  runFact,
+} from "./helpers/usage-store";
 
 describeUsageStore(
   "MemoryUsageStore",
@@ -20,40 +23,31 @@ describeUsageStore(
   { shared: false }
 );
 
-async function database() {
-  const root = mkdtempSync(join(tmpdir(), "marbles-usage-store-"));
-  const opened = await initializeDatabase(databasePath(root));
+async function history() {
+  const root = mkdtempSync(join(tmpdir(), "marbles-usage-"));
   return {
-    close() {
-      opened.close();
+    close: async () => {
       rmSync(root, { force: true, recursive: true });
-      return Promise.resolve();
     },
-    opened,
-    store: () =>
-      new DatabaseUsageStore({ database: opened.database, scope: "ws" }),
+    root,
+    store: () => usageAt(root, "ws"),
   };
 }
-
-describeUsageStore("DatabaseUsageStore", database, { shared: true });
-
+describeUsageStore("JSON usage history", history, { shared: true });
 it("counts a stored fact that is not one where its row is filed, and keeps another workspace's apart", async () => {
-  const fixture = await database();
+  const fixture = await history();
   try {
-    await fixture.opened.database.insert(marblesUsageFacts).values([
-      {
-        fact: { version: 9 },
-        revision: 1,
-        runId: "rn-1",
-        scope: "ws",
-        turnId: "x",
-      },
-      { fact: "garbage", revision: 2, runId: null, scope: "ws", turnId: "y" },
-    ]);
-    await new DatabaseUsageStore({
-      database: fixture.opened.database,
-      scope: "other",
-    }).save(runFact("z", "rn-2"));
+    await putStoredFact(
+      fixture.root,
+      { runId: "rn-1", turnId: "x", value: { version: 9 } },
+      "ws"
+    );
+    await putStoredFact(
+      fixture.root,
+      { runId: null, turnId: "y", value: "garbage" },
+      "ws"
+    );
+    await usageAt(fixture.root, "other").save(runFact("z", "rn-2"));
     const ledger = new UsageLedger(fixture.store());
     await ledger.record(directFact("good"));
     const records = await ledger.read();
@@ -70,7 +64,7 @@ it("counts a stored fact that is not one where its row is filed, and keeps anoth
 });
 
 it("rereads facts another engine saved, and holds its read while nothing changed", async () => {
-  const fixture = await database();
+  const fixture = await history();
   try {
     const reader = new UsageLedger(fixture.store());
     const writer = new UsageLedger(fixture.store());

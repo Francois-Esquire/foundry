@@ -1,3 +1,4 @@
+import { EVENTS, eventChannel } from "@foundry/events/binding";
 import { systemClock } from "@foundry/lib/time";
 import {
   isProviderFailure,
@@ -401,6 +402,9 @@ export function createContainers(options: CreateContainersOptions): Containers {
   });
 
   const containers: Containers = {
+    get [EVENTS]() {
+      return { channel: eventChannel(store) };
+    },
     capabilities,
 
     async delete(id) {
@@ -730,5 +734,6 @@ export function createContainers(options: CreateContainersOptions): Containers {
           },
         }),
   };
+  Object.defineProperty(containers, EVENTS, { enumerable: false });
   return Object.freeze(containers);
 }

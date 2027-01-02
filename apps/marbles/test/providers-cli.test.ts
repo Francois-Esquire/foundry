@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CliIo } from "~/cli/context";
 import { parseArgs, runCli } from "~/cli/index";
-import { providerStoreAt } from "~/database/open";
+import { providerStoreAt } from "~/storage/providers";
 import {
   discoverProviderSetup,
   inspectProviders,

@@ -18,10 +18,14 @@ import {
   artifactContents,
   artifacts as artifactsTable,
 } from "@foundry/artifacts/store/tables";
+import { Events, type Observation, observe, subscribe } from "@foundry/events";
+import { SqliteEventStore } from "@foundry/events/store/sqlite";
+import { eventTables } from "@foundry/events/store/tables";
+import { createTables } from "@foundry/lib/testing";
 import { createRouterClient } from "@orpc/server";
 import { sql } from "drizzle-orm";
 import { getTableConfig } from "drizzle-orm/sqlite-core";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { router } from "~/main/api";
 import { WorksArtifacts } from "~/main/artifacts/service";
 import { openWorksArtifacts } from "~/main/artifacts/store";
@@ -45,6 +49,75 @@ afterEach(async () => {
       .splice(0)
       .map((dir) => rm(dir, { force: true, recursive: true }))
   );
+});
+
+it("recovers artifact work after reopening Works without replaying live changes", async () => {
+  const dir = await tempDirectory();
+  const file = path.join(dir, "works.sqlite");
+  const scope = "works-artifacts";
+  const blobDirectory = path.join(dir, "blobs");
+  const seen: string[] = [];
+  const live: string[] = [];
+  const open = async (
+    database: Awaited<ReturnType<typeof openWorksAuthorization>>["database"]
+  ) => {
+    let observer: Observation | undefined;
+    let off: (() => void) | undefined;
+    const events = new Events({
+      store: new SqliteEventStore({ database, scope }),
+    });
+    const artifacts = await openWorksArtifacts({
+      blobDirectory,
+      database,
+      events,
+      onOpen: async (source) => {
+        off = subscribe(source, (event) => {
+          live.push(event.id);
+        });
+        observer = await observe(
+          source,
+          (event) => {
+            seen.push(event.data.artifactId);
+          },
+          { name: "preview", types: ["artifact.created"] }
+        );
+      },
+      scope,
+    });
+    return {
+      artifacts,
+      close: async () => {
+        off?.();
+        await observer?.close();
+      },
+    };
+  };
+  const first = await openWorksAuthorization(file);
+  let id: string;
+  try {
+    await createTables(first.database, eventTables);
+    const host = await open(first.database);
+    await host.close();
+    const artifact = await host.artifacts.create({
+      name: "Release",
+      type: "text/plain",
+    });
+    ({ id } = artifact);
+  } finally {
+    first.close();
+  }
+  const second = await openWorksAuthorization(file);
+  try {
+    const host = await open(second.database);
+    try {
+      await vi.waitFor(() => expect(seen).toEqual([id]));
+      expect(live).toEqual([]);
+    } finally {
+      await host.close();
+    }
+  } finally {
+    second.close();
+  }
 });
 
 describe("Works artifacts management", () => {

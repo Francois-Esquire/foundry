@@ -1,3 +1,8 @@
+import {
+  EVENTS,
+  type EventRecorder,
+  MemoryEvents,
+} from "@foundry/events/binding";
 import { ownedWrite } from "@foundry/lib/plain-json";
 import { checkExpectedRevisions } from "@foundry/lib/revision";
 import { Turns } from "@foundry/lib/turns";
@@ -11,10 +16,12 @@ import { edgeBelongsToScope, resolveWriteScope } from "./scope";
 const REENTRY =
   "MemoryTaskStore was called from inside its own transaction; use the view passed to the transaction's work instead";
 
+const CHANNEL_SCOPED = Symbol("channelScoped");
 const COMMIT_SCOPED = Symbol("commitScoped");
 const DEPENDENCIES_OF_SCOPED = Symbol("dependenciesOfScoped");
 
 export interface ScopedTaskStoreOptions {
+  readonly events?: EventRecorder;
   readonly onCommit?: (write: TaskStoreWrite, scope: string) => void;
 }
 
@@ -35,11 +42,19 @@ export function scopedTaskStore(
   store: MemoryTaskStore,
   scope: string,
   options: ScopedTaskStoreOptions = {}
-): TaskStore & Required<Pick<TaskStore, "transaction">> {
+): TaskStore &
+  Required<Pick<TaskStore, "transaction">> &
+  Pick<MemoryTaskStore, typeof EVENTS> {
   if (scope.length === 0) {
     throw new RangeError("scope must not be empty");
   }
+  if (options.events) {
+    store[CHANNEL_SCOPED](scope).bind(options.events);
+  }
   return {
+    get [EVENTS]() {
+      return store[CHANNEL_SCOPED](scope);
+    },
     children: (parentId) => store.children(parentId),
     commit: (write) => store[COMMIT_SCOPED](write, scope, options.onCommit),
     dependenciesOf: (ids) => store[DEPENDENCIES_OF_SCOPED](ids, scope),
@@ -59,6 +74,15 @@ export function scopedTaskStore(
 }
 
 export class MemoryTaskStore implements TaskStore {
+  readonly #events = new MemoryEvents("tasks");
+  get [EVENTS]() {
+    return this.#events.channel;
+  }
+
+  [CHANNEL_SCOPED](scope: string) {
+    return this.#events.forScope(scope);
+  }
+
   readonly scope = DEFAULT_TASK_SCOPE;
   private readonly tasks = new Map<TaskId, Task>();
   private readonly taskByScopePath = new Map<string, TaskId>();
@@ -80,19 +104,23 @@ export class MemoryTaskStore implements TaskStore {
     } catch (error) {
       return Promise.reject(error);
     }
-    return this.turns.run(() => {
-      this.apply(owned, defaultScope, onCommit);
-      return Promise.resolve();
-    });
+    return this.turns
+      .run(() => this.apply(owned, defaultScope, onCommit))
+      .then((commit) => commit());
   }
 
   transaction<T>(work: (view: MemoryTaskStore) => Promise<T>): Promise<T> {
-    return this.turns.run(async () => {
-      const draft = this.draft();
-      const result = await work(draft);
-      this.adopt(draft);
-      return result;
-    });
+    return this.turns
+      .run(async () => {
+        const draft = this.draft();
+        const result = await work(draft);
+        this.adopt(draft);
+        return { draft, result };
+      })
+      .then(({ draft, result }) => {
+        draft.#events.apply();
+        return result;
+      });
   }
 
   get(id: TaskId): Promise<Task | null> {
@@ -187,6 +215,7 @@ export class MemoryTaskStore implements TaskStore {
 
   private draft(): MemoryTaskStore {
     const draft = new MemoryTaskStore();
+    draft.#events.inherit(this.#events);
     replaceEntries(draft.tasks, this.tasks);
     replaceEntries(draft.taskByScopePath, this.taskByScopePath);
     replaceEntries(draft.dependencies, this.dependencies);
@@ -203,7 +232,7 @@ export class MemoryTaskStore implements TaskStore {
     write: TaskStoreWrite,
     defaultScope: string,
     onCommit?: (write: TaskStoreWrite, scope: string) => void
-  ): void {
+  ): () => void {
     checkExpectedRevisions(
       write.expectedRevisions,
       (id) => this.tasks.get(id)?.revision,
@@ -225,6 +254,7 @@ export class MemoryTaskStore implements TaskStore {
       write.putTasks ?? [],
       deleted
     );
+    const commit = this.#events.stage(write.events, writeScope);
     onCommit?.(write, writeScope);
     for (const id of deleted) {
       const existing = this.tasks.get(id);
@@ -256,6 +286,7 @@ export class MemoryTaskStore implements TaskStore {
         scope: writeScope,
       });
     }
+    return commit;
   }
 
   private validateUniqueScopePaths(

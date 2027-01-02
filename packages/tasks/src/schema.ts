@@ -144,12 +144,41 @@ export type TaskDependency = z.infer<typeof taskDependencySchema>;
 
 const dependencies = z.array(taskDependencySchema).readonly();
 
+export const taskFields = [
+  "title",
+  "description",
+  "metadata",
+  "tags",
+  "status",
+  "settledAt",
+  "parentId",
+  "path",
+  "depth",
+  "scope",
+  "children",
+  "dependencies",
+] as const;
+export type TaskField = (typeof taskFields)[number];
+const gained = { tagsAdded: z.array(z.string()).readonly().exactOptional() };
+const identity = { id: taskIdSchema, revision: revisionSchema };
 const taskDeltaSchema = z
-  .strictObject({
-    after: storedTask.nullable(),
-    before: storedTask.nullable(),
-    id: taskIdSchema,
-  })
+  .discriminatedUnion("kind", [
+    z.strictObject({
+      ...identity,
+      ...gained,
+      kind: z.literal("created"),
+      status: taskStatusSchema,
+    }),
+    z.strictObject({
+      ...identity,
+      ...gained,
+      changed: z.array(z.enum(taskFields)).readonly(),
+      kind: z.literal("updated"),
+      status: taskStatusSchema.exactOptional(),
+      tagsRemoved: z.array(z.string()).readonly().exactOptional(),
+    }),
+    z.strictObject({ id: taskIdSchema, kind: z.literal("deleted") }),
+  ])
   .readonly();
 export type TaskDelta = z.infer<typeof taskDeltaSchema>;
 

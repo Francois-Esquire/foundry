@@ -12,6 +12,7 @@ import {
   availabilityIn,
   isSettled,
 } from "./availability";
+import { taskChanges } from "./changes";
 import {
   TaskConflictError,
   TaskError,
@@ -22,7 +23,6 @@ import { allocatePath, assertWithinDepth, freshId } from "./paths";
 import {
   edgeKey,
   type Task,
-  type TaskDelta,
   type TaskDependency,
   type TaskId,
   type TaskSnapshot,
@@ -791,22 +791,21 @@ export function buildCommitWrite(
   const { deleteDependencies, deleteTasks, putDependencies, putTasks } =
     diffGraph(graph);
 
-  const taskDeltas: TaskDelta[] = [
-    ...putTasks.map(
-      (task): TaskDelta => ({
+  const taskDeltas = taskChanges(
+    [
+      ...putTasks.map((task) => ({
         after: task,
         before: graph.originalById.get(task.id) ?? null,
         id: task.id,
-      })
-    ),
-    ...deleteTasks.map(
-      (id): TaskDelta => ({
+      })),
+      ...deleteTasks.map((id) => ({
         after: null,
         before: graph.originalById.get(id) ?? null,
         id,
-      })
-    ),
-  ];
+      })),
+    ],
+    { added: putDependencies, removed: deleteDependencies }
+  );
 
   const event =
     taskDeltas.length === 0 &&

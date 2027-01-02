@@ -19,14 +19,7 @@ import {
 import { getTask, listTaskPage } from "@foundry/tasks/store/sqlite";
 import { asBusy } from "~/database/busy";
 import {
-  latestChangeSequence,
-  type ResourceChangesPage,
-  type ResourceChangesQuery,
-  readResourceChanges,
-} from "~/database/resource-changes";
-import {
   artifactRecords,
-  recordAttributions,
   recordCount,
   recordWorkspaces,
   sandboxRecords,
@@ -35,10 +28,10 @@ import {
 import { type RunResource, runRecords } from "~/database/resource-runs";
 import { DatabaseSessionStore } from "~/database/sessions";
 import type { StoreDatabase } from "~/database/types";
-import { WorkspaceRegistry } from "~/database/workspaces";
 import type { ResourceKind, ResourceRef } from "~/lib/definitions/resources";
 import type { RunFilter } from "~/lib/runs/resource";
 import type { WorkspaceRecord } from "~/storage/workspace";
+import type { WorkspaceRegistry } from "~/storage/workspaces";
 
 export type { RunResource } from "~/database/resource-runs";
 export const ALL_WORKSPACES = "all";
@@ -60,6 +53,7 @@ export interface ArtifactFile {
 
 export interface ResourceViewOptions {
   readonly database: StoreDatabase;
+  readonly registry?: Pick<WorkspaceRegistry, "list" | "read">;
   readonly scope?: ViewScope;
 }
 
@@ -126,9 +120,12 @@ export class ResourceView {
     const { database, scope = ALL_WORKSPACES } = options;
     this.scope = scope;
     this.#database = database;
-    const registry = new WorkspaceRegistry({ database });
+    const { registry } = options;
     const workspace = async (id: string) => {
-      const value = await registry.read(id);
+      if (scope !== ALL_WORKSPACES && id !== scope.workspace) {
+        return;
+      }
+      const value = await registry?.read(id);
       return value ? workspaceItem(value) : undefined;
     };
     this.#readers = {
@@ -155,7 +152,12 @@ export class ResourceView {
       task: {
         get: async (id, depthOptions) => {
           const task = await asBusy(() =>
-            getTask(database, taskId(id), depthOptions)
+            getTask(
+              database,
+              taskId(id),
+              depthOptions,
+              scope === ALL_WORKSPACES ? undefined : scope.workspace
+            )
           );
           return task === null ? undefined : shown("task", task.scope, task);
         },
@@ -178,8 +180,8 @@ export class ResourceView {
         list: async (query, limit) => {
           const records =
             scope === ALL_WORKSPACES
-              ? await registry.list()
-              : [await registry.read(scope.workspace)];
+              ? ((await registry?.list()) ?? [])
+              : [await registry?.read(scope.workspace)];
           const found = records.flatMap((record) =>
             record === undefined ? [] : [workspaceItem(record)]
           );
@@ -225,20 +227,6 @@ export class ResourceView {
     return this.#readers[kind].get(id, options);
   }
 
-  changesSince(query: ResourceChangesQuery = {}): Promise<ResourceChangesPage> {
-    return asBusy(() =>
-      readResourceChanges(
-        this.#database,
-        query,
-        this.scope === ALL_WORKSPACES ? undefined : this.scope.workspace
-      )
-    );
-  }
-
-  latestChangeSequence(): Promise<number> {
-    return asBusy(() => latestChangeSequence(this.#database));
-  }
-
   count(kind: "artifact" | "session"): Promise<number> {
     return recordCount(
       this.#database,
@@ -273,26 +261,26 @@ export class ResourceView {
   }
 
   async messageTallies(
-    ids: readonly string[]
-  ): Promise<ReadonlyMap<string, MessageTally>> {
-    const tallies = new Map<string, MessageTally>();
-    const attributions = await recordAttributions(
-      this.#database,
-      "session",
-      ids
-    );
-    for (const [scope, sessions] of Map.groupBy(
-      attributions,
-      ([, workspace]) => workspace
+    sessions: readonly StoredResource<"session">[]
+  ): Promise<ReadonlyMap<StoredResource<"session">, MessageTally>> {
+    const tallies = new Map<StoredResource<"session">, MessageTally>();
+    for (const [scope, group] of Map.groupBy(
+      sessions,
+      (row) => row.workspaceId
     )) {
+      if (this.scope !== ALL_WORKSPACES && this.scope.workspace !== scope) {
+        continue;
+      }
       const store = new DatabaseSessionStore({
         database: this.#database,
         scope,
       });
-      for (const [id, tally] of await store.messageTallies(
-        sessions.map(([sessionId]) => sessionId)
-      )) {
-        tallies.set(id, tally);
+      const batch = await store.messageTallies(group.map((row) => row.ref.id));
+      for (const row of group) {
+        const tally = batch.get(row.ref.id);
+        if (tally) {
+          tallies.set(row, tally);
+        }
       }
     }
     return tallies;
@@ -303,7 +291,10 @@ export class ResourceView {
     workspaceId: string,
     options: { readonly blobs?: boolean } = {}
   ): Promise<readonly ArtifactFile[]> {
-    if (contentId === null) {
+    if (
+      contentId === null ||
+      (this.scope !== ALL_WORKSPACES && workspaceId !== this.scope.workspace)
+    ) {
       return [];
     }
     const store = new SqliteArtifactStore({
@@ -346,9 +337,16 @@ export class ResourceView {
     id: string,
     read: (scope: string) => Promise<readonly Values[K][]>
   ): Promise<StoredResource<K> | undefined> {
-    const workspaceId = (
-      await recordAttributions(this.#database, kind, [id])
-    ).get(id);
+    const scopes =
+      this.scope === ALL_WORKSPACES
+        ? await recordWorkspaces(this.#database, kind, id)
+        : [this.scope.workspace];
+    if (scopes.length > 1) {
+      throw new Error(
+        `Duplicate ${kind} ID "${id}" in the Marbles database. Specify a workspace.`
+      );
+    }
+    const [workspaceId] = scopes;
     if (workspaceId === undefined) {
       return;
     }

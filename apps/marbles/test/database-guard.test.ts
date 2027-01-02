@@ -14,9 +14,9 @@ import {
 } from "~/database/open";
 import { isReadOnlySql } from "~/database/read-only-sql";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
-import { WorkspaceRegistry } from "~/database/workspaces";
 import { databasePath, defaultWorkspacesDir } from "~/paths";
-import { isInsideDir, workspaceStorage } from "~/storage/workspace";
+import { workspaceStorage } from "~/storage/workspace";
+import { WorkspaceRegistry } from "~/storage/workspaces";
 import { withProbeMigrationFolder } from "./helpers/migrations";
 
 const roots: string[] = [];
@@ -76,16 +76,15 @@ describe("a writer's handle kept open while a newer Marbles migrates", () => {
             { name: "h", source: "tasks" },
             Date.now()
           ),
-        () =>
-          new WorkspaceRegistry({
-            acceptWorkspace: (workspaceId) =>
-              isInsideDir(defaultWorkspacesDir(state), workspaceId),
-            database: host.database,
-          }).touch(workspace, null),
       ]) {
         await expect(attempt()).rejects.toSatisfy(incompatible);
       }
 
+      const registry = new WorkspaceRegistry({ directory: state });
+      await registry.touch(workspace, null);
+      expect(await registry.read(workspace.id)).toMatchObject({
+        root: workspace.root,
+      });
       const stored = await readDatabase(
         databasePath(state),
         (database) => database.select({ title: taskRows.title }).from(taskRows),

@@ -1,6 +1,11 @@
 import type { Page } from "@foundry/core/pagination";
 import type { CommitEffects } from "@foundry/core/storage";
 import { runAfterCommit } from "@foundry/core/storage";
+import {
+  EVENTS,
+  type EventSource,
+  eventChannel,
+} from "@foundry/events/binding";
 import { asyncScope } from "@foundry/lib/async-scope";
 import type { Revision } from "@foundry/lib/revision";
 import type { Clock, Timestamp } from "@foundry/lib/time";
@@ -105,6 +110,9 @@ export class Artifacts implements ArtifactSubstrate {
   #looked: Promise<void> = Promise.resolve();
   readonly #ordered = new Map<ArtifactId, Promise<void>>();
 
+  get [EVENTS](): EventSource<import("./schema").ArtifactEvent>[typeof EVENTS] {
+    return { channel: eventChannel(this.#store) };
+  }
   constructor(options: ArtifactsOptions = {}) {
     if (options.chunkBytes !== undefined) {
       resolveChunkBytes(options.chunkBytes);

@@ -8,16 +8,11 @@ import type { MessageTally } from "@foundry/agents/store/sqlite";
 import { SqliteSessionStore } from "@foundry/agents/store/sqlite";
 import { agentSessions } from "@foundry/agents/store/tables";
 import type { Page } from "@foundry/core/pagination";
-import { and, asc, eq } from "drizzle-orm";
+import { asc, eq } from "drizzle-orm";
 import { busyError } from "~/database/busy";
 import { ChangeRecorder } from "~/database/changes";
-import { inList } from "~/database/lists";
-import {
-  recordResourceChanges,
-  withCommitEffects,
-} from "~/database/resource-changes";
+
 import type { StoreDatabase } from "~/database/types";
-import { SESSIONS, sourceKey } from "~/lib/events/source";
 import type { ListedSessionStore, SessionStamp } from "~/lib/usage/evidence";
 
 export interface DatabaseSessionStoreOptions {
@@ -25,8 +20,6 @@ export interface DatabaseSessionStoreOptions {
   readonly database: StoreDatabase;
   readonly scope: string;
 }
-
-const SESSIONS_KEY = sourceKey(SESSIONS) ?? "sessions";
 
 export class DatabaseSessionStore implements ListedSessionStore {
   readonly #database: StoreDatabase;
@@ -39,41 +32,8 @@ export class DatabaseSessionStore implements ListedSessionStore {
     this.#database = database;
     this.#scope = scope;
     this.#store = new SqliteSessionStore({
-      database: withCommitEffects(database),
-      onCommit: async (transaction, write) => {
-        const sessionIds = new Set<string>(
-          (write.putSessions ?? []).map((session) => session.id)
-        );
-        const messageOnly = new Set<string>(
-          (write.putMessages ?? [])
-            .map((message) => message.sessionId)
-            .filter((id) => !sessionIds.has(id))
-        );
-        if (messageOnly.size > 0) {
-          const existing = await transaction
-            .select({ id: agentSessions.id })
-            .from(agentSessions)
-            .where(
-              and(
-                eq(agentSessions.scope, scope),
-                inList(agentSessions.id, [...messageOnly])
-              )
-            );
-          for (const row of existing) {
-            sessionIds.add(row.id);
-          }
-        }
-        await recordResourceChanges(
-          transaction,
-          [...sessionIds].map((id) => ({
-            id,
-            kind: "session" as const,
-            removed: false,
-            workspaceId: scope,
-          }))
-        );
-        await changes.record(transaction, SESSIONS_KEY, write.events);
-      },
+      database,
+      events: changes.bind(database),
       scope,
     });
   }

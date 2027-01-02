@@ -1,3 +1,4 @@
+import { EVENTS, MemoryEvents } from "@foundry/events/binding";
 import { ownedWrite } from "@foundry/lib/plain-json";
 import { Turns } from "@foundry/lib/turns";
 import type { ContainerStore, ContainerStoreWrite } from "./index";
@@ -9,6 +10,11 @@ const REENTRY =
   "The memory container store was called from inside its own transaction; use the view passed to the transaction's work instead";
 
 export class MemoryContainerStore implements ContainerStore {
+  readonly #events = new MemoryEvents("sandboxes");
+  get [EVENTS]() {
+    return this.#events.channel;
+  }
+
   #rows: Rows = new Map();
   readonly #turns = new Turns(REENTRY);
   readonly #identity = globalThis.crypto.randomUUID();
@@ -16,7 +22,9 @@ export class MemoryContainerStore implements ContainerStore {
   commit(write: ContainerStoreWrite): Promise<void> {
     return withOwnCopy(write, (copy) =>
       this.#turns.run(() => {
+        const commit = this.#events.stage(copy.events);
         this.#rows = applied(this.#rows, copy);
+        commit();
         return Promise.resolve();
       })
     );
@@ -37,6 +45,7 @@ export class MemoryContainerStore implements ContainerStore {
   transaction<T>(work: (view: ContainerStore) => Promise<T>): Promise<T> {
     return this.#turns.run(async () => {
       let staged = this.#rows;
+      const pending = this.#events.draft();
       let open = true;
       const identity = this.#identity;
       const view: ContainerStore = {
@@ -45,7 +54,9 @@ export class MemoryContainerStore implements ContainerStore {
             return Promise.reject(new Error("transaction is closed"));
           }
           return withOwnCopy(write, (copy) => {
+            const commit = pending.stage(copy.events);
             staged = applied(staged, copy);
+            commit();
             return Promise.resolve();
           });
         },
@@ -56,6 +67,7 @@ export class MemoryContainerStore implements ContainerStore {
       try {
         const result = await work(view);
         this.#rows = staged;
+        pending.apply();
         return result;
       } finally {
         open = false;

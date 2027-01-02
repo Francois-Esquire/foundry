@@ -1,12 +1,11 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Occurrence, Schedule, ScheduleCursor } from "@foundry/scheduling";
-import { sql } from "drizzle-orm";
+import { makeSqliteScheduleStore } from "@foundry/scheduling/store/sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { initializeDatabase } from "~/database/open";
-import { marblesMonitorStates } from "~/database/tables";
-import { DatabaseTriggerStore, storedSchedules } from "~/database/triggers";
+import { storedSchedules } from "~/database/triggers";
 import { runStoreEffect as run } from "~/lib/runs/records";
 import {
   MemoryTriggerStore,
@@ -15,6 +14,8 @@ import {
 } from "~/lib/schedule/store";
 import { databasePath } from "~/paths";
 import { NotStorableError } from "~/storage/json";
+import { triggersAt } from "~/storage/monitors";
+import { scopedFile } from "~/storage/state";
 
 interface TriggerStoreFixture {
   close(): Promise<void>;
@@ -282,29 +283,36 @@ async function database() {
       return Promise.resolve();
     },
     store: () =>
-      new DatabaseTriggerStore({ database: opened.database, scope: "ws" }),
+      triggersAt(root, "ws", async () =>
+        makeSqliteScheduleStore({ database: opened.database, scope: "ws" })
+      ),
   };
 }
 
-describeTriggerStore("DatabaseTriggerStore", database, { shared: true });
+describeTriggerStore("JSON monitors and SQLite schedules", database, {
+  shared: true,
+});
 
-describe("DatabaseTriggerStore corrupt failure degradation", () => {
+describe("JSON monitors and SQLite schedules corrupt failure degradation", () => {
   it("ignores malformed failure payloads when reading state, failures, and stored schedules", async () => {
     const root = mkdtempSync(join(tmpdir(), "marbles-trigger-corrupt-"));
     const opened = await initializeDatabase(databasePath(root));
-    const triggers = new DatabaseTriggerStore({
-      database: opened.database,
-      scope: "ws",
-    });
+    const triggers = triggersAt(root, "ws");
     try {
-      await opened.database.run(
-        sql`insert into ${marblesMonitorStates} (scope, key, observed, pending, failure) values ('ws', 'm', '{"hash":"h1"}', null, '{"stage":"unknown","count":0}')`
+      writeFileSync(
+        scopedFile(root, "monitors", "ws"),
+        JSON.stringify({
+          m: {
+            failure: { count: 0, stage: "unknown" },
+            observed: { hash: "h1" },
+          },
+        })
       );
       expect(await triggers.monitorState("m")).toEqual({
         observed: { hash: "h1" },
       });
       expect(await triggers.monitorFailures()).toEqual(new Map());
-      expect(await storedSchedules(opened.database, "ws")).toEqual([]);
+      expect(await storedSchedules(opened.database, root, "ws")).toEqual([]);
       await triggers.clearMonitorFailure("m", "poll");
       await triggers.clearMonitorFailure("m");
       expect(await triggers.monitorState("m")).toEqual({

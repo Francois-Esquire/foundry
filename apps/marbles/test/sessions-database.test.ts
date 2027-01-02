@@ -12,6 +12,8 @@ import type { SessionStoreWrite } from "@foundry/agents/store";
 import { SqliteSessionStore } from "@foundry/agents/store/sqlite";
 import type { RecordingSessionStorage } from "@foundry/agents/testing";
 import { describeSessionStore } from "@foundry/agents/testing";
+import { Events } from "@foundry/events";
+import { SqliteEventStore } from "@foundry/events/store/sqlite";
 import { afterAll, describe, expect, it } from "vitest";
 import { Catalog } from "~/authoring/catalog";
 import { createEngine } from "~/create";
@@ -115,15 +117,26 @@ async function recordingSessions(): Promise<RecordingSessionStorage> {
   );
   await records.close();
   const fail: { next: boolean } = { next: false };
+  class FailingEventStore extends SqliteEventStore {
+    override stage(batch: Parameters<SqliteEventStore["stage"]>[0]) {
+      const prepared = super.stage(batch);
+      return {
+        ...prepared,
+        persist: async (tx: object) => {
+          await prepared.persist(tx);
+          if (fail.next) {
+            fail.next = false;
+            throw new Error("the host refused the commit");
+          }
+        },
+      };
+    }
+  }
   class FailingRecorder extends ChangeRecorder {
-    override async record(
-      ...args: Parameters<ChangeRecorder["record"]>
-    ): Promise<void> {
-      await super.record(...args);
-      if (fail.next) {
-        fail.next = false;
-        throw new Error("the host refused the commit");
-      }
+    override bind(database: Parameters<ChangeRecorder["bind"]>[0]) {
+      return new Events({
+        store: new FailingEventStore({ database, scope: this.scope }),
+      });
     }
   }
   return {
@@ -153,15 +166,10 @@ async function recordingSessions(): Promise<RecordingSessionStorage> {
 }
 
 for (const kind of KINDS) {
-  describeSessionStore(
-    kind.name,
-    async () => (await kind.storage()).stores,
-    {
-      hooked: true,
-      recording: recordingSessions,
-    },
-    { globalSessionIds: true }
-  );
+  describeSessionStore(kind.name, async () => (await kind.storage()).stores, {
+    hooked: true,
+    recording: recordingSessions,
+  });
 }
 
 function session(id: string, title: string | null = null): SessionRecord {
@@ -607,8 +615,7 @@ await host.close();
           messages:
             kept === undefined
               ? 0
-              : ((await view.messageTallies([kept.ref.id])).get(kept.ref.id)
-                  ?.messages ?? 0),
+              : ((await view.messageTallies([kept])).get(kept)?.messages ?? 0),
           stamps: sessions.map(({ ref }) => ref.id),
         };
       },

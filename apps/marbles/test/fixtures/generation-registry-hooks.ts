@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { existsSync, rmSync, writeFileSync } from "node:fs";
-import { WorkspaceRegistry } from "~/database/workspaces";
 import { Engine } from "~/lib/engine";
+import { WorkspaceRegistry } from "~/storage/workspaces";
 
 const failStop = process.env.MARBLES_TEST_FAIL_STOP ?? "";
 const failUnhost = process.env.MARBLES_TEST_FAIL_UNHOST ?? "";

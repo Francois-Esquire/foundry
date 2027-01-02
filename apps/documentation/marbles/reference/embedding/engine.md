@@ -4,7 +4,7 @@ description: Embed Engine from @foundry.sh/marbles/lib in a Bun application with
 sidebar:
   label: Embedding the engine
 date: 2026-12-04
-lastModified: 2027-01-01
+lastModified: 2027-01-02
 ---
 
 Embed `Engine` from `@foundry.sh/marbles/lib` when a Bun application needs to
@@ -187,9 +187,9 @@ and defines them.
 
 Each store is in memory when it is omitted (`MemoryRunStore`,
 `MemoryTriggerStore`, `MemoryAutomationStore`,
-`MemoryUsageStore`, all exported). The `Engine` the package publishes keeps
-each one it is not handed in the [Marbles database](/marbles/reference/operations/state)
-when `dataDir` is set, over one handle it closes on `dispose`. `records`, the
+`MemoryUsageStore`, all exported). With `dataDir`, the Node host uses the
+[package database](/marbles/reference/operations/state) for runs and schedules,
+and local JSON files for monitor checkpoints and usage history. `records`, the
 workspace's tasks, is described [below](#tasks).
 
 ## Persistence and durability
@@ -251,7 +251,7 @@ per scope.
 `event.propagate()`), `watch`, `close`, `claimDelivery`, optional
 `renewDelivery`, and `releaseDelivery`. Pass `parentScope` on `EngineOptions`
 to tell delivery how to resolve the nearest enclosing workspace ID for
-`event.propagate()` (the Node host wires this from `marbles_workspaces`
+`event.propagate()` (the Node host wires this from the workspace registry
 automatically).
 
 ## Package instances
@@ -266,7 +266,7 @@ Marbles bundles its Foundry dependencies, so import their classes from
 | `workspaces` | `Workspaces`, `directory`, `git`, `nodeObserver` | [Workspaces](https://github.com/Francois-Esquire/foundry/blob/main/packages/workspaces/README.md) |
 | `containers` | `createContainers`, `MemoryContainerStore` | [Sandbox](https://github.com/Francois-Esquire/foundry/blob/main/packages/sandbox/README.md) |
 | `artifacts` | `Artifacts`, `MemoryArtifactStore`, `JsonArtifactStore`, `blobFiles` | [Artifacts](https://github.com/Francois-Esquire/foundry/blob/main/packages/artifacts/README.md) |
-| `runs`, `triggers`, `automationStore`, `usageStore` | `MemoryRunStore`, `MemoryTriggerStore`, `MemoryAutomationStore`, `MemoryUsageStore` | Marbles' own stores; database-backed when `dataDir` is set. |
+| `runs`, `triggers`, `automationStore`, `usageStore` | `MemoryRunStore`, `MemoryTriggerStore`, `MemoryAutomationStore`, `MemoryUsageStore` | The Node host uses package records and JSON files when `dataDir` is set. |
 
 Also exported from `@foundry.sh/marbles/lib`: `Catalog`, `collectCatalog`,
 `defineWorkspace`, `moduleSource`, `Tasks`, `MemoryTaskStore`, `TaskError`,

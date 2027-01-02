@@ -1,4 +1,10 @@
 import {
+  EVENTS,
+  EventChannel,
+  type EventSource,
+  eventChannel,
+} from "@foundry/events/binding";
+import {
   Cause,
   Effect,
   Exit,
@@ -10,13 +16,14 @@ import {
 } from "effect";
 import type { ScheduleDispatch } from "./dispatch";
 import type { ScheduleEvent } from "./domain";
+import type { factOf } from "./facts";
 import {
   Scheduler,
   type SchedulerOptions,
   type SchedulerService,
 } from "./scheduler";
-import type { ScheduleStore } from "./store/index";
-import { MemoryScheduleStore } from "./store/memory";
+import { ScheduleStore } from "./store/index";
+import { MemoryScheduleStore, memoryScheduleStore } from "./store/memory";
 
 export interface SchedulerClientOptions extends SchedulerOptions {
   readonly dispatch: Layer.Layer<ScheduleDispatch>;
@@ -34,7 +41,8 @@ type Promised<Service> = {
 };
 
 export interface SchedulerClient
-  extends Omit<Promised<SchedulerService>, "subscribe"> {
+  extends EventSource<ReturnType<typeof factOf>>,
+    Omit<Promised<SchedulerService>, "subscribe"> {
   dispose(): Promise<void>;
   subscribe(listener: (event: ScheduleEvent) => void): () => void;
 }
@@ -51,9 +59,14 @@ export const createSchedulerClient = (
 ): SchedulerClient => {
   const {
     dispatch,
-    store = MemoryScheduleStore,
+    store: provided = MemoryScheduleStore,
     ...schedulerOptions
   } = options;
+  const channel = new EventChannel("scheduling");
+  const store =
+    provided === MemoryScheduleStore
+      ? Layer.effect(ScheduleStore, memoryScheduleStore(channel))
+      : provided;
   const runtime = ManagedRuntime.make(
     Scheduler.layer(schedulerOptions).pipe(
       Layer.provideMerge(Layer.merge(dispatch, store))
@@ -95,7 +108,13 @@ export const createSchedulerClient = (
     );
   };
 
-  return {
+  const client: SchedulerClient = {
+    get [EVENTS]() {
+      return {
+        channel:
+          provided === MemoryScheduleStore ? channel : eventChannel(provided),
+      };
+    },
     cursor: (id) => use((scheduler) => scheduler.cursor(id)),
     dispose: async () => {
       await Effect.runPromise(Scope.close(fanOut, Exit.void));
@@ -119,4 +138,6 @@ export const createSchedulerClient = (
     triggerNow: (id) => use((scheduler) => scheduler.triggerNow(id)),
     unregister: (id) => use((scheduler) => scheduler.unregister(id)),
   };
+  Object.defineProperty(client, EVENTS, { enumerable: false });
+  return client;
 };
