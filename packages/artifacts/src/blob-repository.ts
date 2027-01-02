@@ -5,7 +5,6 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import type {
   BlobFiles,
   ByteInput,
-  ExternalBlobInput,
   ReferenceInput,
   StagedBytes,
   StagedChunk,
@@ -15,31 +14,11 @@ import type { ArtifactChange } from "./change";
 import { InvalidArtifactInputError } from "./errors";
 import type { BlobId } from "./ids";
 import { blobIdSchema } from "./ids";
-import type { Blob, BlobSource } from "./schema";
+import type { Blob, BlobSource, StoredFile } from "./schema";
 import type { ArtifactStore } from "./store";
+import type { ExternalFileReader } from "./substrate";
 
 export type { ByteInput, ReferenceInput } from "./blob-staging";
-
-const SHA256_DIGEST = /^[a-f0-9]{64}$/;
-const NUL_FREE_NONEMPTY = /^[^\0]+$/;
-const PATH_SEGMENTS = /[\\/]/;
-
-function isValidExternalPath(value: unknown): value is string {
-  if (typeof value !== "string") {
-    return false;
-  }
-  const trimmed = value.trim();
-  if (
-    trimmed.length === 0 ||
-    trimmed !== value ||
-    !NUL_FREE_NONEMPTY.test(value) ||
-    value.startsWith("/") ||
-    value.startsWith("\\")
-  ) {
-    return false;
-  }
-  return !value.split(PATH_SEGMENTS).includes("..");
-}
 
 export interface BlobEffects {
   readonly published: Set<string>;
@@ -104,6 +83,38 @@ export async function requireBlob(
     throw new InvalidArtifactInputError("blobId", `Missing blob "${id}"`);
   }
   return blob;
+}
+
+export async function* readExternalFile(
+  entry: StoredFile & { readonly file: string },
+  start: number,
+  end: number,
+  fileReader: ExternalFileReader | undefined
+): AsyncIterable<Uint8Array> {
+  if (!fileReader) {
+    throw new Error("File-backed entry requires fileReader");
+  }
+  const fullRead = start === 0 && end === entry.bytes;
+  if (start >= end && !fullRead) {
+    return;
+  }
+  const expected = end - start;
+  const hash = fullRead ? sha256.create() : undefined;
+  let length = 0;
+  for await (const bytes of fileReader.read(entry.file, { end, start })) {
+    length += bytes.byteLength;
+    if (length > expected) {
+      throw new Error(`File size mismatch: ${entry.file}`);
+    }
+    hash?.update(bytes);
+    yield bytes;
+  }
+  if (length !== expected) {
+    throw new Error(`Truncated file: ${entry.file}`);
+  }
+  if (hash !== undefined && bytesToHex(hash.digest()) !== entry.digest) {
+    throw new Error(`File digest mismatch: ${entry.file}`);
+  }
 }
 
 export async function* readBlob(
@@ -266,54 +277,6 @@ export class BlobRepository implements BlobReader {
 
   read(blob: Blob, start: number, end: number): AsyncIterable<Uint8Array> {
     return readBlob(blob, start, end, this);
-  }
-
-  checkExternal(path: string, input: ExternalBlobInput): void {
-    checkSize(path, input.bytes, this.#maxFileBytes);
-    if (!isValidExternalPath(input.path)) {
-      throw new InvalidArtifactInputError(
-        "path",
-        "External blob path must be a valid non-empty storage key without traversal"
-      );
-    }
-    if (!SHA256_DIGEST.test(input.digest)) {
-      throw new InvalidArtifactInputError(
-        "digest",
-        "External blob digest must be a 64-character lowercase SHA-256 hex string"
-      );
-    }
-  }
-
-  async attach(path: string, input: ExternalBlobInput): Promise<Blob> {
-    this.checkExternal(path, input);
-    const existingByPath = await this.#change.getBlobByPath(input.path);
-    if (existingByPath !== null) {
-      if (
-        existingByPath.digest === input.digest &&
-        existingByPath.byteLength === input.bytes
-      ) {
-        this.#effects.retired.delete(input.path);
-        return existingByPath;
-      }
-      throw new Error("Blob backing path already belongs to another blob");
-    }
-    const existingByDigest = await this.#change.findBlob(input.digest);
-    if (existingByDigest?.byteLength === input.bytes) {
-      if (existingByDigest.path !== undefined) {
-        this.#effects.retired.delete(existingByDigest.path);
-      }
-      return existingByDigest;
-    }
-    const blob: Blob = {
-      byteLength: input.bytes,
-      createdAt: this.#clock(),
-      digest: input.digest,
-      id: blobIdSchema.parse(this.#id()),
-      path: input.path,
-    };
-    await this.#change.putBlob(blob);
-    this.#effects.retired.delete(input.path);
-    return blob;
   }
 
   async resolve(path: string, input: ReferenceInput): Promise<Blob> {

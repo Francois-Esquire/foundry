@@ -107,7 +107,7 @@ it("keeps every write of separate processes over one database file, and what the
       .sort();
 
     const manager = new Artifacts({
-      files: blobFiles(artifactBlobsPath(artifacts, SCOPE)),
+      files: blobFiles(artifactBlobsPath(artifacts)),
       store: stores.artifacts,
     });
     const listed = await manager.list({ limit: 100 });

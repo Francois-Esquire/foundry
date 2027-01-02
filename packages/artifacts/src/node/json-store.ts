@@ -24,7 +24,7 @@ import type {
   ContentPageQuery,
 } from "../store";
 import { MemoryArtifactStore } from "../store/memory";
-import { ownedWrite } from "../store/owned";
+import { normalizeStoredContent, ownedWrite } from "../store/owned";
 
 const FORMAT_VERSION = 2;
 const DEFAULT_LOCK_TIMEOUT_MS = 10_000;
@@ -312,7 +312,7 @@ function decodeRecords(text: string): ArtifactRecords {
   return {
     artifacts: parsed.artifacts,
     blobs: parsed.blobs,
-    contents: parsed.contents,
+    contents: parsed.contents.map(normalizeStoredContent),
   };
 }
 

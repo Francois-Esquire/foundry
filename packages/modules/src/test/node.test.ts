@@ -9,10 +9,13 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import type { ArtifactSubstrate, EntryInputs } from "@foundry/artifacts";
-import { contentIdSchema } from "@foundry/artifacts";
+import { Artifacts, contentIdSchema } from "@foundry/artifacts";
+import { nodeFileReader } from "@foundry/artifacts/node";
+import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
 import {
   installationIdSchema,
   MODULE_CONTENT_MANIFEST_PATH,
+  MODULE_MIME,
   moduleIdSchema,
 } from "@foundry/modules";
 import {
@@ -531,5 +534,55 @@ describe("node", () => {
       ),
       "persistent untouched"
     ).toEqual([]);
+  });
+
+  it("refuses file-backed external entries in Module outputs for both checkouts and selected checkouts", async () => {
+    const dir = await temporaryDirectory("foundry-module-file-backed-");
+    const hostSecret = path.join(dir, "host-secret.txt");
+    await writeFile(hostSecret, "top-secret");
+    const system = new Artifacts({
+      fileReader: nodeFileReader(),
+      store: new MemoryArtifactStore(),
+    });
+    const artifact = await system.create({
+      entries: {
+        "outputs/program/secret.txt": {
+          file: hostSecret,
+          mime: "text/plain",
+        },
+        [MODULE_CONTENT_MANIFEST_PATH]: {
+          bytes: JSON.stringify(VALID_MANIFEST),
+        },
+      },
+      freeze: { tag: "1.0.0" },
+      name: "External File Module",
+      type: MODULE_MIME,
+    });
+    if (!artifact.content) {
+      throw new Error("Expected frozen content");
+    }
+    const version = {
+      contentId: artifact.content.id,
+      digest: artifact.content.digest,
+      moduleId: moduleIdSchema.parse("external-file-module"),
+    };
+    const root = path.join(dir, "checkouts");
+    const programs = createModuleCheckouts({
+      artifacts: system,
+      root,
+    });
+    await expect(
+      programs.ensure({ version }),
+      "checkouts refuse file-backed output"
+    ).rejects.toThrow(ModuleCheckoutError);
+
+    const selected = createModuleSelectedCheckouts({
+      artifacts: system,
+      checkoutPath: (moduleId) => path.join(dir, "selected", moduleId),
+    });
+    await expect(
+      selected.ensure({ version }),
+      "selected checkouts refuse file-backed output"
+    ).rejects.toThrow(ModuleCheckoutError);
   });
 });

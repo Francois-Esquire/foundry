@@ -37,6 +37,29 @@ export interface FileRangeResolved extends FileRepresentation {
   readonly range: { readonly start: number; readonly end: number };
 }
 
+export interface ExternalFileInfo {
+  readonly bytes: number;
+  readonly digest?: string;
+}
+
+export interface ExternalFileRange {
+  readonly end?: number;
+  readonly start: number;
+}
+
+export interface ExternalFileReader {
+  read(file: string, range?: ExternalFileRange): AsyncIterable<Uint8Array>;
+  stat?(file: string): Promise<ExternalFileInfo>;
+  url?(
+    file: string,
+    options?: {
+      readonly contentType?: string;
+      readonly expiresInSeconds?: number;
+      readonly signal?: AbortSignal;
+    }
+  ): Promise<string | null>;
+}
+
 export type FileInput = { readonly type?: "file" } & (
   | { readonly bytes: Uint8Array | string; readonly mime?: string | null }
   | {
@@ -47,12 +70,12 @@ export type FileInput = { readonly type?: "file" } & (
       readonly digest: string;
       readonly bytes: number;
       readonly mime?: string | null;
-      readonly path?: undefined;
+      readonly file?: undefined;
     }
   | {
-      readonly path: string;
-      readonly digest: string;
-      readonly bytes: number;
+      readonly file: string;
+      readonly bytes?: number;
+      readonly digest?: string;
       readonly mime?: string | null;
     }
   | {
@@ -219,6 +242,7 @@ export interface RecoverOptions {
   readonly cursor?: ArtifactCursor;
   readonly limit?: number;
   readonly orphanGraceMs?: number;
+  readonly pruneOrphanFiles?: boolean;
   readonly signal?: AbortSignal;
 }
 

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import {
   chmod,
@@ -22,21 +23,24 @@ import {
   ArtifactApplicationError,
   ArtifactNotFoundError,
   Artifacts,
-  type BlobFiles,
   type ContentResolved,
   type EntryInputs,
 } from "@foundry/artifacts";
 import {
   ARTIFACT_CONFLICTS_DIRECTORY,
   type ArtifactDiskConflict,
+  type ArtifactFileChange,
   type ArtifactFileMutation,
   type ArtifactFileSystem,
   type ArtifactFileSystemOptions,
   artifactFileSystem,
+  artifactFileWatcher,
   blobFiles,
   JsonArtifactStore,
+  nodeFileReader,
   projectionMatches,
   stageProjection,
+  trackedArtifactFiles,
 } from "@foundry/artifacts/node";
 import type { ArtifactStore } from "@foundry/artifacts/store";
 import { interceptCommits } from "@foundry/artifacts/testing";
@@ -1461,23 +1465,28 @@ describe("a Content projection", () => {
       ["uploads/valid", goodBytes],
       ["uploads/tampered", tamperedBytes],
     ]);
-    const files: BlobFiles = {
-      async *list() {
-        for (const key of objects.keys()) {
-          yield await Promise.resolve({ path: key });
-        }
-      },
-      publish: () => Promise.reject(new Error("unused")),
-      async *read(key, { start, end }) {
-        const data = objects.get(key);
+    const fileReader = {
+      async *read(
+        locator: string,
+        range?: { readonly end?: number; readonly start?: number }
+      ) {
+        const data = objects.get(locator);
         if (data !== undefined) {
-          yield await Promise.resolve(data.slice(start, end));
+          yield await Promise.resolve(
+            data.slice(range?.start ?? 0, range?.end ?? data.byteLength)
+          );
         }
       },
-      remove: () => Promise.resolve(),
+      stat(locator: string) {
+        const data = objects.get(locator);
+        if (data === undefined) {
+          return Promise.reject(new Error(`Missing external file ${locator}`));
+        }
+        return Promise.resolve({ bytes: data.byteLength });
+      },
     };
     const artifacts = new Artifacts({
-      files,
+      fileReader,
       store: await openStore("memory"),
     });
     const valid = await artifacts.create({
@@ -1486,7 +1495,7 @@ describe("a Content projection", () => {
         "outputs/index.html": {
           bytes: goodBytes.byteLength,
           digest: goodDigest,
-          path: "uploads/valid",
+          file: "uploads/valid",
         },
       },
       freeze: {},
@@ -1524,7 +1533,7 @@ describe("a Content projection", () => {
         "outputs/index.html": {
           bytes: tamperedExpectedBytes.byteLength,
           digest: tamperedExpectedDigest,
-          path: "uploads/tampered",
+          file: "uploads/tampered",
         },
       },
       freeze: {},
@@ -1542,8 +1551,8 @@ describe("a Content projection", () => {
         },
         tamperedDir
       ),
-      "materializing tampered external blob fails closed"
-    ).rejects.toThrow("Blob digest mismatch");
+      "materializing tampered external file fails closed"
+    ).rejects.toThrow("File digest mismatch");
     await expect(
       lstat(join(tamperedDir, "outputs", "index.html")),
       "tampered file never placed on disk"
@@ -1620,5 +1629,338 @@ describe("blob files", () => {
       lstat(abandoned),
       "abandoned staging swept"
     ).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("refreshes mtime when promoting a previously staged blob file", async () => {
+    const root = join(await temporary("artifact-staging-mtime-"), "blobs");
+    const files = blobFiles(root);
+    const staging = required(files.staging);
+    const staged = await staging.stage(encoder.encode("staged-earlier"));
+    const stagingRoot = join(root, ".staging");
+    const [owner] = await readdir(stagingRoot);
+    const stagedFile = join(stagingRoot, required(owner), staged);
+    const stale = new Date(Date.now() - 5 * 60_000);
+    await utimes(stagedFile, stale, stale);
+    expect(
+      (await stat(stagedFile)).mtimeMs,
+      "staged file backdated"
+    ).toBeLessThan(Date.now() - 4 * 60_000);
+
+    const beforePromote = Date.now() - 5000;
+    const promoted = await staging.promote(staged);
+    const promotedStats = await stat(join(root, promoted));
+    expect(
+      promotedStats.mtimeMs,
+      "promoted file mtime refreshed to current time"
+    ).toBeGreaterThanOrEqual(beforePromote);
+  });
+
+  it("normalizes legacy blobId entries in JsonArtifactStore and keeps references across writes", async () => {
+    const dir = await temporary("artifact-json-legacy-");
+    const storePath = join(dir, "records.json");
+    const store = new JsonArtifactStore({ path: storePath });
+    const artifacts = new Artifacts({ store });
+    const created = await artifacts.create({
+      entries: { "legacy.txt": { bytes: "hello legacy" } },
+      name: "Legacy Json",
+      type: "text/plain",
+    });
+    const content = required(created.content);
+    const legacyEntry = content.tree["legacy.txt"];
+    if (legacyEntry?.type !== "file" || legacyEntry.blob === undefined) {
+      throw new Error("Expected blob-backed entry");
+    }
+    const legacyBlobId = legacyEntry.blob;
+
+    const raw = JSON.parse(await readFile(storePath, "utf8")) as {
+      contents: { tree: Record<string, Record<string, unknown>> }[];
+    };
+    const fileRecord = required(raw.contents[0]?.tree["legacy.txt"]);
+    fileRecord.blobId = fileRecord.blob;
+    fileRecord.blob = undefined;
+    await writeFile(storePath, JSON.stringify(raw, null, 2), "utf8");
+
+    const reopenedStore = new JsonArtifactStore({ path: storePath });
+    const reopened = new Artifacts({ store: reopenedStore });
+    const loadedContent = required(await reopenedStore.getContent(content.id));
+    expect(loadedContent.tree["legacy.txt"], "normalized to blob").toEqual({
+      blob: legacyBlobId,
+      bytes: legacyEntry.bytes,
+      digest: legacyEntry.digest,
+      mime: legacyEntry.mime,
+      type: "file",
+    });
+    expect(
+      await reopenedStore.findReferences(legacyBlobId),
+      "blob reference indexed on load"
+    ).toEqual({ blobIds: [], contentIds: [content.id] });
+    expect(
+      decoder.decode((await reopened.readFile(content.id, "legacy.txt"))?.blob),
+      "reads legacy blobId entry"
+    ).toBe("hello legacy");
+
+    await reopened.write({
+      artifactId: created.id,
+      changes: { put: { "added.txt": { bytes: "new file" } } },
+    });
+    expect(
+      await reopenedStore.findReferences(legacyBlobId),
+      "legacy blob reference retained after subsequent write"
+    ).toEqual({ blobIds: [], contentIds: [content.id] });
+    expect(
+      decoder.decode((await reopened.readFile(content.id, "legacy.txt"))?.blob),
+      "legacy file remains readable after write"
+    ).toBe("hello legacy");
+    const rewrittenText = await readFile(storePath, "utf8");
+    expect(
+      rewrittenText,
+      "persisted JSON uses blob instead of blobId"
+    ).not.toContain('"blobId"');
+  });
+});
+
+describe("file-backed artifact reader and watcher", () => {
+  beforeEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("reads and pre-populates file-backed entries through nodeFileReader without creating blobs", async () => {
+    const dir = await temporary("artifact-node-reader-");
+    const externalPath = join(dir, "doc.md");
+    await writeFile(externalPath, "# External\nLine 2\n", "utf8");
+    const store = await openStore("memory");
+    const artifacts = new Artifacts({
+      fileReader: nodeFileReader(),
+      store,
+    });
+    const created = await artifacts.create({
+      entries: { "doc.md": { file: externalPath, mime: "text/markdown" } },
+      name: "Doc",
+      type: "text/markdown",
+    });
+    const content = required(created.content);
+    const entry = content.tree["doc.md"];
+    expect(entry, "stored file-backed entry").toEqual({
+      bytes: 18,
+      digest: await sha256Hex("# External\nLine 2\n"),
+      file: externalPath,
+      mime: "text/markdown",
+      type: "file",
+    });
+    expect(await store.listBlobs(), "no blobs created").toEqual([]);
+    expect(
+      decoder.decode((await artifacts.readRoot(content.id))?.blob),
+      "full read"
+    ).toBe("# External\nLine 2\n");
+    const range = required(
+      await artifacts.readFileRange(content.id, "doc.md", { end: 10, start: 2 })
+    );
+    const chunks: Uint8Array[] = [];
+    for await (const chunk of range.body) {
+      chunks.push(chunk);
+    }
+    expect(decoder.decode(Buffer.concat(chunks)), "ranged read").toBe(
+      "External"
+    );
+
+    await artifacts.delete(created.id);
+    expect(
+      await readFile(externalPath, "utf8"),
+      "external file untouched after artifact delete"
+    ).toBe("# External\nLine 2\n");
+  });
+
+  it("watches unique parent directories only while subscribed, skips re-hashing unchanged stats, ignores siblings, and detects edits, atomic saves and removals", async () => {
+    const dir = await temporary("artifact-file-watcher-");
+    const first = join(dir, "first.md");
+    const second = join(dir, "second.md");
+    const sibling = join(dir, "ignored.md");
+    await writeFile(first, "v1", "utf8");
+    await writeFile(second, "stay", "utf8");
+    const store = await openStore("memory");
+    const artifacts = new Artifacts({
+      fileReader: nodeFileReader(),
+      store,
+    });
+    const created = await artifacts.create({
+      entries: {
+        "first.md": { file: first, mime: "text/markdown" },
+        "second.md": { file: second, mime: "text/markdown" },
+      },
+      name: "Watched",
+      type: "text/markdown",
+    });
+    const tracked = trackedArtifactFiles(required(created.content).tree);
+    expect(tracked, "extracted file-backed entries").toHaveLength(2);
+
+    const watcher = artifactFileWatcher({ debounceMs: 20 });
+    onTestFinished(() => watcher.close());
+    expect(
+      watcher.watchedDirectories(),
+      "no watchers before subscribe"
+    ).toEqual([]);
+
+    expect(
+      await watcher.check(required(tracked[0])),
+      "unchanged file check returns null"
+    ).toBeNull();
+    expect(
+      await watcher.check(required(tracked[0])),
+      "second check hits stat cache cleanly"
+    ).toBeNull();
+
+    const received: ArtifactFileChange[][] = [];
+    const unsubscribe = watcher.subscribe(tracked, (changes) => {
+      received.push([...changes]);
+    });
+    expect(
+      watcher.watchedDirectories(),
+      "deduplicates parent directory across multiple tracked files"
+    ).toEqual([dir]);
+
+    await writeFile(sibling, "noise", "utf8");
+    const future = new Date(Date.now() + 2000);
+    await utimes(first, future, future);
+    await delay(100);
+    expect(
+      received,
+      "ignores sibling writes and touch-only mtime bumps without content changes"
+    ).toEqual([]);
+
+    await writeFile(first, "v2-direct", "utf8");
+    await eventually(() => {
+      expect(received.flat()).toContainEqual({
+        bytes: 9,
+        digest: expect.any(String),
+        file: first,
+        kind: "changed",
+      });
+    });
+    const v2Digest = await sha256Hex("v2-direct");
+    expect(received.flat().at(-1), "direct edit digest").toEqual({
+      bytes: 9,
+      digest: v2Digest,
+      file: first,
+      kind: "changed",
+    });
+
+    received.length = 0;
+    const temp = join(dir, ".first.md.tmp");
+    await writeFile(temp, "v3-atomic-save", "utf8");
+    await rename(temp, first);
+    const v3Digest = await sha256Hex("v3-atomic-save");
+    await eventually(() => {
+      expect(received.flat()).toContainEqual({
+        bytes: 14,
+        digest: v3Digest,
+        file: first,
+        kind: "changed",
+      });
+    });
+
+    received.length = 0;
+    await rm(second);
+    await eventually(() => {
+      expect(received.flat()).toContainEqual({
+        file: second,
+        kind: "removed",
+      });
+    });
+
+    unsubscribe();
+    expect(
+      watcher.watchedDirectories(),
+      "closes parent directory watcher on unsubscribe"
+    ).toEqual([]);
+  });
+
+  it("isolates throwing subscribers, detects same-size mtime-preserved swaps, and rejects non-regular files without blocking", async () => {
+    const dir = await temporary("artifact-watcher-hardening-");
+    const target = join(dir, "swap.txt");
+    await writeFile(target, "aaaa", "utf8");
+    const initialDigest = await sha256Hex("aaaa");
+    const tracked = { bytes: 4, digest: initialDigest, file: target };
+
+    const errors: unknown[] = [];
+    const watcher = artifactFileWatcher({
+      debounceMs: 20,
+      onError: (error) => {
+        errors.push(error);
+      },
+    });
+    onTestFinished(() => watcher.close());
+
+    expect(
+      await watcher.check(tracked),
+      "populates stat cache for initial content"
+    ).toBeNull();
+
+    const originalStats = await stat(target);
+    const replacement = join(dir, ".swap.txt.tmp");
+    await writeFile(replacement, "bbbb", "utf8");
+    await rename(replacement, target);
+    await utimes(target, originalStats.atime, originalStats.mtime);
+
+    const swapped = await watcher.check(tracked);
+    expect(
+      swapped,
+      "detects same-size content replacement when mtime is restored"
+    ).toEqual({
+      bytes: 4,
+      digest: await sha256Hex("bbbb"),
+      file: target,
+      kind: "changed",
+    });
+
+    const latestDigest = await sha256Hex("bbbb");
+    const baseline = { bytes: 4, digest: latestDigest, file: target };
+    const secondReceived: ArtifactFileChange[][] = [];
+    const unsubFirst = watcher.subscribe([baseline], () => {
+      throw new Error("first subscriber failed");
+    });
+    const unsubSecond = watcher.subscribe([baseline], (changes) => {
+      secondReceived.push([...changes]);
+    });
+
+    await writeFile(target, "cccc", "utf8");
+    const thirdDigest = await sha256Hex("cccc");
+    await eventually(() => {
+      expect(secondReceived.flat()).toContainEqual({
+        bytes: 4,
+        digest: thirdDigest,
+        file: target,
+        kind: "changed",
+      });
+    });
+    expect(errors, "forwards subscriber error to onError").toContainEqual(
+      expect.objectContaining({ message: "first subscriber failed" })
+    );
+    unsubFirst();
+    unsubSecond();
+
+    const reader = nodeFileReader();
+    const subdir = join(dir, "nested");
+    await mkdir(subdir);
+    await expect(
+      Array.fromAsync(reader.read(subdir)),
+      "rejects directory as non-regular file"
+    ).rejects.toThrow("External file is not a regular file");
+
+    if (process.platform !== "win32") {
+      const fifo = join(dir, "named.pipe");
+      execFileSync("mkfifo", [fifo]);
+      await expect(
+        Array.fromAsync(reader.read(fifo)),
+        "rejects readerless FIFO without blocking"
+      ).rejects.toThrow("External file is not a regular file");
+      expect(
+        await watcher.check({
+          bytes: 0,
+          digest: await sha256Hex(""),
+          file: fifo,
+        }),
+        "watcher treats readerless FIFO as removed without blocking"
+      ).toEqual({ file: fifo, kind: "removed" });
+    }
   });
 });

@@ -1,12 +1,31 @@
+import type { Dirent } from "node:fs";
+import {
+  link,
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rmdir,
+  stat,
+  unlink,
+} from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { inspect } from "node:util";
+import { blobFiles } from "@foundry/artifacts/node";
+import { pruneOrphanBlobFiles } from "@foundry/artifacts/store/sqlite";
+import { artifactBlobs } from "@foundry/artifacts/store/tables";
+import { hasErrorCode, writeFileAtomic } from "@foundry/lib/node/atomic-file";
+import { isNotNull } from "drizzle-orm";
 import { refuseUnnamedWork } from "~/authoring/runtime";
+import { asBusy } from "~/database/busy";
 import type { MarblesDatabase, StoreDatabase } from "~/database/open";
 import { openHostDatabase } from "~/database/open";
 import { WorkspaceRegistry } from "~/database/workspaces";
 import type { Engine } from "~/lib/engine";
 import type { RollResult } from "~/model/connection";
-import { defaultWorkspacesDir } from "~/paths";
+import { artifactBlobsPath, defaultWorkspacesDir } from "~/paths";
 import { isInsideDir } from "~/storage/workspace";
 import type { GenerationHost, StagedWorkspace } from "~/workspace/host";
 import { stageWorkspace } from "~/workspace/host";
@@ -80,6 +99,194 @@ interface Found {
   readonly root: string;
 }
 
+const STARTUP_ORPHAN_GRACE_MS = 60_000;
+const LEGACY_BLOB_NAME = /^[a-f0-9-]+$/;
+const BLOB_OWNER_FILE = ".owner";
+
+async function canonicalizeExistingPath(
+  filePath: string
+): Promise<string | null> {
+  try {
+    return await realpath(filePath);
+  } catch (error) {
+    if (hasErrorCode(error, "ENOENT") || hasErrorCode(error, "ENOTDIR")) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+async function moveLegacyBlobFile(
+  source: string,
+  destination: string
+): Promise<void> {
+  try {
+    await link(source, destination);
+    await unlink(source);
+  } catch (error) {
+    if (hasErrorCode(error, "EEXIST") || hasErrorCode(error, "ENOENT")) {
+      return;
+    }
+    if (hasErrorCode(error, "EXDEV") || hasErrorCode(error, "EPERM")) {
+      if ((await canonicalizeExistingPath(destination)) === null) {
+        await rename(source, destination);
+      }
+      return;
+    }
+    throw error;
+  }
+}
+
+async function removeEmptyDirectory(directory: string): Promise<void> {
+  try {
+    if ((await lstat(directory)).isSymbolicLink()) {
+      return;
+    }
+    await rmdir(directory);
+  } catch (error) {
+    if (
+      hasErrorCode(error, "ENOENT") ||
+      hasErrorCode(error, "ENOTDIR") ||
+      hasErrorCode(error, "ENOTEMPTY") ||
+      hasErrorCode(error, "EEXIST")
+    ) {
+      return;
+    }
+    throw error;
+  }
+}
+
+async function readDirectoryEntries(
+  directory: string
+): Promise<Dirent[] | null> {
+  try {
+    return await readdir(directory, { withFileTypes: true });
+  } catch (error) {
+    if (hasErrorCode(error, "ENOENT") || hasErrorCode(error, "ENOTDIR")) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+async function migrateScopeBlobs(
+  scopeDir: string,
+  targetBlobsDir: string
+): Promise<void> {
+  const legacyBlobsDir = join(scopeDir, "blobs");
+  const legacyEntries = await readDirectoryEntries(legacyBlobsDir);
+  if (legacyEntries === null) {
+    return;
+  }
+  const filesToMove = legacyEntries.filter(
+    (entry) => entry.isFile() && LEGACY_BLOB_NAME.test(entry.name)
+  );
+  if (filesToMove.length > 0) {
+    await mkdir(targetBlobsDir, { recursive: true });
+    for (const entry of filesToMove) {
+      await moveLegacyBlobFile(
+        join(legacyBlobsDir, entry.name),
+        join(targetBlobsDir, entry.name)
+      );
+    }
+  }
+  await removeEmptyDirectory(legacyBlobsDir);
+  await removeEmptyDirectory(scopeDir);
+}
+
+async function isDirectoryTarget(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isDirectory();
+  } catch (error) {
+    if (
+      hasErrorCode(error, "ENOENT") ||
+      hasErrorCode(error, "ENOTDIR") ||
+      hasErrorCode(error, "ELOOP")
+    ) {
+      return false;
+    }
+    throw error;
+  }
+}
+
+async function migrateLegacyArtifactBlobs(artifactsDir: string): Promise<void> {
+  const root = resolve(artifactsDir);
+  const children = await readDirectoryEntries(root);
+  if (children === null) {
+    return;
+  }
+  const targetBlobsDir = artifactBlobsPath(root);
+  for (const child of children) {
+    if (child.name === "blobs") {
+      continue;
+    }
+    const scopeDir = join(root, child.name);
+    if (
+      child.isDirectory() ||
+      (child.isSymbolicLink() && (await isDirectoryTarget(scopeDir)))
+    ) {
+      await migrateScopeBlobs(scopeDir, targetBlobsDir);
+    }
+  }
+}
+
+async function databaseOwnsBlobFiles(
+  database: StoreDatabase,
+  entries: readonly Dirent[]
+): Promise<boolean> {
+  const diskFiles = new Set(
+    entries.flatMap((entry) =>
+      entry.isFile() && LEGACY_BLOB_NAME.test(entry.name) ? [entry.name] : []
+    )
+  );
+  if (diskFiles.size === 0) {
+    return true;
+  }
+  const rows = await database
+    .select({ path: artifactBlobs.path })
+    .from(artifactBlobs)
+    .where(isNotNull(artifactBlobs.path));
+  return rows.some((row) => row.path !== null && diskFiles.has(row.path));
+}
+
+async function canPruneArtifactBlobs(
+  blobsDir: string,
+  dbPath: string,
+  database: StoreDatabase
+): Promise<boolean> {
+  const resolvedBlobs = await canonicalizeExistingPath(blobsDir);
+  if (resolvedBlobs === null) {
+    return false;
+  }
+  const ownerDb = (await canonicalizeExistingPath(dbPath)) ?? resolve(dbPath);
+  const ownerPath = join(resolvedBlobs, BLOB_OWNER_FILE);
+  let recorded: string | undefined;
+  try {
+    recorded = (await readFile(ownerPath, "utf8")).trim();
+  } catch (error) {
+    if (!hasErrorCode(error, "ENOENT")) {
+      throw error;
+    }
+  }
+  if (recorded === undefined || recorded.length === 0) {
+    const entries = (await readDirectoryEntries(resolvedBlobs)) ?? [];
+    if (!(await databaseOwnsBlobFiles(database, entries))) {
+      return false;
+    }
+    await writeFileAtomic(ownerPath, ownerDb, { mode: 0o600 });
+    return true;
+  }
+  const recordedCanonical = await canonicalizeExistingPath(recorded);
+  if (recordedCanonical === ownerDb) {
+    return true;
+  }
+  if (recordedCanonical === null) {
+    await writeFileAtomic(ownerPath, ownerDb, { mode: 0o600 });
+    return true;
+  }
+  return false;
+}
+
 export class HostedWorkspaces {
   readonly #database: MarblesDatabase;
   readonly #hosts = new Map<string, GenerationHost>();
@@ -117,6 +324,24 @@ export class HostedWorkspaces {
       options.marblesDir,
       options.daemonOwned === true ? { daemonOwned: true } : undefined
     );
+    try {
+      await migrateLegacyArtifactBlobs(options.artifacts);
+      const blobsDir = artifactBlobsPath(options.artifacts);
+      if (
+        await canPruneArtifactBlobs(blobsDir, database.file, database.database)
+      ) {
+        await asBusy(() =>
+          pruneOrphanBlobFiles({
+            database: database.database,
+            files: blobFiles(blobsDir),
+            orphanGraceMs: STARTUP_ORPHAN_GRACE_MS,
+          })
+        );
+      }
+    } catch (error) {
+      database.close();
+      throw error;
+    }
     refuseUnnamedWork();
     return new HostedWorkspaces(options, database);
   }

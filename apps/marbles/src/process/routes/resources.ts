@@ -479,7 +479,7 @@ export function resourceCommands(
           ? null
           : await asBusy(() =>
               new Artifacts({
-                files: blobFiles(artifactBlobsPath(artifactsDir, workspaceId)),
+                files: blobFiles(artifactBlobsPath(artifactsDir)),
                 store: new SqliteArtifactStore({
                   database,
                   scope: workspaceId,

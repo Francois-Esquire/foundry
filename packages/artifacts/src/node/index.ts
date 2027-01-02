@@ -12,6 +12,15 @@ export {
   ARTIFACT_CONFLICTS_DIRECTORY,
   type ArtifactDiskConflict,
 } from "./conflicts";
+export { nodeFileReader } from "./file-reader";
+export {
+  type ArtifactFileChange,
+  type ArtifactFileWatcher,
+  type ArtifactFileWatcherOptions,
+  artifactFileWatcher,
+  type TrackedArtifactFile,
+  trackedArtifactFiles,
+} from "./file-watcher";
 export { JsonArtifactStore, type JsonArtifactStoreOptions } from "./json-store";
 export {
   type ContentProjection,

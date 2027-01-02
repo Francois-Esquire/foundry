@@ -3,9 +3,11 @@ import { type ArtifactSubstrate, Artifacts } from "@foundry/artifacts";
 import { blobFiles } from "@foundry/artifacts/node";
 import {
   type ArtifactDatabase,
+  pruneOrphanBlobFiles,
   SqliteArtifactStore,
 } from "@foundry/artifacts/store/sqlite";
 import { sql } from "drizzle-orm";
+import { confineArtifactSubstrate, confinedFileReader } from "./confinement";
 
 const ARTIFACT_DDL = [
   `CREATE TABLE IF NOT EXISTS "artifacts" (
@@ -76,8 +78,10 @@ const ARTIFACT_DDL = [
 ] as const;
 
 const WORKS_ARTIFACTS_SCOPE = "works-artifacts";
+const STARTUP_ORPHAN_GRACE_MS = 60_000;
 
 export interface OpenWorksArtifactsOptions {
+  readonly allowedFileRoots?: readonly string[];
   readonly blobDirectory: string;
   readonly database: ArtifactDatabase;
   readonly maxFileBytes?: number;
@@ -100,13 +104,20 @@ export async function openWorksArtifacts(
     exactTotal: true,
     scope: options.scope ?? WORKS_ARTIFACTS_SCOPE,
   });
+  const files = blobFiles(options.blobDirectory);
   const artifacts = new Artifacts({
-    files: blobFiles(options.blobDirectory),
+    fileReader: confinedFileReader(options.allowedFileRoots),
+    files,
     ...(options.maxFileBytes === undefined
       ? {}
       : { maxFileBytes: options.maxFileBytes }),
     store,
   });
+  await pruneOrphanBlobFiles({
+    database: options.database,
+    files,
+    orphanGraceMs: STARTUP_ORPHAN_GRACE_MS,
+  });
   await artifacts.recover();
-  return artifacts;
+  return confineArtifactSubstrate(artifacts, options.allowedFileRoots);
 }

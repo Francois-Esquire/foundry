@@ -18,7 +18,7 @@ const SOURCE = { definition: "d", path: ["d"], runId: "rn-1" };
 
 function manager(database: StoreDatabase, artifacts: string, scope: string) {
   return new Artifacts({
-    files: blobFiles(artifactBlobsPath(artifacts, scope)),
+    files: blobFiles(artifactBlobsPath(artifacts)),
     store: new SqliteArtifactStore({ database, scope }),
   });
 }

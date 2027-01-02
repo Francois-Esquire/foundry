@@ -13,7 +13,7 @@ import {
   storableText,
   whyUnstorable,
 } from "@foundry/lib/sqlite";
-import type { Timestamp } from "@foundry/lib/time";
+import type { Clock, Timestamp } from "@foundry/lib/time";
 import { Turns } from "@foundry/lib/turns";
 import type { SQL } from "drizzle-orm";
 import {
@@ -33,6 +33,11 @@ import {
 } from "drizzle-orm";
 import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
 import { SQLiteTransaction } from "drizzle-orm/sqlite-core";
+import {
+  type ReclaimOrphanBlobFilesResult,
+  reclaimOrphanBlobFiles,
+} from "../blob-gc";
+import type { BlobFiles } from "../blob-staging";
 import { StaleContentError } from "../errors";
 import type { ArtifactId, BlobId, ContentId } from "../ids";
 import type {
@@ -59,7 +64,7 @@ import type {
   ContentLookup,
   ContentPageQuery,
 } from "./index";
-import { ownedWrite } from "./owned";
+import { normalizeStoredContent, ownedWrite } from "./owned";
 import {
   artifactBlobChunks,
   artifactBlobs,
@@ -71,6 +76,60 @@ import {
 export type ArtifactDatabase = SqliteDatabase;
 
 export type ArtifactDatabaseTransaction = SqliteTransaction;
+
+export interface PruneOrphanBlobFilesOptions {
+  readonly clock?: Clock;
+  readonly database: ArtifactDatabase;
+  readonly files: BlobFiles;
+  readonly orphanGraceMs?: number;
+  readonly signal?: AbortSignal;
+}
+
+export type PruneOrphanBlobFilesResult = ReclaimOrphanBlobFilesResult;
+
+export function pruneOrphanBlobFiles(
+  options: PruneOrphanBlobFilesOptions
+): Promise<PruneOrphanBlobFilesResult> {
+  if (is(options.database, SQLiteTransaction)) {
+    return Promise.reject(
+      new Error(
+        "Cannot prune orphan blob files over a host transaction: files its records stop naming may be named again. Run pruneOrphanBlobFiles over the durable database outside the host transaction."
+      )
+    );
+  }
+  const { database } = options;
+  return reclaimOrphanBlobFiles({
+    ...(options.clock === undefined ? {} : { clock: options.clock }),
+    files: options.files,
+    isRetained: async (path) => {
+      if (!storableText(path)) {
+        return false;
+      }
+      return await database.transaction(async (tx) => {
+        const [row] = await tx
+          .select({ id: artifactBlobs.id })
+          .from(artifactBlobs)
+          .where(eq(artifactBlobs.path, path))
+          .limit(1);
+        return row !== undefined;
+      });
+    },
+    listRetainedPaths: async () =>
+      await database.transaction(async (tx) => {
+        const rows = await tx
+          .select({ path: artifactBlobs.path })
+          .from(artifactBlobs)
+          .where(isNotNull(artifactBlobs.path));
+        return new Set(
+          rows.flatMap((row) => (row.path === null ? [] : [row.path]))
+        );
+      }),
+    ...(options.orphanGraceMs === undefined
+      ? {}
+      : { orphanGraceMs: options.orphanGraceMs }),
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
+  });
+}
 
 export interface SqliteArtifactStoreOptions {
   readonly database: ArtifactDatabase;
@@ -218,7 +277,7 @@ export class SqliteArtifactStore implements ArtifactStore {
             eq(artifactContents.id, id)
           )
         );
-      return row ?? null;
+      return row ? normalizeStoredContent(row) : null;
     });
   }
 
@@ -297,16 +356,15 @@ export class SqliteArtifactStore implements ArtifactStore {
               eq(artifactContents.artifactId, artifactId)
             )
           );
-        return (
-          rows
-            .filter(
-              (row) =>
-                row.metadata.sessionId === sessionId &&
-                row.metadata.messageId === messageId
-            )
-            .sort(compareCreated)
-            .at(-1) ?? null
-        );
+        const match = rows
+          .filter(
+            (row) =>
+              row.metadata.sessionId === sessionId &&
+              row.metadata.messageId === messageId
+          )
+          .sort(compareCreated)
+          .at(-1);
+        return match ? normalizeStoredContent(match) : null;
       }
       const rows = await this.#database
         .select(contentColumns)
@@ -321,7 +379,8 @@ export class SqliteArtifactStore implements ArtifactStore {
             sql`json_extract(${artifactContents.metadata}, '$.messageId') = ${messageId}`
           )
         );
-      return rows.sort(compareCreated).at(-1) ?? null;
+      const match = rows.sort(compareCreated).at(-1);
+      return match ? normalizeStoredContent(match) : null;
     });
   }
 
@@ -344,7 +403,7 @@ export class SqliteArtifactStore implements ArtifactStore {
           )
         )
         .limit(1);
-      return row ?? null;
+      return row ? normalizeStoredContent(row) : null;
     });
   }
 
@@ -494,11 +553,11 @@ export class SqliteArtifactStore implements ArtifactStore {
   }
 
   listContents(artifactId?: ArtifactId): Promise<readonly Content[]> {
-    return this.#run(() => {
+    return this.#run(async () => {
       if (artifactId !== undefined && !storableText(artifactId)) {
-        return Promise.resolve([]);
+        return [];
       }
-      return this.#database
+      const rows = await this.#database
         .select(contentColumns)
         .from(artifactContents)
         .where(
@@ -509,6 +568,7 @@ export class SqliteArtifactStore implements ArtifactStore {
               : eq(artifactContents.artifactId, artifactId)
           )
         );
+      return rows.map(normalizeStoredContent);
     });
   }
 
@@ -553,7 +613,12 @@ export class SqliteArtifactStore implements ArtifactStore {
         )
         .orderBy(asc(artifactContents.id))
         .limit(owned.limit + 1);
-      return pageFromRows(rows, owned.limit, undefined, (row) => row.id);
+      return pageFromRows(
+        rows.map(normalizeStoredContent),
+        owned.limit,
+        undefined,
+        (row) => row.id
+      );
     });
   }
 
@@ -871,7 +936,7 @@ function writeRows(scope: string, write: ArtifactStoreWrite): WriteRows {
 
 function treeBlobIds(content: Content): BlobId[] {
   return Object.values(content.tree).flatMap((node) =>
-    node.type === "file" ? [node.blobId] : []
+    node.type === "file" && node.blob !== undefined ? [node.blob] : []
   );
 }
 
@@ -1034,11 +1099,17 @@ function contentPuts(at: string, content: Content): Put[] {
     [`${at}.frozenAt`, content.frozenAt, "integer"],
     [`${at}.metadata`, content.metadata, "json"],
     [`${at}.tree`, content.tree, "json"],
-    ...Object.entries(content.tree).flatMap(([path, node]): Put[] =>
-      node.type === "file"
-        ? [[`${at}.tree[${JSON.stringify(path)}].blobId`, node.blobId, "text"]]
-        : []
-    ),
+    ...Object.entries(content.tree).flatMap(([path, node]): Put[] => {
+      if (node.type !== "file") {
+        return [];
+      }
+      if (node.blob !== undefined) {
+        return [
+          [`${at}.tree[${JSON.stringify(path)}].blob`, node.blob, "text"],
+        ];
+      }
+      return [[`${at}.tree[${JSON.stringify(path)}].file`, node.file, "text"]];
+    }),
   ];
 }
 

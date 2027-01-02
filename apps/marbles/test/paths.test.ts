@@ -97,9 +97,7 @@ describe("configured Marbles directories", () => {
     expect(fromEnv.workspacesDir).toBe(customWorkspaces);
     expect(fromEnv.artifacts).toBe(customArtifacts);
     expect(fromEnv.spawned).toBe(customProcesses);
-    expect(fromEnv.artifactBlobs("scope-1")).toBe(
-      join(customArtifacts, "scope-1", "blobs")
-    );
+    expect(fromEnv.artifactBlobs).toBe(join(customArtifacts, "blobs"));
     expect(fromEnv.workspace(root).dir).toBe(
       join(customWorkspaces, workspaceStorage(customWorkspaces, root).id)
     );

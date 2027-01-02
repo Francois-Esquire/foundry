@@ -48,7 +48,7 @@ async function machine() {
     try {
       return await work(
         new Artifacts({
-          files: blobFiles(artifactBlobsPath(artifacts, one.id)),
+          files: blobFiles(artifactBlobsPath(artifacts)),
           store: new SqliteArtifactStore({
             database: opened.database,
             scope: one.id,

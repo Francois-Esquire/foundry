@@ -3,11 +3,17 @@ import type { CommitEffects } from "@foundry/core/storage";
 import { runAfterCommit } from "@foundry/core/storage";
 import { asyncScope } from "@foundry/lib/async-scope";
 import type { Revision } from "@foundry/lib/revision";
-import { type Clock, systemClock, type Timestamp } from "@foundry/lib/time";
+import type { Clock, Timestamp } from "@foundry/lib/time";
 import { ReentrantCallError } from "@foundry/lib/turns";
+import {
+  DEFAULT_ORPHAN_GRACE_MS,
+  reclaimOrphanBlobFiles,
+  validateOrphanGraceMs,
+} from "./blob-gc";
 import {
   loadRetainedBlobPaths,
   readBlob,
+  readExternalFile,
   removeUnownedBlobPath,
   requireBlob,
 } from "./blob-repository";
@@ -39,6 +45,7 @@ import type {
   ContentSummary,
   CreateArtifactInput,
   EntryInputs,
+  ExternalFileReader,
   FileRangeResolved,
   FileResolved,
   FreezeOption,
@@ -61,6 +68,7 @@ import {
 export interface ArtifactsOptions {
   readonly chunkBytes?: number;
   readonly clock?: Clock;
+  readonly fileReader?: ExternalFileReader;
   readonly files?: BlobFiles;
   readonly id?: () => string;
   readonly maxFileBytes?: number;
@@ -79,15 +87,6 @@ interface StoreTurn {
 }
 
 const storeTurns = asyncScope<StoreTurn>();
-
-const DEFAULT_ORPHAN_GRACE_MS = 0;
-
-function validateOrphanGraceMs(value: number): number {
-  if (!Number.isFinite(value) || value < 0) {
-    throw new RangeError("orphanGraceMs must be a finite number >= 0");
-  }
-  return value;
-}
 
 const REENTRY =
   "[artifacts] The Artifact store was called from inside its own transaction; use the operations passed to that transaction's work instead";
@@ -124,6 +123,7 @@ export class Artifacts implements ArtifactSubstrate {
         ? {}
         : { chunkBytes: options.chunkBytes }),
       ...(options.clock ? { clock: options.clock } : {}),
+      ...(options.fileReader ? { fileReader: options.fileReader } : {}),
       ...(options.files ? { files: options.files } : {}),
       ...(options.id ? { id: options.id } : {}),
       maxFileBytes: options.maxFileBytes ?? MAX_FILE_BYTES,
@@ -404,8 +404,10 @@ export class Artifacts implements ArtifactSubstrate {
       files: this.#limits.files,
       require: (blobId: BlobId) => requireBlob(this.#store, blobId),
     };
-    return fileRange(located, range, (blob, start, end) =>
-      readBlob(blob, start, end, reader)
+    return fileRange(located, range, (target, start, end) =>
+      target.kind === "file"
+        ? readExternalFile(target.entry, start, end, this.#limits.fileReader)
+        : readBlob(target.blob, start, end, reader)
     );
   }
 
@@ -461,7 +463,11 @@ export class Artifacts implements ArtifactSubstrate {
     }
     options.signal?.throwIfAborted();
     if (options.cursor === undefined) {
-      await this.#pruneOrphanFiles(options);
+      if (options.pruneOrphanFiles === true) {
+        await this.#pruneOrphanFiles(options);
+      } else {
+        await abandonStaging(this.#limits.files);
+      }
     }
     return await this.#replayRecoveryPages(options);
   }
@@ -471,46 +477,27 @@ export class Artifacts implements ArtifactSubstrate {
     if (!files) {
       return;
     }
-    const clock = this.#limits.clock ?? systemClock;
-    const cutoffMs = clock();
-    await abandonStaging(files);
-    const retained = await this.#exclusive((store) =>
-      loadRetainedBlobPaths(store, options.signal)
-    );
-    const graceMs = options.orphanGraceMs ?? this.#orphanGraceMs;
-    const callOptions = options.signal ? { signal: options.signal } : undefined;
-    for await (const entry of files.list(callOptions)) {
-      options.signal?.throwIfAborted();
-      const path = typeof entry === "string" ? entry : entry.path;
-      const modifiedAt =
-        typeof entry === "string" ? undefined : entry.modifiedAt;
-      if (retained.has(path)) {
-        continue;
-      }
-      if (modifiedAt !== undefined) {
-        const modifiedMs = modifiedAt.getTime();
-        if (
-          modifiedMs > cutoffMs ||
-          (graceMs > 0 && cutoffMs - modifiedMs < graceMs)
-        ) {
-          continue;
-        }
-      }
-      const stillOrphan = await this.#exclusive(async (store) => {
-        if (store.getBlobByPath !== undefined) {
-          return (await store.getBlobByPath(path)) === null;
-        }
-        const currentRetained = await loadRetainedBlobPaths(
-          store,
-          options.signal
-        );
-        return !currentRetained.has(path);
-      });
-      if (!stillOrphan) {
-        continue;
-      }
-      await files.remove(path, callOptions);
-    }
+    await reclaimOrphanBlobFiles({
+      ...(this.#limits.clock === undefined
+        ? {}
+        : { clock: this.#limits.clock }),
+      files,
+      isRetained: (path) =>
+        this.#exclusive(async (store) => {
+          if (store.getBlobByPath !== undefined) {
+            return (await store.getBlobByPath(path)) !== null;
+          }
+          const currentRetained = await loadRetainedBlobPaths(
+            store,
+            options.signal
+          );
+          return currentRetained.has(path);
+        }),
+      listRetainedPaths: (signal) =>
+        this.#exclusive((store) => loadRetainedBlobPaths(store, signal)),
+      orphanGraceMs: options.orphanGraceMs ?? this.#orphanGraceMs,
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+    });
   }
 
   async #replayRecoveryPages(options: RecoverOptions): Promise<RecoverResult> {

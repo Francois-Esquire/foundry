@@ -25,7 +25,7 @@ top-level directory individually overridable:
   `output/<runId>.jsonl` (run transcripts), and `accounts/`.
 - `workspaces/<workspace-id>/` (`FOUNDRY_WORKSPACES_DIR`) holds temporary Git
   worktrees (`worktrees/`) and copy-on-write sandbox mounts (`cow-mounts/`).
-- `artifacts/<scope>/blobs/` (`FOUNDRY_ARTIFACTS_DIR`) stores versioned
+- `artifacts/blobs/` (`FOUNDRY_ARTIFACTS_DIR`) stores versioned
   artifact files.
 - `processes/` (`FOUNDRY_PROCESSES_DIR`) holds crash-recovery spawn records.
 

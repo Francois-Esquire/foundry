@@ -240,7 +240,7 @@ export async function openSqliteModulePersistence(
         ownedAuthority?.close();
       },
     });
-    await persistence.artifacts.recover();
+    await persistence.artifacts.recover({ pruneOrphanFiles: true });
     await migrateLegacyModuleMetadata(
       persistence.artifacts,
       moduleStore,

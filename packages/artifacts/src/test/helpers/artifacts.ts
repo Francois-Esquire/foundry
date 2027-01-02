@@ -540,16 +540,22 @@ export function describeArtifacts(
         name: "Original",
         type: "text/plain",
       });
-      const originalBlob = file(contentOf(original)).blobId;
+      const originalBlob = file(contentOf(original)).blob;
+      if (originalBlob === undefined) {
+        throw new Error("Expected blob-backed file");
+      }
       const fork = await artifacts.fork({
         contentId: contentOf(original).id,
       });
-      expect(file(contentOf(fork)).blobId).toBe(originalBlob);
+      expect(file(contentOf(fork)).blob).toBe(originalBlob);
       const edited = await artifacts.write({
         artifactId: fork.id,
         changes: { put: { "file.txt": { bytes: crypto.randomUUID() } } },
       });
-      const replacement = file(edited).blobId;
+      const replacement = file(edited).blob;
+      if (replacement === undefined) {
+        throw new Error("Expected blob-backed file");
+      }
       expect(replacement).not.toBe(originalBlob);
       await artifacts.delete(original.id);
       expect(await store.getBlob(originalBlob)).toBeNull();
@@ -581,7 +587,7 @@ export function describeArtifacts(
         throw new Error("Expected one winner");
       }
       expect(first.value.id).toBe(before.id);
-      expect(file(first.value).blobId).toBe(file(before).blobId);
+      expect(file(first.value).blob).toBe(file(before).blob);
       expect(second.reason).toBeInstanceOf(StaleContentError);
     });
 

@@ -639,7 +639,7 @@ globalThis.__smokeResult = (async () => {
         "ext.txt": {
           bytes: 8,
           digest: extDigest,
-          path: "ext/blob-1",
+          file: "ext/blob-1",
         },
       },
       name: "ext-smoke",

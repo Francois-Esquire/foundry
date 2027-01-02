@@ -1,3 +1,4 @@
+import { utimes } from "node:fs/promises";
 import { join } from "node:path";
 import {
   type Artifact,
@@ -15,10 +16,13 @@ import type { ArtifactStoreWrite } from "@foundry/artifacts/store";
 import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
 import {
   type ArtifactDatabase,
+  pruneOrphanBlobFiles,
   SqliteArtifactStore,
 } from "@foundry/artifacts/store/sqlite";
 import {
   artifactBlobs,
+  artifactContentBlobs,
+  artifactContents,
   artifacts as artifactRows,
 } from "@foundry/artifacts/store/tables";
 import { INITIAL_REVISION } from "@foundry/lib/revision";
@@ -115,7 +119,7 @@ function inlineBlob(id: string, fields: Partial<Blob> = {}): Blob {
 
 function fileNode(blob: string) {
   return {
-    blobId: blobId(blob),
+    blob: blobId(blob),
     bytes: 1,
     digest: DIGEST,
     mime: null,
@@ -192,7 +196,26 @@ function textRefusals(
     ],
     [
       { putContents: [{ ...version, tree: { "a.txt": fileNode(bad("b")) } }] },
-      'putContents[0].tree["a.txt"].blobId',
+      'putContents[0].tree["a.txt"].blob',
+    ],
+    [
+      {
+        putContents: [
+          {
+            ...version,
+            tree: {
+              "ext.txt": {
+                bytes: 1,
+                digest: DIGEST,
+                file: bad("/ext/path"),
+                mime: null,
+                type: "file",
+              },
+            },
+          },
+        ],
+      },
+      'putContents[0].tree["ext.txt"].file',
     ],
     [
       { putBlobs: [{ ...inlineBlob("b"), id: blobId(bad("b")) }] },
@@ -704,7 +727,7 @@ describe("SqliteArtifactStore", () => {
     const version = contentRecord("c", "a", { tree: { f: fileNode("old") } });
     const changing = { putContents: [version] };
     change = () => {
-      Object.assign(version.tree.f ?? {}, { blobId: blobId("new") });
+      Object.assign(version.tree.f ?? {}, { blob: blobId("new") });
     };
     await store.commit(changing);
     change = () => undefined;
@@ -770,19 +793,20 @@ describe("SqliteArtifactStore", () => {
       thenUnreadable: boolean;
       unreadable: boolean;
     } = { put: undefined, thenUnreadable: false, unreadable: false };
+    const storeDatabase = files.connect(database, {
+      onQuery: (query) => {
+        if (faults.put !== undefined && query.startsWith(faults.put)) {
+          faults.put = undefined;
+          faults.unreadable = faults.thenUnreadable;
+          throw new Error("put failed");
+        }
+        if (faults.unreadable && READS_BLOBS.test(query)) {
+          throw new Error("blob table unreadable");
+        }
+      },
+    });
     const store = new SqliteArtifactStore({
-      database: files.connect(database, {
-        onQuery: (query) => {
-          if (faults.put !== undefined && query.startsWith(faults.put)) {
-            faults.put = undefined;
-            faults.unreadable = faults.thenUnreadable;
-            throw new Error("put failed");
-          }
-          if (faults.unreadable && READS_BLOBS.test(query)) {
-            throw new Error("blob table unreadable");
-          }
-        },
-      }),
+      database: storeDatabase,
       scope: "s",
     });
     const artifacts = new Artifacts({ files: blobFiles(blobs), store });
@@ -836,7 +860,10 @@ describe("SqliteArtifactStore", () => {
     faults.thenUnreadable = false;
     faults.unreadable = false;
     expect(await artifacts.get(unread), "after the read-back").toBeNull();
-    await artifacts.recover();
+    await pruneOrphanBlobFiles({
+      database: storeDatabase,
+      files: blobFiles(blobs),
+    });
     await settled("recovered");
 
     const before = await everything(store);
@@ -1002,7 +1029,7 @@ describe("SqliteArtifactStore", () => {
           "recover inside the host"
         ).rejects.toThrow(REFUSED_RECOVER);
         await expect(
-          elsewhere.recover(),
+          elsewhere.recover({ pruneOrphanFiles: true }),
           "a durable recover while the host holds the lock"
         ).rejects.toThrow(HELD);
         expect(
@@ -1019,10 +1046,10 @@ describe("SqliteArtifactStore", () => {
         await publishedFiles(blobs),
         "files after the host rolled back"
       ).toHaveLength(original.length + 1);
-      await durable.recover();
+      await pruneOrphanBlobFiles({ database, files: sharedFiles });
       expect(
         await publishedFiles(blobs),
-        "a later recover after a rollback"
+        "a later unscoped GC after a rollback"
       ).toEqual(original);
 
       await inHost("commit", rewrite);
@@ -1030,7 +1057,7 @@ describe("SqliteArtifactStore", () => {
         await publishedFiles(blobs),
         "the retired file after the host committed"
       ).toEqual(expect.arrayContaining(original));
-      await durable.recover();
+      await pruneOrphanBlobFiles({ database, files: sharedFiles });
       const after = await publishedFiles(blobs);
       expect(after, "a later recover after a commit").toHaveLength(1);
       expect(after, "the retired file reclaimed").not.toEqual(original);
@@ -1468,5 +1495,219 @@ describe("SqliteArtifactStore against another connection or process", () => {
     const entry = await artifacts.readRoot(required(landed.content).id);
     expect(decoded(entry?.blob), "the streamed bytes").toBe("first last");
     expect((await artifacts.list({})).total, "both Artifacts").toBe(2);
+  });
+
+  test("shares one flat blob directory safely across scopes and prunes orphans unscoped across the database", async () => {
+    const database = await memory.open();
+    const blobs = await scratch();
+    const sharedFiles = blobFiles(blobs);
+    const scopeA = new Artifacts({
+      files: sharedFiles,
+      store: new SqliteArtifactStore({ database, scope: "scope-a" }),
+    });
+    const scopeB = new Artifacts({
+      files: sharedFiles,
+      store: new SqliteArtifactStore({ database, scope: "scope-b" }),
+    });
+
+    const a = await scopeA.create({
+      entries: {
+        "a.txt": { bytes: "alpha" },
+        "ext.txt": { bytes: 5, digest: DIGEST, file: "/external/a.txt" },
+      },
+      name: "Alpha",
+      type: "text/plain",
+    });
+    const b = await scopeB.create({
+      entries: { "b.txt": { bytes: "beta" } },
+      name: "Beta",
+      type: "text/plain",
+    });
+    const orphanPath = await sharedFiles.publish(
+      new TextEncoder().encode("orphan")
+    );
+
+    const contentBlobRows = await database.select().from(artifactContentBlobs);
+    expect(
+      contentBlobRows,
+      "artifact_content_blobs indexes only blob-backed entries"
+    ).toHaveLength(2);
+
+    await scopeA.recover();
+    expect(
+      await publishedFiles(blobs),
+      "per-scope recover never deletes another scope's blobs"
+    ).toHaveLength(3);
+
+    await database.transaction(async (tx) => {
+      await expect(
+        pruneOrphanBlobFiles({ database: tx, files: sharedFiles }),
+        "refused inside host transaction"
+      ).rejects.toThrow(
+        "Cannot prune orphan blob files over a host transaction"
+      );
+    });
+
+    const result = await pruneOrphanBlobFiles({
+      database,
+      files: sharedFiles,
+    });
+    expect(result.pruned, "only the unreferenced orphan is pruned").toBe(1);
+    const remaining = await publishedFiles(blobs);
+    expect(remaining, "both scopes' blobs kept").toHaveLength(2);
+    expect(remaining, "orphan removed").not.toContain(orphanPath);
+    expect(
+      decoded((await scopeA.readFile(required(a.contentId), "a.txt"))?.blob),
+      "scope A blob readable"
+    ).toBe("alpha");
+    expect(
+      decoded((await scopeB.readFile(required(b.contentId), "b.txt"))?.blob),
+      "scope B blob readable"
+    ).toBe("beta");
+  });
+
+  test("pruneOrphanBlobFiles respects orphanGraceMs and serializes retention checks with SQLite write transactions", async () => {
+    const database = await files.open();
+    await database.run(sql`PRAGMA journal_mode = WAL`);
+    const blobs = await scratch();
+    const sharedFiles = blobFiles(blobs);
+
+    const freshOrphan = await sharedFiles.publish(
+      new TextEncoder().encode("fresh-orphan")
+    );
+    const staleOrphan = await sharedFiles.publish(
+      new TextEncoder().encode("stale-orphan")
+    );
+    const staleTime = new Date(Date.now() - 120_000);
+    await utimes(join(blobs, staleOrphan), staleTime, staleTime);
+
+    const writer = await files
+      .client(files.connect(database))
+      .transaction("write");
+    try {
+      await expect(
+        pruneOrphanBlobFiles({
+          database: files.connect(database),
+          files: sharedFiles,
+          orphanGraceMs: 60_000,
+        }),
+        "serializes against an active write transaction"
+      ).rejects.toThrow(LOCKED);
+    } finally {
+      writer.close();
+    }
+    expect(
+      await publishedFiles(blobs),
+      "nothing deleted while writer held lock"
+    ).toHaveLength(2);
+
+    const result = await pruneOrphanBlobFiles({
+      database,
+      files: sharedFiles,
+      orphanGraceMs: 60_000,
+    });
+    expect(result.pruned, "only stale orphan pruned").toBe(1);
+    const remaining = await publishedFiles(blobs);
+    expect(remaining, "fresh orphan protected by grace window").toEqual([
+      freshOrphan,
+    ]);
+  });
+
+  test("normalizes legacy blobId entries in SqliteArtifactStore across all content reads and retains references on write", async () => {
+    const database = await memory.open();
+    const store = new SqliteArtifactStore({ database, scope: "s" });
+    const artifacts = new Artifacts({ store });
+    const created = await artifacts.create({
+      entries: { "legacy.txt": { bytes: "hello sqlite legacy" } },
+      metadata: { messageId: "msg-1", sessionId: "sess-1" },
+      name: "Legacy Sqlite",
+      type: "text/plain",
+    });
+    const content = required(created.content);
+    await artifacts.tag(content.id, "v1");
+    const legacyEntry = content.tree["legacy.txt"];
+    if (legacyEntry?.type !== "file" || legacyEntry.blob === undefined) {
+      throw new Error("Expected blob-backed entry");
+    }
+    const legacyBlobId = legacyEntry.blob;
+
+    const legacyTreeJson = JSON.stringify({
+      "legacy.txt": {
+        blobId: legacyBlobId,
+        bytes: legacyEntry.bytes,
+        digest: legacyEntry.digest,
+        mime: legacyEntry.mime,
+        type: "file",
+      },
+    });
+    await database
+      .update(artifactContents)
+      .set({ tree: sql`${legacyTreeJson}` })
+      .where(eq(artifactContents.id, content.id));
+
+    const expectedEntry = {
+      blob: legacyBlobId,
+      bytes: legacyEntry.bytes,
+      digest: legacyEntry.digest,
+      mime: legacyEntry.mime,
+      type: "file",
+    };
+    const byId = required(await store.getContent(content.id));
+    expect(byId.tree["legacy.txt"], "getContent normalized").toEqual(
+      expectedEntry
+    );
+    expect(
+      Object.hasOwn(byId.tree["legacy.txt"] as object, "blobId"),
+      "blobId removed"
+    ).toBe(false);
+    expect(
+      (await store.getContentByTag(created.id, "v1"))?.tree["legacy.txt"],
+      "getContentByTag normalized"
+    ).toEqual(expectedEntry);
+    expect(
+      (
+        await store.getContentByLookup(created.id, {
+          messageId: "msg-1",
+          sessionId: "sess-1",
+        })
+      )?.tree["legacy.txt"],
+      "getContentByLookup normalized"
+    ).toEqual(expectedEntry);
+    expect(
+      (await store.listContents(created.id))[0]?.tree["legacy.txt"],
+      "listContents normalized"
+    ).toEqual(expectedEntry);
+    expect(
+      (await store.listContentsPage({ artifactId: created.id })).items[0]?.tree[
+        "legacy.txt"
+      ],
+      "listContentsPage normalized"
+    ).toEqual(expectedEntry);
+
+    expect(
+      decoded((await artifacts.readFile(content.id, "legacy.txt"))?.blob),
+      "reads legacy blobId entry through Artifacts"
+    ).toBe("hello sqlite legacy");
+
+    await artifacts.write({
+      artifactId: created.id,
+      changes: { put: { "next.txt": { bytes: "next" } } },
+    });
+    const contentBlobRows = await database
+      .select()
+      .from(artifactContentBlobs)
+      .where(eq(artifactContentBlobs.contentId, content.id));
+    expect(
+      contentBlobRows.map((row) => row.blobId),
+      "artifact_content_blobs retains legacy blob reference"
+    ).toContain(legacyBlobId);
+    expect(
+      await store.findReferences(legacyBlobId),
+      "findReferences retains legacy blob"
+    ).toEqual({ blobIds: [], contentIds: [content.id] });
+    expect(
+      decoded((await artifacts.readFile(content.id, "legacy.txt"))?.blob),
+      "legacy file remains readable after write"
+    ).toBe("hello sqlite legacy");
   });
 });

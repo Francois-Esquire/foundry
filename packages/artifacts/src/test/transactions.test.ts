@@ -133,10 +133,18 @@ function node(content: Content | null | undefined, path: string): StoredFile {
 
 async function body(source: AsyncIterable<Uint8Array>): Promise<string> {
   const parts: Uint8Array[] = [];
+  let length = 0;
   for await (const part of source) {
     parts.push(part);
+    length += part.byteLength;
   }
-  return decode(new Uint8Array(await new Blob(parts).arrayBuffer()));
+  const merged = new Uint8Array(length);
+  let offset = 0;
+  for (const part of parts) {
+    merged.set(part, offset);
+    offset += part.byteLength;
+  }
+  return decode(merged);
 }
 
 function objectStorage(urlBase?: string) {
@@ -332,19 +340,37 @@ describe("a transaction that reads what it has changed", () => {
 });
 
 describe("a cloud host", () => {
-  it("attaches objects it uploaded itself, redirects reads, bounds reads and prunes orphans", async () => {
+  it("references external files without blobs, redirects reads, bounds reads and prunes orphans explicitly", async () => {
     const { files, objects } = objectStorage("https://cdn.example.test");
+    const externalObjects = new Map<string, Uint8Array>();
+    const makeFileReader = (urlBase: string) => ({
+      async *read(
+        file: string,
+        range?: { readonly end?: number; readonly start: number }
+      ) {
+        const bytes = externalObjects.get(file);
+        if (bytes !== undefined) {
+          const start = range?.start ?? 0;
+          const end = range?.end ?? bytes.byteLength;
+          yield await Promise.resolve(bytes.slice(start, end));
+        }
+      },
+      url: (file: string, options?: { readonly contentType?: string }) =>
+        Promise.resolve(`${urlBase}/${file}?type=${options?.contentType}`),
+    });
+    const fileReader = makeFileReader("https://cdn.example.test");
     const store = new MemoryArtifactStore();
     const now = Date.parse("2026-10-15T12:00:00Z");
     const artifacts = new Artifacts({
       clock: () => now,
+      fileReader,
       files,
       id: counter("cloud-"),
       maxReadBytes: 8,
       store,
     });
     const uploaded = new TextEncoder().encode("uploaded by the host");
-    objects.set("uploads/one", { bytes: uploaded, modifiedAt: new Date(now) });
+    externalObjects.set("uploads/one", uploaded);
     const digest = Array.from(
       new Uint8Array(await crypto.subtle.digest("SHA-256", uploaded)),
       (byte) => byte.toString(16).padStart(2, "0")
@@ -352,8 +378,8 @@ describe("a cloud host", () => {
     const external = {
       bytes: uploaded.byteLength,
       digest,
+      file: "uploads/one",
       mime: "text/plain",
-      path: "uploads/one",
     };
     const { effects, value: video } = await runArtifactTransaction(
       store,
@@ -363,24 +389,21 @@ describe("a cloud host", () => {
           name: "Upload",
           type: "text/plain",
         }),
-      { clock: () => now, files, id: counter("tx-") }
+      { clock: () => now, fileReader, files, id: counter("tx-") }
     );
     expect(video.id, "ids from the host").toBe("tx-0001");
     expect(effects.published.size, "nothing published by the substrate").toBe(
       0
     );
-    expect(node(video.content, "a.txt").blobId, "one object, one blob").toBe(
-      node(video.content, "b.txt").blobId
+    expect(await store.listBlobs(), "no blob row for external files").toEqual(
+      []
     );
-    const again = await artifacts.create({
-      entries: { "c.txt": { ...external, path: "uploads/copy" } },
-      name: "Same bytes elsewhere",
-      type: "text/plain",
-    });
-    expect(
-      node(again.content, "c.txt").blobId,
-      "same digest reuses the blob"
-    ).toBe(node(video.content, "a.txt").blobId);
+    expect(node(video.content, "a.txt").file, "locator stored on tree").toBe(
+      "uploads/one"
+    );
+    expect(node(video.content, "b.txt").file, "same locator on sibling").toBe(
+      "uploads/one"
+    );
     const content = required(video.content);
     await expect(
       artifacts.readFile(content.id, "a.txt"),
@@ -408,6 +431,7 @@ describe("a cloud host", () => {
       "private, no-store",
     ]);
     const local = new Artifacts({
+      fileReader: makeFileReader("file:///etc"),
       files: objectStorage("file:///etc").files,
       store,
     });
@@ -419,20 +443,11 @@ describe("a cloud host", () => {
       [served.status, served.headers.get("Location")],
       "no redirect to a non-http url"
     ).toEqual([206, null]);
-    await expect(
-      runArtifactTransaction(store, (operations) =>
-        operations.create({
-          entries: { "x.txt": { ...external, digest: "f".repeat(64) } },
-          name: "Clash",
-          type: "text/plain",
-        })
-      ),
-      "path owned by another blob"
-    ).rejects.toThrow("already belongs to another blob");
     const badExternal = await Promise.all(
       [
-        { ...external, path: "../escape" },
-        { ...external, path: " padded" },
+        { ...external, file: "" },
+        { ...external, file: "   " },
+        { ...external, file: "a\0b" },
         { ...external, digest: "NOT-HEX" },
         { ...external, bytes: -1 },
       ].map((entry) =>
@@ -448,7 +463,15 @@ describe("a cloud host", () => {
     expect(
       badExternal.map((error) => error instanceof InvalidArtifactInputError),
       "bad external inputs"
-    ).toEqual([true, true, true, true]);
+    ).toEqual([true, true, true, true, true]);
+    await expect(
+      new Artifacts({ store }).create({
+        entries: { "x.txt": { file: "uploads/one" } },
+        name: "No reader",
+        type: "text/plain",
+      }),
+      "omitted bytes/digest without fileReader refused"
+    ).rejects.toBeInstanceOf(InvalidArtifactInputError);
 
     const page = await artifacts.create({
       entries: { "page.html": { bytes: "<b>a</b>", mime: "text/html" } },
@@ -457,7 +480,6 @@ describe("a cloud host", () => {
     });
     expect([...objects.keys()].sort(), "bytes published as an object").toEqual([
       "object-1",
-      "uploads/one",
     ]);
     expect(
       decode(
@@ -477,23 +499,31 @@ describe("a cloud host", () => {
       bytes: uploaded,
       modifiedAt: new Date(now + 60_000),
     });
-    await artifacts.recover({ orphanGraceMs: 60_000 });
+    await artifacts.recover();
+    expect(
+      [...objects.keys()].sort(),
+      "default recover does not prune blob files"
+    ).toEqual(["object-1", "orphan-future", "orphan-old", "orphan-recent"]);
+    await artifacts.recover({ orphanGraceMs: 60_000, pruneOrphanFiles: true });
     expect([...objects.keys()].sort(), "pruned past the grace").toEqual([
       "object-1",
       "orphan-future",
       "orphan-recent",
-      "uploads/one",
     ]);
-    await artifacts.recover();
+    await artifacts.recover({ pruneOrphanFiles: true });
     expect([...objects.keys()].sort(), "pruned without grace").toEqual([
       "object-1",
       "orphan-future",
-      "uploads/one",
     ]);
     await artifacts.delete(page.id);
     expect(objects.has("object-1"), "object removed with its artifact").toBe(
       false
     );
+    await artifacts.delete(video.id);
+    expect(
+      externalObjects.has("uploads/one"),
+      "external file never removed on artifact delete"
+    ).toBe(true);
   });
 });
 
@@ -897,7 +927,7 @@ describe("a store that offers only what every store must", () => {
     const first = required(one.contentId);
     await artifacts.tag(first, "v1");
     const stored = required(
-      await base.getBlob(node(one.content, "a.txt").blobId)
+      await base.getBlob(required(node(one.content, "a.txt").blob))
     );
     const attached = await artifacts.write({
       artifactId: two.id,
@@ -906,14 +936,13 @@ describe("a store that offers only what every store must", () => {
           "c.txt": {
             bytes: stored.byteLength,
             digest: stored.digest,
-            path: required(stored.path),
           },
         },
       },
     });
     expect(
-      node(attached, "c.txt").blobId,
-      "attached by path without getBlobByPath"
+      node(attached, "c.txt").blob,
+      "referenced by digest without optional store methods"
     ).toBe(stored.id);
     expect(
       [
@@ -947,7 +976,7 @@ describe("a store that offers only what every store must", () => {
       bytes: new Uint8Array(1),
       modifiedAt: new Date(0),
     });
-    await artifacts.recover();
+    await artifacts.recover({ pruneOrphanFiles: true });
     expect(objects.has("orphan"), "orphan pruned by scan").toBe(false);
     expect(
       decode((await artifacts.readFile(attached.id, "c.txt"))?.blob),
@@ -1031,7 +1060,7 @@ describe("reliability regressions", () => {
     await new Artifacts({
       files: nonTxFiles,
       store: nonTransactionalStore,
-    }).recover();
+    }).recover({ pruneOrphanFiles: true });
     expect(nonTxObjects.size, "recover() prunes the deferred orphan file").toBe(
       0
     );
@@ -1264,7 +1293,7 @@ describe("reliability regressions", () => {
     const external = {
       bytes: payload.byteLength,
       digest,
-      path: "uploads/reused",
+      file: "uploads/reused",
     };
     const holder = await withBinding.create({
       entries: { "a.txt": external },
@@ -1285,7 +1314,7 @@ describe("reliability regressions", () => {
     await withBinding.delete(holder.id);
     expect(
       objects.has("uploads/reused"),
-      "binding re-attaching retired external path keeps its backing file"
+      "deleting a file-backed entry never deletes its external file"
     ).toBe(true);
   });
 
@@ -1307,7 +1336,31 @@ describe("reliability regressions", () => {
 
   it("rejects invalid readFileRange bounds and tampered external blob digests", async () => {
     const { files, objects } = objectStorage();
-    const artifacts = new Artifacts({ files });
+    const fileReader = {
+      async *read(
+        locator: string,
+        slice?: { readonly end?: number; readonly start?: number }
+      ) {
+        const entry = objects.get(locator);
+        if (entry === undefined) {
+          throw new Error(`Missing external file ${locator}`);
+        }
+        yield await Promise.resolve(
+          entry.bytes.slice(
+            slice?.start ?? 0,
+            slice?.end ?? entry.bytes.byteLength
+          )
+        );
+      },
+      stat(locator: string) {
+        const entry = objects.get(locator);
+        if (entry === undefined) {
+          return Promise.reject(new Error(`Missing external file ${locator}`));
+        }
+        return Promise.resolve({ bytes: entry.bytes.byteLength });
+      },
+    };
+    const artifacts = new Artifacts({ fileReader, files });
     const good = new TextEncoder().encode("0123456789");
     const goodDigest = Array.from(
       new Uint8Array(await crypto.subtle.digest("SHA-256", good)),
@@ -1328,12 +1381,12 @@ describe("reliability regressions", () => {
         "good.txt": {
           bytes: good.byteLength,
           digest: goodDigest,
-          path: "uploads/good",
+          file: "uploads/good",
         },
         "tampered.txt": {
           bytes: tamperedExpected.byteLength,
           digest: tamperedExpectedDigest,
-          path: "uploads/tampered",
+          file: "uploads/tampered",
         },
       },
       name: "Bounds and Digest",
@@ -1360,21 +1413,21 @@ describe("reliability regressions", () => {
 
     expect(
       decode((await artifacts.readFile(contentId, "good.txt"))?.blob),
-      "matching external blob digest succeeds"
+      "matching external file digest succeeds"
     ).toBe("0123456789");
 
     await expect(
       artifacts.readFile(contentId, "tampered.txt"),
-      "readFile rejects tampered external blob"
-    ).rejects.toThrow("Blob digest mismatch");
+      "readFile rejects tampered external file"
+    ).rejects.toThrow("File digest mismatch");
 
     const range = required(
       await artifacts.readFileRange(contentId, "tampered.txt", { start: 0 })
     );
     await expect(
       body(range.body),
-      "full readFileRange rejects tampered external blob"
-    ).rejects.toThrow("Blob digest mismatch");
+      "full readFileRange rejects tampered external file"
+    ).rejects.toThrow("File digest mismatch");
 
     await expect(
       artifacts.transaction(async (ops) => {

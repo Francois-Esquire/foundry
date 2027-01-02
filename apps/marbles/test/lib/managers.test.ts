@@ -467,6 +467,30 @@ describe("artifacts", () => {
     const versions = (await artifacts.listContents(site)).map((row) => row.id);
     expect([...versions].sort()).toEqual([first.id, second.id].sort());
     expect((await artifacts.getContent(first.id))?.id).toBe(first.id);
+
+    const existing = first.tree["about.html"];
+    if (existing?.type !== "file") {
+      throw new Error("expected stored file entry");
+    }
+    const reused = await manager.write(site, {
+      "copy.html": {
+        bytes: existing.bytes,
+        digest: existing.digest,
+        file: undefined,
+      } as never,
+    });
+    expect(
+      new TextDecoder().decode(
+        (await manager.readFile(reused.id, "copy.html"))?.blob
+      ),
+      "managed reference with explicit file: undefined is accepted"
+    ).toBe("<p>about</p>");
+    await expect(
+      manager.write(site, {
+        "leak.txt": { file: "/etc/passwd" } as never,
+      }),
+      "external file reference is rejected from step code"
+    ).rejects.toThrow("external file references are not accepted");
   });
 });
 

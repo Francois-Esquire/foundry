@@ -326,6 +326,7 @@ export async function startComposedArtifactModule(
 export async function createBoundArtifactHarness(
   dir: string,
   options: {
+    readonly allowedFileRoots?: readonly string[];
     readonly artifacts?: ArtifactSubstrate;
     readonly execution?: WorksExecution;
     readonly limits?:
@@ -369,6 +370,9 @@ export async function createBoundArtifactHarness(
   };
 
   const capabilities = artifactCapabilities({
+    ...(options.allowedFileRoots === undefined
+      ? {}
+      : { allowedFileRoots: options.allowedFileRoots }),
     artifacts: userArtifacts,
     bindings,
     execution,

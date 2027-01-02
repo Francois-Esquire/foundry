@@ -1,7 +1,15 @@
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { Artifacts } from "@foundry/artifacts";
+import { Artifacts, InvalidArtifactInputError } from "@foundry/artifacts";
 import { MemoryArtifactStore } from "@foundry/artifacts/store/memory";
 import {
   artifactBlobChunks,
@@ -172,17 +180,27 @@ describe("Works artifacts management", () => {
         );
       }
 
-      const orphanName = "00000000-0000-4000-8000-000000000001";
-      const orphan = path.join(blobDirectory, orphanName);
-      await writeFile(orphan, "stale");
+      const staleOrphanName = "00000000-0000-4000-8000-000000000001";
+      const freshOrphanName = "00000000-0000-4000-8000-000000000002";
+      const staleOrphan = path.join(blobDirectory, staleOrphanName);
+      const freshOrphan = path.join(blobDirectory, freshOrphanName);
+      await writeFile(staleOrphan, "stale");
+      await writeFile(freshOrphan, "fresh");
+      const staleTime = new Date(Date.now() - 120_000);
+      await utimes(staleOrphan, staleTime, staleTime);
       await openWorksArtifacts({
         blobDirectory,
         database: authority.database,
       });
       const remaining = await readdir(blobDirectory);
-      expect(remaining, "orphan blob pruned by startup recover").not.toContain(
-        orphanName
-      );
+      expect(
+        remaining,
+        "stale orphan blob pruned by startup recover"
+      ).not.toContain(staleOrphanName);
+      expect(
+        remaining,
+        "fresh orphan blob preserved within startup grace window"
+      ).toContain(freshOrphanName);
     } finally {
       authority.close();
     }
@@ -310,5 +328,109 @@ describe("Works artifacts management", () => {
     controller.abort();
     const closed = await stream.next();
     expect(closed.done, "aborted stream terminates cleanly").toBe(true);
+  });
+
+  it("confines file-backed Artifact entries to allowedFileRoots and denies arbitrary host paths and symlink escapes", async () => {
+    const dir = await tempDirectory();
+    const allowedRoot = path.join(dir, "workspace");
+    const outsideDir = path.join(dir, "outside");
+    await mkdir(allowedRoot, { recursive: true });
+    await mkdir(outsideDir, { recursive: true });
+    const insideFile = path.join(allowedRoot, "allowed.md");
+    const outsideFile = path.join(outsideDir, "secret.txt");
+    const escapingLink = path.join(allowedRoot, "escape.md");
+    await writeFile(insideFile, "# Inside workspace\n");
+    await writeFile(outsideFile, "outside secret");
+    await symlink(outsideFile, escapingLink);
+
+    const authority = await openWorksAuthorization(
+      path.join(dir, "confinement.sqlite")
+    );
+    try {
+      const confined = await openWorksArtifacts({
+        allowedFileRoots: [allowedRoot],
+        blobDirectory: path.join(dir, "blobs"),
+        database: authority.database,
+      });
+
+      const created = await confined.create({
+        entries: {
+          "allowed.md": { file: insideFile, mime: "text/markdown" },
+        },
+        name: "Confined Doc",
+        type: "text/markdown",
+      });
+      const readInside = await confined.readFile(
+        created.contentId as never,
+        "allowed.md"
+      );
+      expect(
+        new TextDecoder().decode(readInside?.blob),
+        "file inside allowedFileRoots reads back"
+      ).toBe("# Inside workspace\n");
+
+      const ranged = await confined.readFileRange(
+        created.contentId as never,
+        "allowed.md",
+        { end: 8, start: 2 }
+      );
+      const rangedChunks: Uint8Array[] = [];
+      for await (const chunk of ranged?.body ?? []) {
+        rangedChunks.push(chunk);
+      }
+      expect(
+        new TextDecoder().decode(Buffer.concat(rangedChunks)),
+        "ranged read inside allowedFileRoots reads back"
+      ).toBe("Inside");
+
+      await rm(insideFile);
+      await symlink(outsideFile, insideFile);
+      await expect(
+        confined.readFile(created.contentId as never, "allowed.md"),
+        "blocks read when previously allowed file is swapped for an escaping symlink"
+      ).rejects.toBeInstanceOf(InvalidArtifactInputError);
+      await rm(insideFile);
+      await writeFile(insideFile, "# Inside workspace\n");
+
+      for (const forbidden of [
+        "/etc/passwd",
+        outsideFile,
+        path.join(allowedRoot, "..", "outside", "secret.txt"),
+        escapingLink,
+      ]) {
+        await expect(
+          confined.create({
+            entries: {
+              "leak.txt": {
+                bytes: 14,
+                digest: "0".repeat(64),
+                file: forbidden,
+              },
+            },
+            name: "Leak",
+            type: "text/plain",
+          }),
+          `rejects write targeting ${forbidden}`
+        ).rejects.toBeInstanceOf(InvalidArtifactInputError);
+      }
+
+      const defaultDenied = await openWorksArtifacts({
+        blobDirectory: path.join(dir, "blobs-default"),
+        database: authority.database,
+        scope: "works-default-denied",
+      });
+      await expect(
+        defaultDenied.create({
+          entries: {
+            "allowed.md": { file: insideFile, mime: "text/markdown" },
+          },
+          name: "Denied By Default",
+          type: "text/markdown",
+        }),
+        "denies file-backed entries when allowedFileRoots is omitted"
+      ).rejects.toBeInstanceOf(InvalidArtifactInputError);
+    } finally {
+      authority.close();
+    }
   });
 });

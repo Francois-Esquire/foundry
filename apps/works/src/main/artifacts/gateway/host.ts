@@ -20,6 +20,7 @@ import {
   ModuleGatewayError,
   type ModulePrincipal,
 } from "@foundry/modules/gateway";
+import { isConfinedFilePath } from "~/main/artifacts/confinement";
 import type { WorksExecution } from "~/main/execution/contract";
 import { authorizeRuntimePermit } from "~/main/gateway/authority";
 import { denied } from "~/main/gateway/provider-kit";
@@ -66,6 +67,7 @@ export interface ArtifactBindingResolver {
 }
 
 export interface ArtifactCapabilityHost {
+  readonly allowedFileRoots?: readonly string[];
   readonly artifacts: Pick<
     ArtifactSubstrate,
     | "create"
@@ -130,6 +132,23 @@ export function entryOf(
   return node?.type === "file"
     ? { bytes: node.bytes, digest: node.digest, mime: node.mime, path }
     : null;
+}
+
+export async function assertGatewayEntryAllowed(
+  content: Pick<Content, "state" | "tree"> | null | undefined,
+  path: string,
+  allowedFileRoots: readonly string[] | undefined
+): Promise<void> {
+  const node =
+    content && isUsableContent(content) && Object.hasOwn(content.tree, path)
+      ? content.tree[path]
+      : undefined;
+  if (node?.type !== "file" || node.file === undefined) {
+    return;
+  }
+  if (!(await isConfinedFilePath(node.file, allowedFileRoots))) {
+    throw denied("This file is outside the allowed workspace boundary");
+  }
 }
 
 export async function loadUserArtifact(
@@ -302,7 +321,10 @@ async function loadBindingContent(
 }
 
 export async function resolveBinding(
-  host: Pick<ArtifactCapabilityHost, "artifacts" | "bindings" | "modules">,
+  host: Pick<
+    ArtifactCapabilityHost,
+    "allowedFileRoots" | "artifacts" | "bindings" | "modules"
+  >,
   principal: ModulePrincipal,
   claimId: string,
   bindingId: string,
@@ -375,6 +397,11 @@ export async function resolveBinding(
       }
     );
     activeBinding = loaded.binding;
+    await assertGatewayEntryAllowed(
+      loaded.content,
+      activeBinding.entry,
+      host.allowedFileRoots
+    );
     return {
       artifact,
       binding: activeBinding,
@@ -401,7 +428,7 @@ export async function resolveBinding(
 async function resolveScopedTarget(
   host: Pick<
     ArtifactCapabilityHost,
-    "artifacts" | "moduleArtifacts" | "modules"
+    "allowedFileRoots" | "artifacts" | "moduleArtifacts" | "modules"
   >,
   principal: ModulePrincipal,
   claimId: string,
@@ -421,6 +448,11 @@ async function resolveScopedTarget(
     if (!(artifact?.contentId && entry)) {
       throw denied("This Artifact is not available to this app");
     }
+    await assertGatewayEntryAllowed(
+      artifact.content,
+      entry.path,
+      host.allowedFileRoots
+    );
     const isActive = () => !scope.permit.signal.aborted;
     return {
       artifactId: artifact.id,
@@ -448,7 +480,11 @@ async function resolveScopedTarget(
 export async function resolveTarget(
   host: Pick<
     ArtifactCapabilityHost,
-    "artifacts" | "bindings" | "moduleArtifacts" | "modules"
+    | "allowedFileRoots"
+    | "artifacts"
+    | "bindings"
+    | "moduleArtifacts"
+    | "modules"
   >,
   principal: ModulePrincipal,
   invocationId: string,

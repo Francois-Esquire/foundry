@@ -121,10 +121,18 @@ async function* stream(...parts: readonly string[]) {
 
 async function body(source: AsyncIterable<Uint8Array>): Promise<string> {
   const parts: Uint8Array[] = [];
+  let length = 0;
   for await (const part of source) {
     parts.push(part);
+    length += part.byteLength;
   }
-  return decode(new Uint8Array(await new Blob(parts).arrayBuffer()));
+  const merged = new Uint8Array(length);
+  let offset = 0;
+  for (const part of parts) {
+    merged.set(part, offset);
+    offset += part.byteLength;
+  }
+  return decode(merged);
 }
 
 describe.each(adapters)("a studio's Artifacts on %s", (_, open) => {
@@ -199,9 +207,9 @@ describe.each(adapters)("a studio's Artifacts on %s", (_, open) => {
       type: "text/markdown",
     });
     expect(
-      node(echo.content, "copy.md").blobId,
+      node(echo.content, "copy.md").blob,
       "same bytes, streamed or whole, share one blob"
-    ).toBe(node(notes.content, "draft.md").blobId);
+    ).toBe(node(notes.content, "draft.md").blob);
     const empty = await artifacts.create({ name: "Empty", type: "files" });
     expect(empty.content, "empty artifact has no content").toBeNull();
     const report = await artifacts.create({
@@ -373,12 +381,13 @@ describe.each(adapters)("a studio's Artifacts on %s", (_, open) => {
     ).toBeNull();
 
     const logo = node(page.content, "assets/logo.png");
+    const logoBlob = required(logo.blob);
     const reworked = await artifacts.write({
       artifactId: page.id,
       changes: {
         put: {
           "about.html": { bytes: "<p>About</p>", mime: "text/html" },
-          "assets/copy.png": { blobId: logo.blobId, mime: "image/png" },
+          "assets/copy.png": { blobId: logoBlob, mime: "image/png" },
           "assets/digest.png": { bytes: logo.bytes, digest: logo.digest },
           "index.html": { bytes: "<h1>Hello again</h1>", mime: "text/html" },
         },
@@ -406,15 +415,15 @@ describe.each(adapters)("a studio's Artifacts on %s", (_, open) => {
     ]);
     expect(
       [
-        node(reworked, "assets/copy.png").blobId,
-        node(reworked, "assets/digest.png").blobId,
+        node(reworked, "assets/copy.png").blob,
+        node(reworked, "assets/digest.png").blob,
       ],
       "referenced by id and digest"
-    ).toEqual([logo.blobId, logo.blobId]);
+    ).toEqual([logoBlob, logoBlob]);
     expect(
-      node(reworked, "index.html").blobId,
+      node(reworked, "index.html").blob,
       "owned blob rewritten in place"
-    ).toBe(node(page.content, "index.html").blobId);
+    ).toBe(node(page.content, "index.html").blob);
     expect(reworked.metadata, "metadata patched").toMatchObject({
       entry: "index.html",
       label: "rework",
@@ -486,9 +495,9 @@ describe.each(adapters)("a studio's Artifacts on %s", (_, open) => {
       thumbnail: "assets/logo.png",
     });
     expect(
-      node(revised, "assets/logo.png").blobId,
+      node(revised, "assets/logo.png").blob,
       "unchanged files shared with the source"
-    ).toBe(logo.blobId);
+    ).toBe(logoBlob);
     expect((await artifacts.get(page.id))?.contentId, "revision selected").toBe(
       revised.id
     );
@@ -554,9 +563,9 @@ describe.each(adapters)("a studio's Artifacts on %s", (_, open) => {
       changes: { put: { "draft.md": { bytes: "forked" } } },
     });
     expect(
-      node(forkEdit, "draft.md").blobId,
+      node(forkEdit, "draft.md").blob,
       "shared blob not rewritten"
-    ).not.toBe(node(notes.content, "draft.md").blobId);
+    ).not.toBe(node(notes.content, "draft.md").blob);
     expect(
       decode(
         (await artifacts.readFile(required(notes.contentId), "draft.md"))?.blob
@@ -1084,5 +1093,199 @@ describe.each([
         "transaction status filter includes stored and pending archived items"
       ).toEqual([archivedOne.id, archivedTwo.id, pendingArchived.id]);
     });
+  });
+});
+
+describe.each(adapters)("hybrid file-backed ContentTree on %s", (_, open) => {
+  it("stores external file pointers without creating blobs, reads ranges and URLs, and never deletes external files", async () => {
+    const { blobs, files, store } = await open();
+    const external = new Map<string, Uint8Array>([
+      ["/workspace/notes.md", new TextEncoder().encode("# External notes\n")],
+      ["s3://bucket/video.mp4", new TextEncoder().encode("0123456789")],
+    ]);
+    const fileReader = {
+      async *read(
+        locator: string,
+        range?: { readonly end?: number; readonly start: number }
+      ) {
+        const bytes = external.get(locator);
+        if (bytes === undefined) {
+          throw new Error(`Missing external file: ${locator}`);
+        }
+        const start = range?.start ?? 0;
+        const end = range?.end ?? bytes.byteLength;
+        yield await Promise.resolve(bytes.slice(start, end));
+      },
+      stat(locator: string) {
+        const bytes = external.get(locator);
+        if (bytes === undefined) {
+          return Promise.reject(new Error(`Missing external file: ${locator}`));
+        }
+        return Promise.resolve({ bytes: bytes.byteLength });
+      },
+      url(locator: string, options?: { readonly contentType?: string }) {
+        return Promise.resolve(
+          locator.startsWith("s3://")
+            ? `https://cdn.example.test/${locator.slice(5)}?type=${options?.contentType}`
+            : null
+        );
+      },
+    };
+    const artifacts = new Artifacts({
+      fileReader,
+      ...(files ? { files } : {}),
+      store,
+    });
+
+    const hybrid = await artifacts.create({
+      entries: {
+        "inline.txt": { bytes: "managed blob", mime: "text/plain" },
+        "notes.md": { file: "/workspace/notes.md", mime: "text/markdown" },
+        "video.mp4": { file: "s3://bucket/video.mp4", mime: "video/mp4" },
+      },
+      metadata: { entry: "notes.md" },
+      name: "Hybrid",
+      type: "text/markdown",
+    });
+
+    const content = required(hybrid.content);
+    const notesNode = node(content, "notes.md");
+    const inlineNode = node(content, "inline.txt");
+    expect(notesNode.file, "file locator stored on ContentTree").toBe(
+      "/workspace/notes.md"
+    );
+    expect("blob" in notesNode, "no blob key on file-backed entry").toBe(false);
+    expect(notesNode.bytes, "bytes pre-populated via fileReader").toBe(17);
+    expect(inlineNode.blob, "blob-backed entry has blob id").toBeDefined();
+    expect("file" in inlineNode, "no file key on blob-backed entry").toBe(
+      false
+    );
+
+    expect(
+      await store.listBlobs(),
+      "only managed blob-backed file creates an artifact_blobs row"
+    ).toHaveLength(1);
+    if (blobs !== undefined) {
+      expect(
+        await publishedFiles(blobs),
+        "external file bytes are never copied into blobs/"
+      ).toHaveLength(1);
+    }
+
+    expect(
+      decode((await artifacts.readRoot(content.id))?.blob),
+      "readRoot reads external file via fileReader"
+    ).toBe("# External notes\n");
+    const slice = required(
+      await artifacts.readFileRange(content.id, "video.mp4", {
+        end: 7,
+        start: 2,
+      })
+    );
+    expect(
+      await body(slice.body),
+      "readFileRange reads external file range"
+    ).toBe("23456");
+    expect(
+      await artifacts.resolveFileUrl(content.id, "video.mp4"),
+      "resolveFileUrl delegates to fileReader.url"
+    ).toBe("https://cdn.example.test/bucket/video.mp4?type=video/mp4");
+
+    const frozen = await artifacts.freeze(content.id);
+    expect(frozen.state, "frozen as-is").toBe("frozen");
+    expect(
+      node(frozen, "notes.md").file,
+      "freeze keeps external file reference without copying to blob"
+    ).toBe("/workspace/notes.md");
+    expect(
+      await store.listBlobs(),
+      "freeze creates zero new blobs"
+    ).toHaveLength(1);
+
+    await artifacts.delete(hybrid.id);
+    expect(await store.listBlobs(), "managed blob reclaimed").toEqual([]);
+    expect(
+      external.has("/workspace/notes.md") &&
+        external.has("s3://bucket/video.mp4"),
+      "delete never touches external files"
+    ).toBe(true);
+  });
+
+  it("validates full reads of 0-byte external files while keeping empty subranges empty", async () => {
+    const { files, store } = await open();
+    const external = new Map<string, Uint8Array>([
+      ["/workspace/empty.txt", new Uint8Array()],
+      ["/workspace/nonempty.txt", new TextEncoder().encode("abcdef")],
+    ]);
+    const fileReader = {
+      async *read(
+        locator: string,
+        range?: { readonly end?: number; readonly start: number }
+      ) {
+        const bytes = external.get(locator);
+        if (bytes === undefined) {
+          throw new Error(`Missing external file: ${locator}`);
+        }
+        const start = range?.start ?? 0;
+        const end = range?.end ?? bytes.byteLength;
+        if (start < end) {
+          yield await Promise.resolve(bytes.slice(start, end));
+        }
+      },
+      stat(locator: string) {
+        const bytes = external.get(locator);
+        if (bytes === undefined) {
+          return Promise.reject(new Error(`Missing external file: ${locator}`));
+        }
+        return Promise.resolve({ bytes: bytes.byteLength });
+      },
+    };
+    const artifacts = new Artifacts({
+      fileReader,
+      ...(files ? { files } : {}),
+      store,
+    });
+
+    const zeroByte = await artifacts.create({
+      entries: {
+        "bad-empty.txt": {
+          bytes: 0,
+          digest: "0".repeat(64),
+          file: "/workspace/empty.txt",
+        },
+        "empty.txt": { file: "/workspace/empty.txt", mime: "text/plain" },
+        "nonempty.txt": { file: "/workspace/nonempty.txt", mime: "text/plain" },
+      },
+      name: "Zero Byte",
+      type: "text/plain",
+    });
+    const content = required(zeroByte.content);
+
+    expect(
+      (await artifacts.readFile(content.id, "empty.txt"))?.blob.byteLength,
+      "valid 0-byte external file reads empty"
+    ).toBe(0);
+
+    const emptySubrange = required(
+      await artifacts.readFileRange(content.id, "nonempty.txt", {
+        end: 2,
+        start: 2,
+      })
+    );
+    expect(
+      await body(emptySubrange.body),
+      "empty subrange on non-empty file returns empty"
+    ).toBe("");
+
+    await expect(
+      artifacts.readFile(content.id, "bad-empty.txt"),
+      "0-byte external file with wrong digest rejects"
+    ).rejects.toThrow("File digest mismatch");
+
+    external.delete("/workspace/empty.txt");
+    await expect(
+      artifacts.readFile(content.id, "empty.txt"),
+      "deleted 0-byte external file fails to read"
+    ).rejects.toThrow("Missing external file");
   });
 });
