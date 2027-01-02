@@ -96,10 +96,12 @@ async function writeTemporaryAtomic(
   temporary: string,
   contents: string | Uint8Array | AsyncIterable<Uint8Array>,
   fsync: boolean,
-  mode: number | undefined
-): Promise<boolean> {
+  mode: number | undefined,
+  onCreated: () => void
+): Promise<void> {
   if (isAsyncIterableBytes(contents) || fsync || mode !== undefined) {
     const file = await open(temporary, "wx", mode ?? DEFAULT_FILE_MODE);
+    onCreated();
     try {
       if (isAsyncIterableBytes(contents)) {
         for await (const chunk of contents) {
@@ -117,10 +119,17 @@ async function writeTemporaryAtomic(
     } finally {
       await file.close();
     }
-    return true;
+    return;
   }
-  await writeFile(temporary, contents, { flag: "wx" });
-  return true;
+  try {
+    await writeFile(temporary, contents, { flag: "wx" });
+    onCreated();
+  } catch (error) {
+    if (!hasErrorCode(error, "EEXIST")) {
+      onCreated();
+    }
+    throw error;
+  }
 }
 
 export async function writeFileAtomic(
@@ -142,18 +151,15 @@ export async function writeFileAtomic(
     });
   }
   const temporary = temporaryPath ?? temporaryBeside(path);
-  let cleanup = false;
+  let owned = false;
   try {
-    cleanup = await writeTemporaryAtomic(temporary, contents, fsync, mode);
+    await writeTemporaryAtomic(temporary, contents, fsync, mode, () => {
+      owned = true;
+    });
     await rename(temporary, path);
-    cleanup = false;
-  } catch (error) {
-    if (!hasErrorCode(error, "EEXIST")) {
-      cleanup = true;
-    }
-    throw error;
+    owned = false;
   } finally {
-    if (cleanup) {
+    if (owned) {
       await rm(temporary, { force: true });
     }
   }

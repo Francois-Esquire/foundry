@@ -345,18 +345,19 @@ it("streams AsyncIterable chunks atomically and cleans up or preserves temporary
 
   async function* failingChunks() {
     yield new TextEncoder().encode("partial");
-    throw new Error("stream boom");
+    const error = Object.assign(new Error("stream eexist"), { code: "EEXIST" });
+    throw error;
   }
   await expect(
     writeFileAtomic(target, failingChunks()),
     "propagates stream failure"
-  ).rejects.toThrow("stream boom");
+  ).rejects.toThrow("stream eexist");
   expect(await readFile(target, "utf8"), "target unchanged after failure").toBe(
     "hello streamed world"
   );
   expect(
     (await readdir(directory)).filter((name) => name.endsWith(".tmp")),
-    "no temp left after stream failure"
+    "no temp left after stream failure even when stream throws EEXIST"
   ).toEqual(["occupied.tmp"]);
 });
 

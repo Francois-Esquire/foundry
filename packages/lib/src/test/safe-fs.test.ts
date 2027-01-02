@@ -97,17 +97,29 @@ describe("path containment helpers", () => {
     await writeFile(outsideFile, "secret");
     await symlink(outsideFile, join(root, "escape.txt"));
     await symlink(insideFile, join(root, "alias.txt"));
+    const loopA = join(directory, "loop-a");
+    const loopB = join(directory, "loop-b");
+    await symlink(loopB, loopA);
+    await symlink(loopA, loopB);
 
     const roots = await resolveCanonicalRoots([
       root,
       join(directory, "missing"),
+      loopA,
     ]);
-    expect(roots, "existing canonical roots").toEqual([root]);
+    expect(roots, "existing canonical roots skip missing and ELOOP").toEqual([
+      root,
+    ]);
     expect(await resolveCanonicalRoots([]), "empty roots").toEqual([]);
 
-    expect(await resolveConfinedPath(insideFile, [root]), "direct child").toBe(
-      insideFile
-    );
+    expect(
+      await resolveConfinedPath(insideFile, [root, loopA]),
+      "direct child unaffected by ELOOP sibling root"
+    ).toBe(insideFile);
+    expect(
+      await resolveConfinedPath(loopA, [root]),
+      "ELOOP candidate returns null"
+    ).toBeNull();
     expect(
       await resolveConfinedPath(join(root, "alias.txt"), [root]),
       "in-root symlink"

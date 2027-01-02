@@ -13,7 +13,7 @@ import {
 } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isFilesystemPathWithin } from "../paths";
-import { hasErrorCode, realpathOrNull } from "./atomic-file";
+import { hasErrorCode } from "./atomic-file";
 
 const READ_CHUNK_BYTES = 64 * 1024;
 const DIRECTORY_FILE_MODE = 0o777;
@@ -159,7 +159,7 @@ export async function resolveCanonicalRoots(
     return [];
   }
   const resolved = await Promise.all(
-    allowedRoots.map((root) => realpathOrNull(resolve(root)))
+    allowedRoots.map((root) => realpath(resolve(root)).catch(() => null))
   );
   return resolved.filter((root): root is string => root !== null);
 }
@@ -179,7 +179,7 @@ export async function resolveConfinedPath(
   if (roots.length === 0) {
     return null;
   }
-  const canonical = await realpathOrNull(candidate);
+  const canonical = await realpath(candidate).catch(() => null);
   if (canonical === null) {
     return null;
   }
