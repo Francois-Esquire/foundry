@@ -105,7 +105,7 @@
     },
     "apps/spyglass": {
       "name": "@foundry.sh/spyglass",
-      "version": "0.0.4",
+      "version": "0.0.5",
       "bin": {
         "spyglass": "./dist/lib/spyglass.js",
       },
