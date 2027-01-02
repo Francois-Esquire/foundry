@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { DatabaseAutomationStore } from "~/database/automations";
 import {
   defaultWorkspaceRuns,
   defaultWorkspaceTriggers,
@@ -10,8 +11,6 @@ import {
 } from "~/database/managed";
 import { DatabaseRunStore } from "~/database/runs";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
-import { DatabaseTriggerStore } from "~/database/triggers";
-import { DatabaseUsageStore } from "~/database/usage";
 import { testInstances } from "./helpers/engine";
 
 vi.mock("~/database/open", async (original) => {
@@ -93,23 +92,21 @@ it("reports a run store's cleanup and the handle's close when both fail", async 
   ]);
 });
 
-it("reports a trigger store's cleanup and the handle's close when both fail", async () => {
-  failingClose(DatabaseTriggerStore.prototype, "triggers cleanup failed");
+it("reports the database close failure after using persistent schedules", async () => {
   const root = scratch();
   const triggers = defaultWorkspaceTriggers(
     join(root, "state"),
     root,
     "triggers"
   );
-  await triggers.monitorState("monitor");
-  expect(await failures(triggers.close())).toEqual([
-    "triggers cleanup failed",
-    "the database failed to close",
-  ]);
+  await triggers.schedules();
+  await expect(triggers.close()).rejects.toThrow(
+    "the database failed to close"
+  );
 });
 
 it("reports the last store's cleanup and the handle's close when the last claim goes", async () => {
-  failingClose(DatabaseUsageStore.prototype, "usage cleanup failed");
+  failingClose(DatabaseAutomationStore.prototype, "automation cleanup failed");
   const root = scratch();
   const kept = withWorkspaceDatabase({
     ...testInstances({ root }),
@@ -118,15 +115,15 @@ it("reports the last store's cleanup and the handle's close when the last claim 
     workspaceId: "last-claim",
   });
   const { options } = kept;
-  await options.usageStore?.facts();
+  await options.automationStore?.list();
   await kept.release();
   await options.records?.close();
   await options.runs?.close();
   await options.triggers?.close();
-  await options.automationStore?.close();
-  const closing = options.usageStore?.close() ?? Promise.resolve();
+  await options.usageStore?.close();
+  const closing = options.automationStore?.close() ?? Promise.resolve();
   expect(await failures(closing)).toEqual([
-    "usage cleanup failed",
+    "automation cleanup failed",
     "the database failed to close",
   ]);
 });

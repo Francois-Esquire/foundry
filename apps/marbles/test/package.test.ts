@@ -31,8 +31,9 @@ import {
 } from "typescript";
 import { expect, test } from "vitest";
 import { initializeDatabase } from "~/database/open";
-import { DatabaseProviderStore } from "~/database/providers";
 import { databasePath } from "~/paths";
+import { providerStoreAt } from "~/storage/providers";
+import { recoveryDirectory } from "~/storage/state";
 import { type TestHome, testHome } from "./helpers/home";
 import { rawMcpSession, strayLines } from "./helpers/mcp-stdio";
 import {
@@ -800,7 +801,7 @@ export const inventory = step("inventory").do(async () => ({ paths: (await works
       databasePath(providersHome.layout.marblesDir)
     );
     try {
-      await new DatabaseProviderStore({ database: machine.database }).update(
+      await providerStoreAt(recoveryDirectory(machine.file)).update(
         undefined,
         () => ({
           machine: {

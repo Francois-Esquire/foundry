@@ -1,11 +1,12 @@
+import { join } from "node:path";
 import type { HostDatabaseOptions, StoreDatabase } from "~/database/open";
-import { initializeDatabase, readDatabase, writeAsHost } from "~/database/open";
-import { marblesWorkspaces } from "~/database/tables";
-import type { TouchOptions } from "~/database/workspaces";
-import { WorkspaceRegistry } from "~/database/workspaces";
+import { initializeDatabase, writeAsHost } from "~/database/open";
 import { databasePath, defaultWorkspacesDir } from "~/paths";
+import { editJson } from "~/storage/state";
 import type { Workspace, WorkspaceRecord } from "~/storage/workspace";
 import { isInsideDir } from "~/storage/workspace";
+import type { TouchOptions } from "~/storage/workspaces";
+import { WorkspaceRegistry, workspaces } from "~/storage/workspaces";
 
 async function asProcess<T>(
   state: string,
@@ -21,11 +22,19 @@ async function asProcess<T>(
 
 export function seedWorkspace(
   state: string,
-  record: typeof marblesWorkspaces.$inferInsert
+  record: Pick<WorkspaceRecord, "id" | "firstSeen" | "lastSeen" | "root"> &
+    Partial<Omit<WorkspaceRecord, "cwd">> & { cwd?: string | null }
 ): Promise<void> {
-  return asProcess(state, async (database) => {
-    await database.insert(marblesWorkspaces).values(record);
-  });
+  return editJson(join(state, "workspaces.json"), workspaces, (rows) => [
+    ...rows.filter((row) => row.id !== record.id),
+    {
+      config: null,
+      hosted: false,
+      triggers: true,
+      ...record,
+      cwd: record.cwd ?? record.root,
+    },
+  ]).then(() => undefined);
 }
 
 export function touchWorkspace(
@@ -34,11 +43,11 @@ export function touchWorkspace(
   config: string | null,
   options?: TouchOptions
 ): Promise<void> {
-  return asProcess(state, (database) =>
+  return asProcess(state, () =>
     new WorkspaceRegistry({
       acceptWorkspace: (workspaceId) =>
         isInsideDir(defaultWorkspacesDir(state), workspaceId),
-      database,
+      directory: state,
     }).touch(workspace, config, options)
   );
 }
@@ -51,11 +60,11 @@ export function recordWorkspace(
 ): Promise<void> {
   return writeAsHost(
     state,
-    (database) =>
+    () =>
       new WorkspaceRegistry({
         acceptWorkspace: (workspaceId) =>
           isInsideDir(defaultWorkspacesDir(state), workspaceId),
-        database,
+        directory: state,
       }).touch(workspace, config),
     options
   );
@@ -65,11 +74,9 @@ export function readWorkspace(
   state: string,
   id: string
 ): Promise<WorkspaceRecord | undefined> {
-  return readDatabase(databasePath(state), (database) =>
-    new WorkspaceRegistry({
-      acceptWorkspace: (workspaceId) =>
-        isInsideDir(defaultWorkspacesDir(state), workspaceId),
-      database,
-    }).read(id)
-  );
+  return new WorkspaceRegistry({
+    acceptWorkspace: (workspaceId) =>
+      isInsideDir(defaultWorkspacesDir(state), workspaceId),
+    directory: state,
+  }).read(id);
 }

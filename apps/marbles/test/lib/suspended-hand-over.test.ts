@@ -110,14 +110,16 @@ it("a run paused on a retiring engine, resumed there, runs on the next one with 
   };
   const reviewer = agent({ prompt: "Review." });
   const sessionIds: string[] = [];
+  const readyToPause = Promise.withResolvers<void>();
   const review = step("review").do(async () => {
     const session = await reviewer.session();
     sessionIds.push(session.ref.id);
     const answer = await session.generate("look at the tests");
     if (sessionIds.length === 1) {
-      await new Promise((resolve) =>
-        run.signal?.addEventListener("abort", resolve, { once: true })
-      );
+      await new Promise((resolve) => {
+        run.signal?.addEventListener("abort", resolve, { once: true });
+        readyToPause.resolve();
+      });
     }
     return answer.text;
   });
@@ -128,7 +130,8 @@ it("a run paused on a retiring engine, resumed there, runs on the next one with 
   });
   const launched = await old.engine.launch<string>("review", {});
   launched.result.catch(() => undefined);
-  await vi.waitFor(() => expect(prompts).toHaveLength(1));
+  await readyToPause.promise;
+  expect(prompts).toHaveLength(1);
   expect(old.engine.pause(launched.id, "review", "hold")).toBe(true);
   await vi.waitFor(
     async () =>

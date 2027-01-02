@@ -1,4 +1,5 @@
 import type { Page } from "@foundry/core/pagination";
+import { EVENTS, MemoryEvents } from "@foundry/events/binding";
 import { pageFromRows } from "@foundry/lib/pagination";
 import { checkExpectedRevisions, type Revision } from "@foundry/lib/revision";
 import { Turns } from "@foundry/lib/turns";
@@ -39,6 +40,11 @@ const REENTRY =
   "MemoryArtifactStore was called from inside its own transaction; use the view passed to the transaction's work instead";
 
 export class MemoryArtifactStore implements ArtifactStore {
+  readonly #events = new MemoryEvents("artifacts");
+  get [EVENTS]() {
+    return this.#events.channel;
+  }
+
   #records: Records;
   readonly #turns = new Turns(REENTRY);
 
@@ -52,13 +58,18 @@ export class MemoryArtifactStore implements ArtifactStore {
 
   commit(write: ArtifactStoreWrite): Promise<void> {
     return owned(write, (copy) =>
-      this.#turns.run(() => this.#records.apply(copy))
+      this.#turns.run(async () => {
+        const commit = this.#events.stage(copy.events);
+        await this.#records.apply(copy);
+        commit();
+      })
     );
   }
 
   transaction<T>(work: (view: ArtifactStore) => Promise<T>): Promise<T> {
     return this.#turns.run(async () => {
       let staged: Records | undefined;
+      const pending = this.#events.draft();
       let open = true;
       const read = <R>(take: (records: Records) => Promise<R>): Promise<R> =>
         open
@@ -69,7 +80,8 @@ export class MemoryArtifactStore implements ArtifactStore {
           owned(write, (copy) =>
             read(() => {
               staged ??= this.#records.copy();
-              return staged.apply(copy);
+              const commit = pending.stage(copy.events);
+              return staged.apply(copy).then(commit);
             })
           ),
         durability: "host",
@@ -104,6 +116,7 @@ export class MemoryArtifactStore implements ArtifactStore {
         if (staged) {
           this.#records = staged;
         }
+        pending.apply();
         return result;
       } finally {
         open = false;

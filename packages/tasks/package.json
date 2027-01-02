@@ -52,6 +52,7 @@
   },
   "dependencies": {
     "@foundry/core": "workspace:*",
+    "@foundry/events": "workspace:*",
     "@foundry/lib": "workspace:*",
     "zod": "^4.6.7"
   },

@@ -1,3 +1,5 @@
+import { EVENTS, type EventRecorder } from "@foundry/events/binding";
+import { SqliteEvents } from "@foundry/events/binding/sqlite";
 import { ownedWrite } from "@foundry/lib/plain-json";
 import {
   batches,
@@ -9,6 +11,7 @@ import {
   storableNumber,
   storableText,
   UNSTORABLE_TEXT,
+  withCommitEffects,
 } from "@foundry/lib/sqlite";
 import { Turns } from "@foundry/lib/turns";
 import type { SQL } from "drizzle-orm";
@@ -23,6 +26,7 @@ export type ContainerTransaction = SqliteTransaction;
 
 export interface SqliteContainerStoreOptions {
   readonly database: ContainerDatabase;
+  readonly events?: EventRecorder;
   readonly identity?: string;
   readonly location?: string;
   readonly onCommit?: (
@@ -30,6 +34,7 @@ export interface SqliteContainerStoreOptions {
     write: ContainerStoreWrite
   ) => Promise<void>;
   readonly scope: string;
+  readonly [EVENTS]?: SqliteEvents;
 }
 
 const {
@@ -48,6 +53,7 @@ const CANNOT_STORE = "The SQLite container store cannot store";
 type StoredRow = typeof sandboxContainers.$inferInsert;
 
 export class SqliteContainerStore implements ContainerStore {
+  readonly [EVENTS]: SqliteEvents;
   readonly #database: ContainerDatabase;
   readonly #inScope: SQL;
   readonly #location: string | undefined;
@@ -66,7 +72,8 @@ export class SqliteContainerStore implements ContainerStore {
     if (identity !== undefined && identity.length === 0) {
       throw new RangeError("identity must be a nonempty string");
     }
-    this.#database = options.database;
+    this[EVENTS] = options[EVENTS] ?? new SqliteEvents("sandboxes", options);
+    this.#database = withCommitEffects(options.database);
     this.#known = identity;
     this.#location = options.location;
     this.#onCommit = options.onCommit;
@@ -91,6 +98,7 @@ export class SqliteContainerStore implements ContainerStore {
       return this.#database.transaction(async (transaction) => {
         await this.#remove(transaction, deletes);
         await this.#put(transaction, puts);
+        await this[EVENTS].record(transaction, owned.events);
         await this.#onCommit?.(transaction, owned);
       });
     });
@@ -129,6 +137,7 @@ export class SqliteContainerStore implements ContainerStore {
       const identity = await this.#identity();
       return await this.#database.transaction((transaction) => {
         const view = new SqliteContainerStore({
+          [EVENTS]: this[EVENTS],
           database: transaction,
           scope: this.#scope,
           ...(this.#onCommit === undefined ? {} : { onCommit: this.#onCommit }),

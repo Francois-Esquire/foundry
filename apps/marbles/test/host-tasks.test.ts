@@ -5,10 +5,10 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { marblesEvents, marblesObservers } from "@foundry/events/store/tables";
 import { tasks } from "@foundry/tasks/store/tables";
 import { afterEach, expect, it, vi } from "vitest";
 import { readDatabase } from "~/database/open";
-import { marblesEvents, marblesObservers } from "~/database/tables";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
 import { databasePath } from "~/paths";
 import { connect } from "~/process/client";
@@ -47,9 +47,9 @@ async function workspace(root: string, name: string): Promise<string> {
     source,
     `import { appendFileSync } from "node:fs";
 import { observe, tasks } from "@foundry.sh/marbles";
-export const seenTitles = observe(tasks, function seenTitles(event) {
+export const seenTitles = observe(tasks, async function seenTitles(event) {
   if (process.env.MARBLES_TEST_FAIL) throw new Error("down");
-  const titles = event.data.tasks.map((change) => change.after?.title ?? "-");
+  const titles = await Promise.all(event.data.tasks.map(async(change)=>(await tasks.get(change.id))?.title??"-"));
   appendFileSync(${JSON.stringify(join(dir, "seen.log"))}, titles.join(",") + "\\n");
 });
 try {
@@ -282,9 +282,9 @@ function generationSource(dir: string, revision: number): string {
   return `import { appendFileSync } from "node:fs";
 import { observe, step, tasks } from "@foundry.sh/marbles";
 import { z } from ${JSON.stringify(zod)};
-export const seenTitles = observe(tasks, function seenTitles(event) {
+export const seenTitles = observe(tasks, async function seenTitles(event) {
   const revision = ${String(revision)};
-  const titles = event.data.tasks.map((change) => change.after?.title ?? "-");
+  const titles = await Promise.all(event.data.tasks.map(async(change)=>(await tasks.get(change.id))?.title??"-"));
   appendFileSync(${JSON.stringify(join(dir, "seen.log"))}, titles.join(",") + (revision > 0 ? "\\n" : ""));
 });
 

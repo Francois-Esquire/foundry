@@ -1,6 +1,7 @@
 import { applyMigrations } from "~/database/migrate-core";
 import { initializeDatabase } from "~/database/open";
 import type { StoreDatabase } from "~/database/types";
+import { exportHostFiles } from "~/database/upgrade";
 
 export interface OpenedStore {
   close(): void;
@@ -9,16 +10,20 @@ export interface OpenedStore {
 }
 
 export interface MarblesStore {
-  open(): Promise<OpenedStore>;
+  open(state?: string): Promise<OpenedStore>;
 }
 
 export function sqliteStore(target: string | StoreDatabase): MarblesStore {
   if (typeof target === "string") {
-    return { open: () => initializeDatabase(target) };
+    return {
+      open: (state) => initializeDatabase(target, state ? { state } : {}),
+    };
   }
   return {
-    open: async () => {
-      await applyMigrations(target);
+    open: async (state) => {
+      await applyMigrations(target, {
+        exportHostFiles: (tx) => exportHostFiles(tx, state),
+      });
       return { close: () => undefined, database: target };
     },
   };

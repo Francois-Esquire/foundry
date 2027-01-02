@@ -3,10 +3,10 @@ import { occurrenceId } from "@foundry/scheduling";
 import { makeSqliteScheduleStore } from "@foundry/scheduling/store/sqlite";
 import { describe, expect, it } from "vitest";
 import { initializeDatabase, readStoredSchedules } from "~/database/open";
-import { marblesMonitorStates } from "~/database/tables";
 import { runStoreEffect } from "~/lib/runs/records";
 import { databasePath } from "~/paths";
 import { readStatus } from "~/process/status";
+import { triggersAt } from "~/storage/monitors";
 import { otherWorkspaces } from "~/workspace/others";
 import { seedWorkspace } from "./helpers/registry";
 import { seedSchedules } from "./helpers/stored-runs";
@@ -57,11 +57,9 @@ async function machine(): Promise<string> {
   const opened = await initializeDatabase(databasePath(state));
   try {
     for (const row of ROWS.filter(({ pending }) => pending)) {
-      await opened.database.insert(marblesMonitorStates).values({
-        key: keyOf(row),
+      await triggersAt(state, "ws2").saveMonitorState(keyOf(row), {
         observed: {},
         pending: { input: null, workflow: "refresh" },
-        scope: "ws2",
       });
     }
   } finally {
@@ -88,6 +86,7 @@ describe("a stored schedule", () => {
       try {
         const { triggers } = await otherWorkspaces({
           database: opened.database,
+          marblesDir: state,
           workspace: "ws1",
         })(Date.now());
         shown = triggers.find(({ id }) => id === key);

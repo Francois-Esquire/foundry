@@ -8,10 +8,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { marblesObserverScopes } from "@foundry/events/store/tables";
 import { afterEach, expect, it, vi } from "vitest";
 import type { StoreDatabase } from "~/database/open";
 import { initializeDatabase, readDatabase } from "~/database/open";
-import { marblesWorkspaces } from "~/database/tables";
 import { recordSpawned } from "~/process/spawned";
 import { withProbeMigrationFolder } from "./helpers/migrations";
 
@@ -44,8 +44,8 @@ afterEach(() => {
 
 const ids = (database: StoreDatabase) =>
   database
-    .select({ id: marblesWorkspaces.id })
-    .from(marblesWorkspaces)
+    .select({ id: marblesObserverScopes.scope })
+    .from(marblesObserverScopes)
     .then((rows) => rows.map(({ id }) => id).sort());
 
 async function holder(dir: string, file: string, id: string) {
@@ -53,9 +53,9 @@ async function holder(dir: string, file: string, id: string) {
   writeFileSync(
     seed,
     `import { initializeDatabase } from ${JSON.stringify(join(SRC, "database/open.ts"))};
-import { marblesWorkspaces } from ${JSON.stringify(join(SRC, "database/tables.ts"))};
+import { marblesObserverScopes } from ${JSON.stringify(import.meta.resolve("@foundry/events/store/tables"))};
 const opened = await initializeDatabase(${JSON.stringify(file)});
-await opened.database.insert(marblesWorkspaces).values({ firstSeen: "x", id: ${JSON.stringify(id)}, lastSeen: "x", root: "/r" });
+await opened.database.insert(marblesObserverScopes).values({scope:${JSON.stringify(id)},syncedAt:1});
 opened.close();
 process.exit(0);
 `
@@ -77,7 +77,7 @@ process.exit(0);
     `import { constants, Database } from "bun:sqlite";
 const held = new Database(${JSON.stringify(file)});
 held.fileControl(constants.SQLITE_FCNTL_PERSIST_WAL, 0);
-held.query("select count(*) from marbles_workspaces").get();
+held.query("select count(*) from marbles_observer_scopes").get();
 process.stdout.write("ready\\n");
 process.stdin.once("data", () => {
   held.close();
@@ -130,12 +130,9 @@ it("survives the last writer closing between its open and its first read", async
   const next = withProbeMigrationFolder(dir);
   const opened = await initializeDatabase(file, { migrations: next });
   try {
-    await opened.database.insert(marblesWorkspaces).values({
-      firstSeen: "x",
-      id: "b",
-      lastSeen: "x",
-      root: "/r",
-    });
+    await opened.database
+      .insert(marblesObserverScopes)
+      .values({ scope: "b", syncedAt: 1 });
     expect(await ids(opened.database)).toEqual(["a", "b"]);
   } finally {
     opened.close();

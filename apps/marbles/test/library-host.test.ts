@@ -10,17 +10,13 @@ import {
   MIGRATIONS,
   shippedMigrations,
 } from "~/database/migrate";
-import {
-  initializeDatabase,
-  openHostDatabase,
-  readDatabase,
-} from "~/database/open";
-import { WorkspaceRegistry } from "~/database/workspaces";
+import { initializeDatabase, openHostDatabase } from "~/database/open";
 import { databasePath, defaultWorkspacesDir } from "~/paths";
 import { type Daemon, startDaemon } from "~/process/daemon";
 import { recordSpawned } from "~/process/spawned";
 import { acquireLock, DB_INIT_LOCK, PROCESS_LOCK } from "~/storage/locks";
 import { isInsideDir, workspaceStorage } from "~/storage/workspace";
+import { WorkspaceRegistry } from "~/storage/workspaces";
 import { testHome } from "./helpers/home";
 import { withProbeMigrationFolder } from "./helpers/migrations";
 import { readWorkspace, recordWorkspace } from "./helpers/registry";
@@ -114,16 +110,10 @@ await host.close();
     const workspace = workspaceStorage(state, scratch());
     await recordWorkspace(state, workspace, null, { migrations: next });
     expect(await applied(state, next)).toBe(journalLength(next));
-    const record = await readDatabase(
-      databasePath(state),
-      (database) =>
-        new WorkspaceRegistry({
-          acceptWorkspace: (workspaceId) =>
-            isInsideDir(defaultWorkspacesDir(state), workspaceId),
-          database,
-        }).read(workspace.id),
-      { migrations: next }
-    );
+    const record = await new WorkspaceRegistry({
+      acceptWorkspace: (id) => isInsideDir(defaultWorkspacesDir(state), id),
+      directory: state,
+    }).read(workspace.id);
     expect(record?.id).toBe(workspace.id);
     expect(lockHolder(processLock(state))).toBeUndefined();
     expect(lockHolder(dbInitLock(state))).toBeUndefined();

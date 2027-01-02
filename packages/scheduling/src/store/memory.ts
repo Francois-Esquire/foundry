@@ -1,3 +1,4 @@
+import { EventChannel } from "@foundry/events/binding";
 import { sameInstance } from "@foundry/lib/instance-identity";
 import { canonicalizeJson } from "@foundry/lib/json";
 import { Effect, Layer, Ref } from "effect";
@@ -8,6 +9,7 @@ import {
   ScheduleConflictError,
   type ScheduleCursor,
 } from "../domain";
+import { factOf } from "../facts";
 import {
   ScheduleStore,
   type ScheduleStoreService,
@@ -145,7 +147,9 @@ const applied = (current: Records, write: ScheduleWrite): Records => {
   };
 };
 
-export const makeMemoryScheduleStore: Effect.Effect<ScheduleStoreService> =
+export const makeMemoryScheduleStoreWithEvents = (
+  channel: EventChannel
+): Effect.Effect<ScheduleStoreService> =>
   Effect.map(
     Ref.make<Records>({
       cursors: new Map(),
@@ -176,9 +180,14 @@ export const makeMemoryScheduleStore: Effect.Effect<ScheduleStoreService> =
           Effect.flatMap(
             Ref.modify(records, (current) => {
               const conflict = conflictIn(current, write);
-              return conflict === undefined
-                ? [undefined, applied(current, write)]
-                : [conflict, current];
+              if (conflict !== undefined) {
+                return [conflict, current];
+              }
+              const next = applied(current, write);
+              if (channel.recorder) {
+                channel.prepare(write.events?.map(factOf))?.commit();
+              }
+              return [undefined, next];
             }),
             (conflict) =>
               conflict === undefined ? Effect.void : Effect.fail(conflict)
@@ -287,6 +296,9 @@ export const makeMemoryScheduleStore: Effect.Effect<ScheduleStoreService> =
     }
   );
 
+export const makeMemoryScheduleStore = Effect.suspend(() =>
+  makeMemoryScheduleStoreWithEvents(new EventChannel("scheduling"))
+);
 export const MemoryScheduleStore: Layer.Layer<ScheduleStore> = Layer.effect(
   ScheduleStore,
   makeMemoryScheduleStore

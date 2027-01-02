@@ -8,7 +8,6 @@ import { describe, expect, it } from "vitest";
 import { workspaceLines } from "~/cli/format/status";
 import { initializeDatabase } from "~/database/open";
 import { DatabaseSessionStore } from "~/database/sessions";
-import { marblesMonitorStates } from "~/database/tables";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
 import { databasePath, SOCKET_FILE } from "~/paths";
 import { Channel, socketTransport } from "~/process/channel";
@@ -17,6 +16,7 @@ import { DAEMON_METHODS } from "~/process/protocol";
 import { startedAt } from "~/process/spawned";
 import { readStatus } from "~/process/status";
 import { writeJson } from "~/storage/json";
+import { triggersAt } from "~/storage/monitors";
 import { seedWorkspace } from "./helpers/registry";
 import { seedRuns, seedSchedules } from "./helpers/stored-runs";
 import { temporaryDirectory } from "./helpers/temporary";
@@ -391,11 +391,9 @@ describe("readStatus", () => {
     const database = await initializeDatabase(databasePath(state));
     try {
       for (const key of ["first", "guides"]) {
-        await database.database.insert(marblesMonitorStates).values({
-          key,
+        await triggersAt(state, "ws1").saveMonitorState(key, {
           observed: {},
           pending: { input: null, workflow: "refresh" },
-          scope: "ws1",
         });
       }
     } finally {
@@ -470,11 +468,9 @@ describe("readStatus", () => {
     ]);
     const database = await initializeDatabase(databasePath(state));
     try {
-      await database.database.insert(marblesMonitorStates).values({
+      await triggersAt(state, "ws1").saveMonitorState("health", {
         failure,
-        key: "health",
         observed: {},
-        scope: "ws1",
       });
     } finally {
       database.close();

@@ -63,6 +63,7 @@ describe("the workspace feed", () => {
       const feed = workspaceFeed({
         artifacts,
         database,
+        marblesDir: state,
         own: feedReader(manager(database, artifacts, "ws1")),
         workspace: "ws1",
         workspacesDir,

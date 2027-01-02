@@ -21,7 +21,7 @@ export async function readExecution(
   id: string,
   workspaceId?: string
 ): Promise<ExecutionRun | null> {
-  const [row] = await database
+  const [row, duplicate] = await database
     .select({
       job: queueJobs.body,
       run: queueRuns.body,
@@ -34,7 +34,11 @@ export async function readExecution(
         eq(queueRuns.id, id as Run["id"]),
         workspaceId === undefined ? undefined : eq(queueRuns.scope, workspaceId)
       )
-    );
+    )
+    .limit(2);
+  if (duplicate) {
+    throw new Error(`Multiple runs have ID "${id}". Specify a workspace.`);
+  }
   if (row === undefined) {
     return null;
   }

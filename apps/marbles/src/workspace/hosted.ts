@@ -25,11 +25,11 @@ import { refuseUnnamedWork } from "~/authoring/runtime";
 import { asBusy } from "~/database/busy";
 import type { MarblesDatabase, StoreDatabase } from "~/database/open";
 import { openHostDatabase } from "~/database/open";
-import { WorkspaceRegistry } from "~/database/workspaces";
 import type { Engine } from "~/lib/engine";
 import type { RollResult } from "~/model/connection";
 import { artifactBlobsPath, defaultWorkspacesDir } from "~/paths";
 import { isInsideDir } from "~/storage/workspace";
+import { WorkspaceRegistry } from "~/storage/workspaces";
 import type { GenerationHost, StagedWorkspace } from "~/workspace/host";
 import { stageWorkspace } from "~/workspace/host";
 import { findWorkspace } from "~/workspace/open";
@@ -303,7 +303,7 @@ export class HostedWorkspaces {
     this.#registry = new WorkspaceRegistry({
       acceptWorkspace: (workspaceId) =>
         isInsideDir(this.#workspacesDir, workspaceId),
-      database: database.database,
+      directory: options.marblesDir,
     });
   }
 

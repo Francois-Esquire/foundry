@@ -178,7 +178,7 @@ export function newIdentityKey(): string {
 export function identityKeyFrom(text: string): Uint8Array {
   if (!KEY.test(text)) {
     throw new InvalidStoredConfiguration(
-      "the identity key in the Marbles database is not one; remove it to start new sessions everywhere"
+      "the identity key is invalid. Removing it starts new sessions everywhere"
     );
   }
   return Uint8Array.from(text.match(/../g) ?? [], (byte) =>

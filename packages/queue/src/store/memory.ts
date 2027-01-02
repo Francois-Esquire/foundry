@@ -1,3 +1,4 @@
+import { EventChannel } from "@foundry/events/binding";
 import { Effect, Layer, Ref } from "effect";
 import {
   type ConcurrencyPool,
@@ -10,6 +11,7 @@ import {
   type Suspension,
   WriteConflictError,
 } from "../domain";
+import { factOf } from "../facts";
 import { conflictOf } from "./conflict";
 import { QueueStore, type QueueStoreService, type QueueWrite } from "./index";
 
@@ -137,7 +139,9 @@ const applied = (current: Records, write: QueueWrite): Records => ({
   watermark: current.watermark + 1,
 });
 
-export const makeMemoryQueueStore: Effect.Effect<QueueStoreService> =
+export const makeMemoryQueueStoreWithEvents = (
+  channel: EventChannel
+): Effect.Effect<QueueStoreService> =>
   Effect.map(
     Ref.make<Records>({
       jobs: new Map(),
@@ -175,9 +179,14 @@ export const makeMemoryQueueStore: Effect.Effect<QueueStoreService> =
                 suspensionRevision: (id) =>
                   current.suspensions.get(id)?.revision,
               });
-              return conflict === undefined
-                ? [undefined, applied(current, write)]
-                : [conflict, current];
+              if (conflict !== undefined) {
+                return [conflict, current];
+              }
+              const next = applied(current, write);
+              if (channel.recorder) {
+                channel.prepare(write.events?.map(factOf))?.commit();
+              }
+              return [undefined, next];
             }),
             (conflict) =>
               conflict === undefined
@@ -322,6 +331,9 @@ const sortRuns = (runs: Run[], orderBy: RunFilter["orderBy"]): void => {
   });
 };
 
+export const makeMemoryQueueStore = Effect.suspend(() =>
+  makeMemoryQueueStoreWithEvents(new EventChannel("queue"))
+);
 export const MemoryQueueStore: Layer.Layer<QueueStore> = Layer.effect(
   QueueStore,
   makeMemoryQueueStore

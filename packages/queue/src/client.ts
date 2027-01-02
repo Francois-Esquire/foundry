@@ -1,3 +1,9 @@
+import {
+  EVENTS,
+  EventChannel,
+  type EventSource,
+  eventChannel,
+} from "@foundry/events/binding";
 import type { JsonValue } from "@foundry/lib/json";
 import {
   Cause,
@@ -10,6 +16,7 @@ import {
   Stream,
 } from "effect";
 import type { ErrorShape, QueueError, QueueEvent, RunOutcome } from "./domain";
+import type { factOf } from "./facts";
 import { Queue } from "./queue";
 import type {
   QueueOptions,
@@ -17,8 +24,11 @@ import type {
   RunContext,
   RunHandler,
 } from "./service";
-import type { QueueStore } from "./store/index";
-import { MemoryQueueStore } from "./store/memory";
+import { QueueStore } from "./store/index";
+import {
+  MemoryQueueStore,
+  makeMemoryQueueStoreWithEvents,
+} from "./store/memory";
 
 export type Checkpointing = Effect.Effect<void, QueueError> & PromiseLike<void>;
 
@@ -46,7 +56,8 @@ type Promised<Service> = {
 };
 
 export interface QueueClient
-  extends Omit<Promised<QueueService>, "register" | "subscribe"> {
+  extends EventSource<ReturnType<typeof factOf>>,
+    Omit<Promised<QueueService>, "register" | "subscribe"> {
   dispose(): Promise<void>;
   register(name: string, handler: QueueHandler): Promise<void>;
   subscribe(listener: (event: QueueEvent) => void): () => void;
@@ -71,7 +82,12 @@ const settledValue = <A, E>(exit: Exit.Exit<A, E>): A => {
 export const createQueueClient = (
   options: QueueClientOptions = {}
 ): QueueClient => {
-  const { store = MemoryQueueStore, ...queueOptions } = options;
+  const { store: provided = MemoryQueueStore, ...queueOptions } = options;
+  const channel = new EventChannel("queue");
+  const store =
+    provided === MemoryQueueStore
+      ? Layer.effect(QueueStore, makeMemoryQueueStoreWithEvents(channel))
+      : provided;
   const runtime = ManagedRuntime.make(
     Queue.layer(queueOptions).pipe(Layer.provide(store))
   );
@@ -146,7 +162,13 @@ export const createQueueClient = (
               })
       );
 
-  return {
+  const client: QueueClient = {
+    get [EVENTS]() {
+      return {
+        channel:
+          provided === MemoryQueueStore ? channel : eventChannel(provided),
+      };
+    },
     abandon: (id, error) => use((queue) => queue.abandon(id, error)),
     awaitJob: (id) => use((queue) => queue.awaitJob(id)),
     cancel: (id, reason) => use((queue) => queue.cancel(id, reason)),
@@ -185,4 +207,6 @@ export const createQueueClient = (
       };
     },
   };
+  Object.defineProperty(client, EVENTS, { enumerable: false });
+  return client;
 };

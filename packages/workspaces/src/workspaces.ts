@@ -1,4 +1,9 @@
 import type { Page, PageInput } from "@foundry/core/pagination";
+import {
+  EVENTS,
+  type EventSource,
+  eventChannel,
+} from "@foundry/events/binding";
 import { asyncScope } from "@foundry/lib/async-scope";
 import { trySync } from "@foundry/lib/errors";
 import { KeyedQueue } from "@foundry/lib/keyed-queue";
@@ -128,6 +133,7 @@ interface OpeningState<Extensions extends readonly AnyWorkspaceExtension[]> {
 export class Workspaces<
   Extensions extends readonly AnyWorkspaceExtension[] = [],
 > {
+  readonly #store: WorkspaceStore;
   readonly #context: WorkspaceContext;
   readonly #clock: Clock;
   readonly #id: () => string;
@@ -153,6 +159,11 @@ export class Workspaces<
   readonly #queues = new KeyedQueue();
   #delivering = 0;
 
+  get [EVENTS](): EventSource<
+    import("./schema").WorkspaceEvent
+  >[typeof EVENTS] {
+    return { channel: eventChannel(this.#store) };
+  }
   constructor(options: WorkspacesOptions = {}) {
     this.#clock = options.clock ?? systemClock;
     this.#id = options.id ?? (() => crypto.randomUUID());
@@ -162,9 +173,10 @@ export class Workspaces<
       options.drainTimeoutMs
     );
     this.#waitUntil = options.waitUntil;
+    this.#store = options.store ?? new MemoryWorkspaceStore();
     this.#context = {
       catalog: new WorkspaceCatalog(
-        options.store ?? new MemoryWorkspaceStore(),
+        this.#store,
         (changes) => {
           this.#publish(changes);
         },

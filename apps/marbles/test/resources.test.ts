@@ -3,10 +3,8 @@ import { join } from "node:path";
 import { Sessions } from "@foundry/agents/session";
 import { SqliteSessionStore } from "@foundry/agents/store/sqlite";
 import { Artifacts } from "@foundry/artifacts";
-import type { RunId } from "@foundry/queue";
 import { Tasks } from "@foundry/tasks";
 import { observe, tasks as tasksSource } from "@foundry.sh/marbles";
-import { Effect } from "effect";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { Catalog } from "~/authoring/catalog";
 import { resourceLines } from "~/cli/format/resources";
@@ -17,21 +15,15 @@ import {
   readResourceView,
   writeAsHost,
 } from "~/database/open";
-import {
-  DuplicateResourceIdError,
-  onResourceChange,
-  recordResourceChanges,
-} from "~/database/resource-changes";
+import { onResourceChange } from "~/database/resource-changes";
 import { ALL_WORKSPACES, ResourceView } from "~/database/resources";
-import { DatabaseRunStore } from "~/database/runs";
 import { DatabaseSessionStore } from "~/database/sessions";
 import { workspaceStores } from "~/database/stores";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
-import { WorkspaceRegistry } from "~/database/workspaces";
 import { databasePath } from "~/paths";
 import { readStatus } from "~/process/status";
 import { workspaceStorage } from "~/storage/workspace";
-import { putRun } from "./helpers/queue-runs";
+import { WorkspaceRegistry } from "~/storage/workspaces";
 import { seedWorkspace } from "./helpers/registry";
 import { seedRuns } from "./helpers/stored-runs";
 import { temporaryDirectory } from "./helpers/temporary";
@@ -188,42 +180,14 @@ describe("the resource views", () => {
     await readResourceView(
       state,
       async (view) => {
-        expect((await view.get("task", task.id))?.ref).toEqual({
-          id: task.id,
-          kind: "task",
-        });
-        expect((await view.get("workspace", "ws2"))?.ref).toEqual({
-          id: "ws2",
-          kind: "workspace",
-        });
+        expect(await view.get("task", task.id)).toBeUndefined();
+        expect(await view.get("workspace", "ws2")).toBeUndefined();
         expect(
           (await view.list("workspace")).items.map(({ ref }) => ref.id)
         ).toEqual(["ws1"]);
       },
       { workspace: "ws1" }
     );
-  });
-
-  it("keeps the original session and its attribution when another workspace tries to reuse its ID", async () => {
-    const { state } = await machine();
-    const opened = await initializeDatabase(databasePath(state));
-    try {
-      const second = new Sessions({
-        store: new DatabaseSessionStore({
-          database: opened.database,
-          scope: "ws2",
-        }),
-      });
-      await expect(second.createSession({ id: "s1" })).rejects.toThrow(
-        DuplicateResourceIdError
-      );
-      const global = new ResourceView({ database: opened.database });
-      const session = await global.get("session", "s1");
-      expect(session?.ref).toEqual({ id: "s1", kind: "session" });
-      expect(session?.workspaceId).toBe("ws1");
-    } finally {
-      opened.close();
-    }
   });
 
   it("resolves the same ID independently for two resource kinds", async () => {
@@ -351,7 +315,7 @@ describe("the resource views", () => {
     expect(existsSync(join(state, "marbles.db"))).toBe(false);
   });
 
-  it("catches up offline task create, repeated edits, and deletion without replaying callbacks to a new observer", async () => {
+  it("reads the final state after offline edits without replaying callbacks to a new observer", async () => {
     const state = temporaryDirectory("marbles-catchup-task-");
     const root = temporaryDirectory("marbles-catchup-repo-");
     const workspace = workspaceStorage(state, root);
@@ -363,10 +327,6 @@ describe("the resource views", () => {
       lastSeen: SEEN,
       root: workspace.root,
     });
-    const checkpoint =
-      (await readResourceView(state, (view) => view.latestChangeSequence())) ??
-      0;
-
     const created = await changeTasks(state, workspace.id, (tasks) =>
       tasks.create({ tags: ["review"], title: "Review" })
     );
@@ -386,17 +346,6 @@ describe("the resource views", () => {
       tasks.delete(created.id, { expectedRevision: edited2.revision })
     );
 
-    const page = await readResourceView(state, (view) =>
-      view.changesSince({ after: checkpoint })
-    );
-    expect(page?.items).toEqual([
-      {
-        ref: { id: created.id, kind: "task" },
-        removed: true,
-        sequence: expect.any(Number),
-        workspaceId: workspace.id,
-      },
-    ]);
     expect(
       await readResourceView(state, (view) => view.get("task", created.id))
     ).toBeUndefined();
@@ -434,7 +383,7 @@ describe("the resource views", () => {
     }
   });
 
-  it("allows duplicate display names, rejects duplicate explicit session IDs, and allows cross-kind ID reuse", async () => {
+  it("isolates identical session IDs and concurrent writes by scope and supports cross-kind ID reuse", async () => {
     const state = temporaryDirectory("marbles-identity-");
     const opened = await initializeDatabase(databasePath(state));
     try {
@@ -458,360 +407,41 @@ describe("the resource views", () => {
       ).resolves.toMatchObject({ id: "shared-id", title: "Review" });
       await expect(
         ws2Sessions.createSession({ id: "shared-id", title: "Overwrite other" })
-      ).rejects.toThrow(DuplicateResourceIdError);
+      ).resolves.toMatchObject({ title: "Overwrite other" });
 
       const concurrent = await Promise.allSettled([
         ws1Sessions.createSession({ id: "race-id", title: "From ws1" }),
         ws2Sessions.createSession({ id: "race-id", title: "From ws2" }),
       ]);
-      expect(
-        concurrent.filter((result) => result.status === "fulfilled")
-      ).toHaveLength(1);
-      expect(
-        concurrent.filter((result) => result.status === "rejected")
-      ).toHaveLength(1);
+      expect(concurrent.map((result) => result.status)).toEqual([
+        "fulfilled",
+        "fulfilled",
+      ]);
 
       const task = await changeTasks(state, "ws2", (tasks) =>
         tasks.create({ id: "shared-id", title: "Task with same ID" })
       );
       expect(task.id).toBe("shared-id");
 
-      const view = new ResourceView({ database });
+      const view = new ResourceView({ database, scope: { workspace: "ws1" } });
+      const other = new ResourceView({ database, scope: { workspace: "ws2" } });
+      await expect(
+        new ResourceView({ database }).get("session", "shared-id")
+      ).rejects.toThrow("Duplicate");
+      expect(await other.get("session", "shared-id")).toMatchObject({
+        value: { title: "Overwrite other" },
+        workspaceId: "ws2",
+      });
       expect(await view.get("session", "shared-id")).toMatchObject({
         ref: { id: "shared-id", kind: "session" },
         value: { title: "Review" },
         workspaceId: "ws1",
       });
-      expect(await view.get("task", "shared-id")).toMatchObject({
+      expect(await other.get("task", "shared-id")).toMatchObject({
         ref: { id: "shared-id", kind: "task" },
         value: { title: "Task with same ID" },
         workspaceId: "ws2",
       });
-    } finally {
-      opened.close();
-    }
-  });
-
-  it("tracks catch-up through real writers for all six kinds, skips rollbacks, and handles writes between paginated reads", async () => {
-    const state = temporaryDirectory("marbles-catchup-all-");
-    const root1 = temporaryDirectory("marbles-catchup-ws1-");
-    const root2 = temporaryDirectory("marbles-catchup-ws2-");
-    const ws1 = workspaceStorage(state, root1);
-    const ws2 = workspaceStorage(state, root2);
-    const opened = await initializeDatabase(databasePath(state));
-    try {
-      const { database } = opened;
-      const registry = new WorkspaceRegistry({ database });
-      const view = new ResourceView({ database });
-
-      await registry.touch(ws1, null, { hosted: true });
-      const afterWs1 = await view.latestChangeSequence();
-      expect(afterWs1).toBeGreaterThan(0);
-      await registry.touch(ws1, null);
-      expect(
-        await view.latestChangeSequence(),
-        "routine touch does not advance sequence"
-      ).toBe(afterWs1);
-      await registry.unhost(ws1.id);
-      const afterUnhost = await view.latestChangeSequence();
-      expect(afterUnhost).toBeGreaterThan(afterWs1);
-
-      const task = await changeTasks(state, ws1.id, (tasks) =>
-        tasks.create({ tags: ["ship"], title: "Ship it" })
-      );
-      await changeTasks(state, ws2.id, (tasks) =>
-        tasks.update(task.id, {
-          expectedRevision: task.revision,
-          title: "Shipped from ws2",
-        })
-      );
-      const beforeTaskRollback = await view.latestChangeSequence();
-      await expect(
-        changeTasks(state, ws1.id, (tasks) =>
-          tasks.update(task.id, {
-            expectedRevision: 999,
-            title: "Stale write",
-          })
-        )
-      ).rejects.toThrow();
-      expect(
-        await view.latestChangeSequence(),
-        "failed task write produces no marker"
-      ).toBe(beforeTaskRollback);
-      expect(
-        await view.get("task", task.id),
-        "failed task write leaves stored task unchanged"
-      ).toMatchObject({
-        value: { revision: task.revision + 1, title: "Shipped from ws2" },
-        workspaceId: ws1.id,
-      });
-
-      const sessionStore = new DatabaseSessionStore({
-        database,
-        scope: ws1.id,
-      });
-      const sessions = new Sessions({ store: sessionStore });
-      const session = await sessions.createSession({
-        id: "sess-1",
-        title: "Agent",
-      });
-      const beforeSessionRollback = await view.latestChangeSequence();
-      await expect(
-        sessionStore.commit({
-          expectedRevision: { [session.id]: 999 },
-          putSessions: [{ ...session, title: "Stale" }],
-        })
-      ).rejects.toThrow();
-      expect(
-        await view.latestChangeSequence(),
-        "failed session write produces no marker"
-      ).toBe(beforeSessionRollback);
-
-      await sessionStore.commit({
-        putMessages: [
-          {
-            createdAt: 1,
-            id: "msg-existing",
-            parts: [{ text: "hello", type: "text" }],
-            role: "user",
-            sessionId: session.id,
-            status: "complete",
-            updatedAt: 1,
-          },
-        ],
-      });
-      const afterExistingMsg = await view.changesSince({
-        after: beforeSessionRollback,
-      });
-      expect(
-        afterExistingMsg.items,
-        "message-only write for existing session emits a fresh marker"
-      ).toEqual([
-        {
-          ref: { id: session.id, kind: "session" },
-          removed: false,
-          sequence: expect.any(Number),
-          workspaceId: ws1.id,
-        },
-      ]);
-
-      const beforeOrphanMsg = await view.latestChangeSequence();
-      await sessionStore.commit({
-        putMessages: [
-          {
-            createdAt: 1,
-            id: "msg-orphan",
-            parts: [{ text: "hello", type: "text" }],
-            role: "user",
-            sessionId: "orphan-session",
-            status: "complete",
-            updatedAt: 1,
-          },
-        ],
-      });
-      expect(
-        await view.latestChangeSequence(),
-        "message for nonexistent session does not advance sequence"
-      ).toBe(beforeOrphanMsg);
-      const ws2Session = await new Sessions({
-        store: new DatabaseSessionStore({ database, scope: ws2.id }),
-      }).createSession({ id: "orphan-session", title: "Real session" });
-      expect(ws2Session.id).toBe("orphan-session");
-
-      const stores = workspaceStores(database, ws1.id);
-      const artifacts = new Artifacts({ store: stores.artifacts });
-      const artifact = await artifacts.create({
-        entries: { "a.txt": { bytes: "hello", mime: "text/plain" } },
-        name: "draft",
-        type: "text/plain",
-      });
-
-      await stores.containers.commit({
-        putContainers: [
-          {
-            createdAt: 1,
-            id: "sb-1",
-            nativeId: undefined,
-            spec: "{}",
-            status: "running",
-            updatedAt: 1,
-          },
-        ],
-      });
-
-      const runStore = new DatabaseRunStore({ database, scope: ws1.id });
-      const queue = await runStore.open(() => undefined);
-      await putRun(queue, "rn-catchup", "complete", { output: "ok" });
-
-      const allChanges = await view.changesSince({ after: 0 });
-      expect(allChanges.items.map((item) => item.ref.kind)).toEqual([
-        "workspace",
-        "task",
-        "session",
-        "session",
-        "artifact",
-        "sandbox",
-        "run",
-      ]);
-      expect(
-        allChanges.items.find((item) => item.ref.kind === "task")?.workspaceId,
-        "cross-workspace task edit preserves original workspace attribution"
-      ).toBe(ws1.id);
-      expect(
-        allChanges.items.find((item) => item.ref.kind === "workspace")
-          ?.workspaceId
-      ).toBeNull();
-
-      const page1 = await view.changesSince({ after: 0, limit: 2 });
-      expect(page1.hasMore).toBe(true);
-      expect(page1.items).toHaveLength(2);
-      await stores.containers.commit({ deleteContainers: ["sb-1"] });
-      await Effect.runPromise(
-        queue.commit({ deleteRuns: ["rn-catchup" as RunId] })
-      );
-      await artifacts.delete(artifact.id);
-
-      const page2 = await view.changesSince({
-        after: page1.cursor,
-        limit: 10,
-        through: page1.through,
-      });
-      expect(page2.hasMore).toBe(false);
-      expect(page2.cursor).toBe(page1.through);
-      expect(page2.items).toEqual([
-        {
-          ref: { id: session.id, kind: "session" },
-          removed: false,
-          sequence: allChanges.items.find((item) => item.ref.id === session.id)
-            ?.sequence,
-          workspaceId: ws1.id,
-        },
-        {
-          ref: { id: "orphan-session", kind: "session" },
-          removed: false,
-          sequence: allChanges.items.find(
-            (item) => item.ref.id === "orphan-session"
-          )?.sequence,
-          workspaceId: ws2.id,
-        },
-      ]);
-
-      const nextInterval = await view.changesSince({ after: page2.cursor });
-      expect(nextInterval.items).toEqual([
-        {
-          ref: { id: "sb-1", kind: "sandbox" },
-          removed: true,
-          sequence: expect.any(Number),
-          workspaceId: ws1.id,
-        },
-        {
-          ref: { id: "rn-catchup", kind: "run" },
-          removed: true,
-          sequence: expect.any(Number),
-          workspaceId: ws1.id,
-        },
-        {
-          ref: { id: artifact.id, kind: "artifact" },
-          removed: true,
-          sequence: expect.any(Number),
-          workspaceId: ws1.id,
-        },
-      ]);
-
-      const child = await changeTasks(state, ws1.id, (tasks) =>
-        tasks.create({ parentId: task.id, title: "Subtask" })
-      );
-      const listedTasks = await readResourceView(
-        state,
-        (v) => v.list("task", { depth: 1, tags: { all: ["ship"] } }),
-        { workspace: ws1.id }
-      );
-      expect(listedTasks?.items.map(({ value }) => value)).toMatchObject([
-        { id: task.id, subtasks: [{ id: child.id }] },
-      ]);
-      const fetchedTask = await readResourceView(
-        state,
-        (v) => v.get("task", task.id, { depth: 1 }),
-        { workspace: ws1.id }
-      );
-      expect(fetchedTask?.value).toMatchObject({
-        id: task.id,
-        subtasks: [{ id: child.id }],
-      });
-      const status = await readStatus(state);
-      expect(status.workspaces).toMatchObject([
-        { hosted: false, id: ws1.id, root: ws1.root },
-      ]);
-
-      const beforeReplace = await view.latestChangeSequence();
-      await stores.containers.commit({
-        deleteContainers: ["sb-replace"],
-        putContainers: [
-          {
-            createdAt: 2,
-            id: "sb-replace",
-            nativeId: undefined,
-            spec: "{}",
-            status: "running",
-            updatedAt: 2,
-          },
-        ],
-      });
-      const replaced = await view.changesSince({ after: beforeReplace });
-      expect(replaced.items).toEqual([
-        {
-          ref: { id: "sb-replace", kind: "sandbox" },
-          removed: false,
-          sequence: expect.any(Number),
-          workspaceId: ws1.id,
-        },
-      ]);
-
-      const head = await view.latestChangeSequence();
-      const clamped = await view.changesSince({
-        after: head,
-        through: head + 100,
-      });
-      expect(clamped).toEqual({
-        cursor: head,
-        hasMore: false,
-        items: [],
-        through: head,
-      });
-      const afterClamped = await changeTasks(state, ws1.id, (tasks) =>
-        tasks.create({ id: "tombstone-id", title: "Will delete" })
-      );
-      expect(
-        (await view.changesSince({ after: clamped.cursor })).items
-      ).toMatchObject([
-        { ref: { id: afterClamped.id, kind: "task" }, removed: false },
-      ]);
-
-      await changeTasks(state, ws1.id, (tasks) =>
-        tasks.delete(afterClamped.id, {
-          expectedRevision: afterClamped.revision,
-        })
-      );
-      await expect(
-        changeTasks(state, ws2.id, (tasks) =>
-          tasks.create({ id: "tombstone-id", title: "Reuse in ws2" })
-        )
-      ).rejects.toThrow(DuplicateResourceIdError);
-      const ws1View = new ResourceView({
-        database,
-        scope: { workspace: ws1.id },
-      });
-      expect(
-        (await ws1View.changesSince({ after: clamped.cursor })).items
-      ).toMatchObject([
-        {
-          ref: { id: "tombstone-id", kind: "task" },
-          removed: true,
-          workspaceId: ws1.id,
-        },
-      ]);
-
-      await runStore.close();
     } finally {
       opened.close();
     }
@@ -839,6 +469,7 @@ describe("the resource views", () => {
     if (!last) {
       throw new Error("missing last workspace");
     }
+    (await initializeDatabase(databasePath(state))).close();
     const listed = await readResourceView(state, (v) => v.all("workspace"));
     expect(listed).toHaveLength(55);
     expect(listed?.find(({ ref }) => ref.id === last.id)?.value).toMatchObject(
@@ -861,74 +492,31 @@ describe("the resource views", () => {
     try {
       const { database } = opened;
 
+      const write = async (db: typeof database, scope: string) => {
+        await new Sessions({
+          store: new DatabaseSessionStore({ database: db, scope }),
+        }).createSession({ id: "shared" });
+      };
       await expect(
         database.transaction(async (tx) => {
-          await recordResourceChanges(tx, [
-            { id: "task-rollback", kind: "task", workspaceId: "ws-rollback" },
-          ]);
-          expect(events, "pre-commit inside tx").toEqual([]);
-          throw new Error("rollback now");
+          await write(tx, "rolled-back");
+          expect(events).toEqual([]);
+          throw new Error("abort");
         })
-      ).rejects.toThrow("rollback now");
-      expect(events, "after rollback").toEqual([]);
-
+      ).rejects.toThrow("abort");
       await database.transaction(async (tx) => {
-        await recordResourceChanges(tx, [
-          { id: "task-outer", kind: "task", workspaceId: "ws-outer" },
-        ]);
+        await write(tx, "outer");
         await expect(
-          tx.transaction(async (nested) => {
-            await recordResourceChanges(nested, [
-              { id: "task-inner", kind: "task", workspaceId: "ws-inner" },
-            ]);
-            expect(events, "pre-commit inside savepoint").toEqual([]);
-            throw new Error("savepoint abort");
+          tx.transaction(async (child) => {
+            await write(child, "inner");
+            throw new Error("savepoint");
           })
-        ).rejects.toThrow("savepoint abort");
-        expect(events, "still pre-commit before outer commit").toEqual([]);
+        ).rejects.toThrow("savepoint");
+        expect(events).toEqual([]);
       });
-      expect(events, "after outer commit").toEqual(["ws-outer"]);
+      expect(events).toEqual(["outer"]);
       expect(seenInsideListener).toEqual([1]);
-
-      const outerTxProj = join(state, "outer-tx-proj");
-      mkdirSync(outerTxProj, { recursive: true });
-      const outerTxWs = workspaceStorage(state, outerTxProj);
-      await expect(
-        database.transaction(async (tx) => {
-          await new WorkspaceRegistry({ database: tx }).touch(outerTxWs, null, {
-            hosted: true,
-          });
-          expect(
-            events,
-            "nested store on outer tx does not flush on savepoint release"
-          ).toEqual(["ws-outer"]);
-          throw new Error("outer tx rollback");
-        })
-      ).rejects.toThrow("outer tx rollback");
-      expect(
-        events,
-        "outer tx rollback suppresses nested store notification"
-      ).toEqual(["ws-outer"]);
-
-      const { runAfterCommit } = await import("@foundry/core/storage");
-      const deferred: (() => Promise<void>)[] = [];
-      await database.transaction(async (tx) => {
-        await recordResourceChanges(
-          tx,
-          [{ id: "task-explicit", kind: "task", workspaceId: "ws-explicit" }],
-          { afterCommit: (op) => deferred.push(op) }
-        );
-      });
-      expect(events, "still buffered in explicit CommitEffects").toEqual([
-        "ws-outer",
-      ]);
-      await runAfterCommit(deferred);
-      expect(events, "flushed via runAfterCommit").toEqual([
-        "ws-outer",
-        "ws-explicit",
-      ]);
-
-      const registry = new WorkspaceRegistry({ database });
+      const registry = new WorkspaceRegistry({ directory: state });
       const proj = join(state, "proj");
       mkdirSync(proj, { recursive: true });
       const ws = workspaceStorage(state, proj);

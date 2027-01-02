@@ -24,6 +24,7 @@ const PACKAGE_TIERS: Readonly<Record<string, PackageTier>> = {
   "@foundry/assets": "tools",
   "@foundry/authorization": "domains",
   "@foundry/core": "primitives",
+  "@foundry/events": "domains",
   "@foundry/lib": "primitives",
   "@foundry/models": "tools",
   "@foundry/modules": "domains",
@@ -258,12 +259,53 @@ describe("package tiers and dependency graph", () => {
     ).toEqual([]);
   });
 
-  it("keeps @foundry/sandbox dependent only on Core and Lib, with no browser or daemon providers", () => {
+  it("keeps delivery and storage out of event producers", () => {
+    const violations: string[] = [];
+    for (const producer of [
+      "agents",
+      "artifacts",
+      "queue",
+      "sandbox",
+      "scheduling",
+      "tasks",
+      "workspaces",
+    ]) {
+      const src = join(PACKAGES_DIR, producer, "src");
+      for (const file of sourceFiles(src, {
+        skipDirs: [...SKIP_DIRS, "test"],
+      })) {
+        for (const { specifier, line } of parseModuleImports(file)) {
+          if (
+            specifier !== "@foundry/events" &&
+            !specifier.startsWith("@foundry/events/")
+          ) {
+            continue;
+          }
+          if (specifier === "@foundry/events/binding") {
+            continue;
+          }
+          if (
+            specifier === "@foundry/events/binding/sqlite" &&
+            file === join(src, "store/sqlite.ts")
+          ) {
+            continue;
+          }
+          violations.push(
+            `${relative(REPO_ROOT, file)}:${line} imports ${specifier}`
+          );
+        }
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it("limits Sandbox to Core, Lib and Events bindings, with no browser or daemon providers", () => {
     const sandboxDeps = allDependencyNames(
       readManifest(join(PACKAGES_DIR, "sandbox"))
     );
     expect(sandboxDeps.filter((name) => name.startsWith("@foundry/"))).toEqual([
       "@foundry/core",
+      "@foundry/events",
       "@foundry/lib",
       "@foundry/tsconfig",
     ]);
@@ -289,7 +331,7 @@ describe("package tiers and dependency graph", () => {
     expect(violations).toEqual([]);
   });
 
-  it("keeps @foundry/workspaces dependent only on Core and Lib, with no Electron or app deps", () => {
+  it("limits Workspaces to Core, Lib and Events bindings, with no Electron or app deps", () => {
     const workspaceDeps = allDependencyNames(
       readManifest(join(PACKAGES_DIR, "workspaces"))
     );
@@ -299,9 +341,12 @@ describe("package tiers and dependency graph", () => {
         name.startsWith("apps/") ||
         name.startsWith("@foundry.sh/") ||
         (name.startsWith("@foundry/") &&
-          !["@foundry/core", "@foundry/lib", "@foundry/tsconfig"].includes(
-            name
-          ))
+          ![
+            "@foundry/core",
+            "@foundry/events",
+            "@foundry/lib",
+            "@foundry/tsconfig",
+          ].includes(name))
     );
     expect(forbidden).toEqual([]);
   });

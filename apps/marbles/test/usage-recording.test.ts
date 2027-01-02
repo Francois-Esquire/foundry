@@ -14,9 +14,8 @@ import { step } from "~/authoring/builder";
 import { agent } from "~/authoring/resources";
 import { run } from "~/authoring/run";
 import type { MarblesDatabase } from "~/database/open";
-import { initializeDatabase, openDatabase } from "~/database/open";
+import { openDatabase } from "~/database/open";
 import { DatabaseSessionStore } from "~/database/sessions";
-import { DatabaseUsageStore } from "~/database/usage";
 import type { SessionRef } from "~/lib/definitions/types";
 import type { Engine } from "~/lib/engine";
 import type { PriceLookup, TurnSource, UsageFact } from "~/lib/usage";
@@ -35,6 +34,7 @@ import {
 import type { UsageStore } from "~/lib/usage/store";
 import { MemoryUsageStore } from "~/lib/usage/store";
 import { databasePath } from "~/paths";
+import { usageAt } from "~/storage/usage";
 import { costLabel, tokensLabel } from "~/tui/state/usage-format";
 import { registerSetupStep, SETUP_STEP } from "~/workspace/setup-step";
 import { dashboardSnapshot } from "~/workspace/snapshot";
@@ -67,9 +67,7 @@ afterEach(async () => {
 });
 
 async function databaseUsage(): Promise<UsageStore> {
-  const opened = await initializeDatabase(databasePath(state));
-  handles.push(opened);
-  return new DatabaseUsageStore({ database: opened.database, scope: "test" });
+  return usageAt(state, "test");
 }
 
 async function failingUsage(

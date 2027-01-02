@@ -264,3 +264,13 @@ multi-writer isolation across separate `Tasks` instances requires a store with
 
 - `bun run test`, `test:watch`, `test:coverage`
 - `bun run typecheck`, `build`, `clean`
+
+## Change notifications
+
+Use [Events](../events/README.md) to subscribe to a Tasks instance. Each
+`tasks.changed` batch carries the changed IDs and dependency edges. The
+`kind` on each task is `created`, `updated` or `deleted`. Creation includes
+the initial status and revision. Updates list `changed` fields and the new
+revision. The entered status and differences in tag membership appear only
+when relevant. A deletion carries its ID. Load the current record by ID if
+needed. A later edit may have changed it since the event occurred.

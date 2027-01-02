@@ -1,16 +1,7 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  initializeDatabase,
-  type MarblesDatabase,
-  providerStoreAt,
-  readDatabase,
-} from "~/database/open";
-import { DatabaseProviderStore } from "~/database/providers";
-import { marblesProviderConfigurations } from "~/database/tables";
 import {
   identityKeyFrom,
   MemoryProviderStore,
@@ -18,17 +9,12 @@ import {
   type ProviderStore,
   type ProvidersFile,
 } from "~/lib/providers/store";
-import { databasePath } from "~/paths";
 import { pi as piPlugin } from "~/providers/pi";
+import { providerStoreAt } from "~/storage/providers";
 
 const IDENTITY_KEY = /^[0-9a-f]{64}$/;
 const dirs: string[] = [];
-const handles: MarblesDatabase[] = [];
-
 afterEach(() => {
-  for (const handle of handles.splice(0)) {
-    handle.close();
-  }
   for (const dir of dirs.splice(0)) {
     rmSync(dir, { force: true, recursive: true });
   }
@@ -38,12 +24,6 @@ function scratch(): string {
   const dir = mkdtempSync(join(tmpdir(), "marbles-providers-"));
   dirs.push(dir);
   return dir;
-}
-
-async function database(state = scratch()): Promise<MarblesDatabase> {
-  const opened = await initializeDatabase(databasePath(state));
-  handles.push(opened);
-  return opened;
 }
 
 const entry = (id: string) => ({ enabled: true, id, plugin: "codex" });
@@ -140,26 +120,25 @@ function describeProviderStore(
 describeProviderStore("the memory provider store", () =>
   Promise.resolve(new MemoryProviderStore())
 );
-describeProviderStore("the database provider store", async () => {
-  const opened = await database();
-  return new DatabaseProviderStore({ database: opened.database });
-});
-describeProviderStore(
-  "the provider store a process without a handle uses",
-  () => Promise.resolve(providerStoreAt(scratch()))
+describeProviderStore("provider configuration on disk", async () =>
+  providerStoreAt(scratch())
 );
 
-describe("provider configuration in the Marbles database", () => {
+describe("provider configuration in JSON", () => {
   it("refuses a scope that does not read, saying where and why but never what it holds", async () => {
-    const opened = await database();
-    const store = new DatabaseProviderStore({ database: opened.database });
+    const dir = scratch();
+    const store = providerStoreAt(dir);
     await store.update("ws", () => ({
       machine: file("a"),
       workspace: file("b"),
     }));
-    await opened.database
-      .update(marblesProviderConfigurations)
-      .set({ configuration: '{ "apiKey": "sk-secret-value' });
+    writeFileSync(
+      join(dir, "provider-settings.json"),
+      JSON.stringify({
+        revision: 2,
+        scopes: { "": { apiKey: "sk-secret-value" } },
+      })
+    );
     const kept = await store.read();
     expect(kept.revision).toBeGreaterThan(0);
     const refusal = await Promise.resolve()
@@ -172,16 +151,19 @@ describe("provider configuration in the Marbles database", () => {
   });
 
   it("reads past a workspace's that does not read until that one is asked for", async () => {
-    const opened = await database();
-    const store = new DatabaseProviderStore({ database: opened.database });
+    const dir = scratch();
+    const store = providerStoreAt(dir);
     await store.update("ws", () => ({
       machine: file("a"),
       workspace: file("b"),
     }));
-    await opened.database
-      .update(marblesProviderConfigurations)
-      .set({ configuration: JSON.stringify({ providers: "no", version: 1 }) })
-      .where(eq(marblesProviderConfigurations.scope, "ws"));
+    writeFileSync(
+      join(dir, "provider-settings.json"),
+      JSON.stringify({
+        revision: 2,
+        scopes: { "": file("a"), ws: { providers: "no", version: 1 } },
+      })
+    );
     const kept = await store.read();
     expect(idsOf(kept.machine)).toEqual(["a"]);
     expect(() => kept.workspace("ws")).toThrow(
@@ -189,31 +171,16 @@ describe("provider configuration in the Marbles database", () => {
     );
   });
 
-  it("reports a failed write by its SQLite code alone, never with the settings it was writing", async () => {
-    const state = scratch();
-    (await database(state)).close();
-    handles.length = 0;
-    const refusal = await readDatabase(databasePath(state), (read) =>
-      new DatabaseProviderStore({ database: read })
-        .update(undefined, () => ({
-          machine: {
-            providers: [
-              {
-                enabled: true,
-                id: "gw",
-                plugin: "gateway",
-                settings: { apiKey: "sk-secret-value" },
-              },
-            ],
-            version: 1,
-          },
-        }))
-        .catch((error: unknown) => error)
-    );
-    expect(refusal).toMatchObject({ code: "CONFIGURATION_UNREADABLE" });
-    expect(String(refusal)).toContain("SQLITE_READONLY");
-    expect(String(refusal)).not.toContain("sk-secret-value");
-    expect((refusal as Error).cause).toBeUndefined();
+  it("refuses malformed JSON without replacing it or quoting secrets", async () => {
+    const dir = scratch();
+    const path = join(dir, "provider-settings.json");
+    const malformed = '{"apiKey":"sk-secret-value"';
+    writeFileSync(path, malformed);
+    const store = providerStoreAt(dir);
+    await expect(
+      store.update(undefined, () => ({ machine: file("a") }))
+    ).rejects.toThrow("Cannot read Marbles provider-settings.json");
+    expect(readFileSync(path, "utf8")).toBe(malformed);
   });
 });
 

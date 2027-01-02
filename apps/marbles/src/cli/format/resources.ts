@@ -195,11 +195,9 @@ async function resourceItems(
       }));
     case "session": {
       const sessions = await rows("session", () => view.sessions());
-      const tallies = await view.messageTallies(
-        sessions.map(({ ref }) => ref.id)
-      );
+      const tallies = await view.messageTallies(sessions);
       return sessions.map((shown) => {
-        const tally = tallies.get(shown.ref.id);
+        const tally = tallies.get(shown);
         return {
           id: shown.ref.id,
           messages: tally?.messages ?? 0,

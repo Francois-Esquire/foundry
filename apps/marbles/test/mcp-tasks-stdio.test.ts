@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { marblesEvents, marblesObservers } from "@foundry/events/store/tables";
 import { tasks as taskRows } from "@foundry/tasks/store/tables";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
@@ -10,7 +11,6 @@ import { eq } from "drizzle-orm";
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
 import { readDatabase } from "~/database/open";
-import { marblesEvents, marblesObservers } from "~/database/tables";
 import { databasePath } from "~/paths";
 import { daemonAlive } from "~/process/client";
 import { cliArgs } from "./helpers/cli";
@@ -207,7 +207,7 @@ export const titles = step("titles").do(async () => (await tasks.list()).items.m
     expect(payloads).toMatchObject([
       {
         data: {
-          tasks: [{ after: { tags: ["review", "api"] }, before: null }],
+          tasks: [{ kind: "created", tagsAdded: ["review", "api"] }],
         },
         scope: expect.any(String),
         timestamp: expect.any(String),

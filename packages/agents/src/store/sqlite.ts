@@ -1,4 +1,6 @@
 import type { Page } from "@foundry/core/pagination";
+import { EVENTS, type EventRecorder } from "@foundry/events/binding";
+import { SqliteEvents } from "@foundry/events/binding/sqlite";
 import { pageFromRows, pageLimit } from "@foundry/lib/pagination";
 import {
   assertScope,
@@ -8,6 +10,7 @@ import {
   type SqliteDatabase,
   type SqliteTransaction,
   storableText,
+  withCommitEffects,
 } from "@foundry/lib/sqlite";
 import { Turns } from "@foundry/lib/turns";
 import type { SQL } from "drizzle-orm";
@@ -46,12 +49,14 @@ export type SessionTransaction = SqliteTransaction;
 
 export interface SqliteSessionStoreOptions {
   readonly database: SessionDatabase;
+  readonly events?: EventRecorder;
   readonly maxParameters?: number;
   readonly onCommit?: (
     transaction: SessionTransaction,
     write: SessionStoreWrite
   ) => Promise<void>;
   readonly scope: string;
+  readonly [EVENTS]?: SqliteEvents;
 }
 
 export function capturedSessionWrite(
@@ -110,6 +115,7 @@ const REENTRY =
   "SqliteSessionStore was called from inside its own transaction or onCommit hook; use the view passed to the transaction's work, or the transaction passed to onCommit, instead";
 
 export class SqliteSessionStore implements SessionStore {
+  readonly [EVENTS]: SqliteEvents;
   readonly #database: SessionDatabase;
   readonly #maxParameters: number;
   readonly #scope: string;
@@ -118,7 +124,8 @@ export class SqliteSessionStore implements SessionStore {
 
   constructor(options: SqliteSessionStoreOptions) {
     assertScope(options.scope);
-    this.#database = options.database;
+    this[EVENTS] = options[EVENTS] ?? new SqliteEvents("sessions", options);
+    this.#database = withCommitEffects(options.database);
     this.#maxParameters = resolveMaxParameters(options.maxParameters);
     this.#scope = options.scope;
     this.#onCommit = options.onCommit;
@@ -141,6 +148,7 @@ export class SqliteSessionStore implements SessionStore {
           taken.sessions
         );
         await this.#putMessages(transaction, taken.messages, putSessionIds);
+        await this[EVENTS].record(transaction, taken.write.events);
         await this.#onCommit?.(transaction, taken.write);
       })
     );
@@ -151,6 +159,7 @@ export class SqliteSessionStore implements SessionStore {
       this.#database.transaction((transaction) =>
         work(
           new SqliteSessionStore({
+            [EVENTS]: this[EVENTS],
             database: transaction,
             maxParameters: this.#maxParameters,
             scope: this.#scope,

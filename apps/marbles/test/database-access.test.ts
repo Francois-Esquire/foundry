@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { eq } from "drizzle-orm";
+import { marblesObserverScopes } from "@foundry/events/store/tables";
 import { afterEach, describe, expect, it } from "vitest";
 import { IncompatibleDatabaseError, MIGRATIONS } from "~/database/migrate";
 import type { StoreDatabase } from "~/database/open";
@@ -21,10 +21,10 @@ import {
   readDatabase,
   writeDatabase,
 } from "~/database/open";
-import { marblesWorkspaces } from "~/database/tables";
 import { databasePath } from "~/paths";
 import { recordSpawned } from "~/process/spawned";
 import { workspaceStorage } from "~/storage/workspace";
+import { WorkspaceRegistry } from "~/storage/workspaces";
 import { cliArgs } from "./helpers/cli";
 import { type TestHome, testHome } from "./helpers/home";
 import { withProbeMigrationFolder } from "./helpers/migrations";
@@ -64,13 +64,13 @@ function dataFiles(dir: string): Record<string, string> {
 }
 
 function row(id: string) {
-  return { firstSeen: "x", id, lastSeen: "x", root: `/r/${id}` };
+  return { scope: id, syncedAt: 1 };
 }
 
 const ids = (database: StoreDatabase) =>
   database
-    .select({ id: marblesWorkspaces.id })
-    .from(marblesWorkspaces)
+    .select({ id: marblesObserverScopes.scope })
+    .from(marblesObserverScopes)
     .then((rows) => rows.map(({ id }) => id).sort());
 
 function processWith(
@@ -84,12 +84,12 @@ function processWith(
   writeFileSync(
     script,
     `import { initializeDatabase } from ${JSON.stringify(join(SRC, "database/open.ts"))};
-import { marblesWorkspaces } from ${JSON.stringify(join(SRC, "database/tables.ts"))};
+import { marblesObserverScopes } from ${JSON.stringify(import.meta.resolve("@foundry/events/store/tables"))};
 const opened = await initializeDatabase(${JSON.stringify(file)}, { migrations: ${JSON.stringify(migrations)} });
-await opened.database.insert(marblesWorkspaces).values({ firstSeen: "x", id: ${JSON.stringify(id)}, lastSeen: "x", root: "/r" });
+await opened.database.insert(marblesObserverScopes).values({scope:${JSON.stringify(id)},syncedAt:1});
 if (${JSON.stringify(then)} === "hold") {
   await opened.database.transaction(async (tx) => {
-    await tx.insert(marblesWorkspaces).values({ firstSeen: "x", id: "uncommitted", lastSeen: "x", root: "/r" });
+    await tx.insert(marblesObserverScopes).values({scope:"uncommitted",syncedAt:1});
     process.stdout.write("ready\\n");
     await new Promise(() => undefined);
   });
@@ -199,13 +199,13 @@ describe("reading the Marbles database", () => {
     await exited(await processWith(scratch(), file, "a", "exit"));
     await expect(
       readDatabase(file, (database) =>
-        database.insert(marblesWorkspaces).values(row("b"))
+        database.insert(marblesObserverScopes).values(row("b"))
       )
     ).rejects.toThrow();
     await processWith(scratch(), file, "b", "hold");
     await expect(
       readDatabase(file, (database) =>
-        database.insert(marblesWorkspaces).values(row("c"))
+        database.insert(marblesObserverScopes).values(row("c"))
       )
     ).rejects.toMatchObject({
       cause: expect.objectContaining({
@@ -220,7 +220,7 @@ describe("reading the Marbles database", () => {
     await processWith(scratch(), file, "a", "open");
     const write = (id: string) =>
       writeDatabase(file, (database) =>
-        database.insert(marblesWorkspaces).values(row(id))
+        database.insert(marblesObserverScopes).values(row(id))
       );
     await readDatabase(file, async (database) => {
       expect(await ids(database)).toEqual(["a"]);
@@ -304,12 +304,12 @@ describe("writing to the Marbles database outside the Marbles process", () => {
     const file = join(scratch(), "marbles.db");
     await exited(await processWith(work, file, "a", "exit"));
     await writeDatabase(file, async (database) => {
-      await database.insert(marblesWorkspaces).values(row("b"));
+      await database.insert(marblesObserverScopes).values(row("b"));
     });
     await expect(
       writeDatabase(
         file,
-        (database) => database.insert(marblesWorkspaces).values(row("c")),
+        (database) => database.insert(marblesObserverScopes).values(row("c")),
         { migrations: next }
       )
     ).rejects.toThrow(OLDER);
@@ -368,11 +368,9 @@ describe("the CLI on the Marbles database", () => {
     const stored = async () => {
       const opened = await initializeDatabase(databasePath(state));
       try {
-        const [record] = await opened.database
-          .select({ hosted: marblesWorkspaces.hosted })
-          .from(marblesWorkspaces)
-          .where(eq(marblesWorkspaces.id, workspace.id));
-        return record?.hosted;
+        return (
+          await new WorkspaceRegistry({ directory: state }).read(workspace.id)
+        )?.hosted;
       } finally {
         opened.close();
       }

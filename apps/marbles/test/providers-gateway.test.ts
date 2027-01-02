@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -21,14 +21,14 @@ import { defineProvider } from "~/authoring/providers";
 import { createEngine } from "~/create";
 import type { MarblesDatabase } from "~/database/open";
 import { initializeDatabase } from "~/database/open";
-import { DatabaseProviderStore } from "~/database/providers";
-import { marblesProviderConfigurations } from "~/database/tables";
 import type { Engine } from "~/lib/engine";
 import { ProviderConfiguration } from "~/lib/providers";
 import type { ProviderPlugin } from "~/lib/providers/plugins";
 import { databasePath } from "~/paths";
 import { gateway as gatewayPlugin } from "~/providers/gateway";
 import { vercel } from "~/providers/vercel";
+import { providerStoreAt } from "~/storage/providers";
+import { recoveryDirectory } from "~/storage/state";
 import { pluginOf } from "./helpers/plugins";
 
 const ENV = { GW_KEY: "secret" };
@@ -123,7 +123,7 @@ async function machineProviders(
   providers: readonly object[],
   database = opened
 ): Promise<void> {
-  await new DatabaseProviderStore({ database: database.database }).update(
+  await providerStoreAt(recoveryDirectory(database.file)).update(
     undefined,
     () => ({
       machine: { providers, version: 1 } as never,
@@ -181,7 +181,7 @@ function configuration(
       environment: ENV,
       models,
       plugins: [pluginOf(gatewayPlugin), pluginOf(other), ...extra],
-      store: new DatabaseProviderStore({ database: opened.database }),
+      store: providerStoreAt(recoveryDirectory(opened.file)),
       ...(workspace
         ? { workspace: { dir: workspace, id: "ws", root: state } }
         : {}),
@@ -424,9 +424,10 @@ it("starts when its provider configuration became unreadable after the engine wa
   const lines: string[] = [];
   const engine = engineOver((line) => lines.push(line));
   try {
-    await opened.database
-      .update(marblesProviderConfigurations)
-      .set({ configuration: "not json" });
+    writeFileSync(
+      join(state, "provider-settings.json"),
+      JSON.stringify({ revision: 2, scopes: { "": false } })
+    );
     await engine.start();
     expect(lines.some((line) => line.startsWith("[providers]"))).toBe(true);
   } finally {
@@ -528,10 +529,9 @@ it("asks no gateway the workspace's order leaves out", async () => {
   await configure(baseURL);
   const workspace = join(state, "workspace");
   mkdirSync(workspace);
-  await new DatabaseProviderStore({ database: opened.database }).update(
-    "ws",
-    () => ({ workspace: { order: ["other"], providers: [], version: 1 } })
-  );
+  await providerStoreAt(recoveryDirectory(opened.file)).update("ws", () => ({
+    workspace: { order: ["other"], providers: [], version: 1 },
+  }));
   const { configuration: configured, models } = configuration([], workspace);
   try {
     expect(await configured.refresh()).toEqual([]);

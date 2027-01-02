@@ -63,6 +63,7 @@
         "@foundry/artifacts": "workspace:*",
         "@foundry/authorization": "workspace:*",
         "@foundry/core": "workspace:*",
+        "@foundry/events": "workspace:*",
         "@foundry/lib": "workspace:*",
         "@foundry/models": "workspace:*",
         "@foundry/prompts": "workspace:*",
@@ -168,6 +169,7 @@
         "@foundry/artifacts": "workspace:*",
         "@foundry/authorization": "workspace:*",
         "@foundry/core": "workspace:*",
+        "@foundry/events": "workspace:*",
         "@foundry/lib": "workspace:*",
         "@foundry/module-template": "workspace:*",
         "@foundry/modules": "workspace:*",
@@ -334,6 +336,7 @@
         "@ai-sdk/mcp": "2.0.106",
         "@foundry/authorization": "workspace:*",
         "@foundry/core": "workspace:*",
+        "@foundry/events": "workspace:*",
         "@foundry/lib": "workspace:*",
         "ai": "7.0.184",
         "zod": "^4.6.7",
@@ -360,6 +363,7 @@
       "version": "0.1.0",
       "dependencies": {
         "@foundry/core": "workspace:*",
+        "@foundry/events": "workspace:*",
         "@foundry/lib": "workspace:*",
         "@foundry/workspaces": "workspace:*",
         "@noble/hashes": "^2.4.0",
@@ -433,6 +437,29 @@
       "optionalPeers": [
         "@ai-sdk/provider",
         "ai",
+      ],
+    },
+    "packages/events": {
+      "name": "@foundry/events",
+      "version": "0.1.0",
+      "dependencies": {
+        "@foundry/core": "workspace:*",
+        "@foundry/lib": "workspace:*",
+      },
+      "devDependencies": {
+        "@foundry/tsconfig": "workspace:*",
+        "@libsql/client": "^0.18.0",
+        "@types/bun": "1.4.5",
+        "@vitest/coverage-v8": "^5.1.2",
+        "drizzle-orm": "^0.45.4",
+        "typescript": "^6.0.3",
+        "vitest": "^5.1.2",
+      },
+      "peerDependencies": {
+        "drizzle-orm": "^0.45.4",
+      },
+      "optionalPeers": [
+        "drizzle-orm",
       ],
     },
     "packages/lib": {
@@ -532,6 +559,7 @@
       "name": "@foundry/queue",
       "version": "0.1.0",
       "dependencies": {
+        "@foundry/events": "workspace:*",
         "@foundry/lib": "workspace:*",
         "effect": "^4.1.7",
       },
@@ -557,6 +585,7 @@
       "version": "0.1.0",
       "dependencies": {
         "@foundry/core": "workspace:*",
+        "@foundry/events": "workspace:*",
         "@foundry/lib": "workspace:*",
         "ignore": "^7.0.17",
         "zod": "^4.6.7",
@@ -587,6 +616,7 @@
       "name": "@foundry/scheduling",
       "version": "0.1.0",
       "dependencies": {
+        "@foundry/events": "workspace:*",
         "@foundry/lib": "workspace:*",
         "@foundry/queue": "workspace:*",
         "croner": "^11.0.1",
@@ -614,6 +644,7 @@
       "version": "0.1.0",
       "dependencies": {
         "@foundry/core": "workspace:*",
+        "@foundry/events": "workspace:*",
         "@foundry/lib": "workspace:*",
         "zod": "^4.6.7",
       },
@@ -678,6 +709,7 @@
       "version": "0.1.0",
       "dependencies": {
         "@foundry/core": "workspace:*",
+        "@foundry/events": "workspace:*",
         "@foundry/lib": "workspace:*",
         "ignore": "^7.0.17",
         "zod": "^4.6.7",
@@ -1137,6 +1169,8 @@
     "@foundry/docs": ["@foundry/docs@workspace:apps/documentation"],
 
     "@foundry/documents": ["@foundry/documents@workspace:modules/documents"],
+
+    "@foundry/events": ["@foundry/events@workspace:packages/events"],
 
     "@foundry/foundry-agent-harness": ["@foundry/foundry-agent-harness@workspace:examples/foundry-agent-harness"],
 

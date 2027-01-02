@@ -131,10 +131,14 @@ export function gatedScheduleStore(
 export class MemoryTriggerStore implements TriggerStore {
   readonly #gate = new RecordsGate("the trigger store is closed");
   readonly #monitors = new Map<string, MonitorState>();
-  readonly #schedules = gatedScheduleStore(
-    Effect.runSync(makeMemoryScheduleStore),
-    (call) => this.#gate.run(call)
-  );
+  readonly #schedules: ScheduleStoreService;
+  constructor(
+    schedules: ScheduleStoreService = Effect.runSync(makeMemoryScheduleStore)
+  ) {
+    this.#schedules = gatedScheduleStore(schedules, (call) =>
+      this.#gate.run(call)
+    );
+  }
 
   clearMonitorFailure(key: string, stage?: MonitorFailureStage): Promise<void> {
     return this.#gate.run(async () => {

@@ -1,10 +1,10 @@
 ---
 title: Marbles State & Storage
-description: Inspect the Marbles disk layout under $FOUNDRY_ROOT, the marbles.db registry, run and artifact storage, locks, and restart recovery.
+description: Inspect the Marbles disk layout under $FOUNDRY_ROOT, the JSON workspace registry, run and artifact storage, locks, and restart recovery.
 sidebar:
   label: State
 date: 2026-12-04
-lastModified: 2027-01-01
+lastModified: 2027-01-02
 ---
 
 ## Persisted state
@@ -22,8 +22,7 @@ top-level directories that can each be overridden individually:
 
 - **`~/.foundry/marbles/`** (the **Marbles directory**, `marblesDir`, overridable
   via `MARBLES_DIR`): holds the files of the Marbles process, the one daemon for
-  this machine, and `marbles.db`—the registry of every workspace this machine has
-  run, and which of them the process hosts.
+  this machine, its JSON restart files, and the package records in `marbles.db`.
 - **`~/.foundry/workspaces/<workspace-id>/`** (`workspacesDir`, overridable via
   `FOUNDRY_WORKSPACES_DIR`): one workspace data directory per workspace (the
   workspace root above `.foundry/marbles`, named by the first twelve hex digits
@@ -41,22 +40,15 @@ top-level directories that can each be overridden individually:
   process.json            what it is: pid, host "daemon", socket, artifacts dir,
                           the Marbles version it runs (`marbles`), start time
   marbles.sock            the Unix socket it answers on, owner-only (mode 0600)
-  marbles.db              the Marbles database (SQLite, WAL mode, with its
-                          -wal and -shm files): every workspace's id, root,
-                          config, firstSeen, lastSeen, and whether it is hosted;
-                          every workspace's tasks, by workspace id, with each
-                          change they committed and which observers completed it;
-                          and, by workspace id, its workflow Runs, Execution Runs
-                          and their observations (as queue run entries), each schedule
-                          (including agent-created automations), cursor, and occurrence,
-                          each monitor's state, each agent turn's usage, its
-                          artifact and sandbox records, its agent grants, the
-                          approvals waiting in the feed, and which engine
-                          delivers its task changes; and the
-                          machine's and each workspace's provider configuration,
-                          with the key instance identities are digested with.
-                          Readable by its owner only (mode 0600), as provider
-                          settings can hold secrets
+  workspaces.json         project roots, config paths, working directories,
+                          hosting and trigger settings for restart
+  provider-settings.json  machine and workspace provider configuration
+  identity.json           key for recognizing existing agent sessions
+  monitors-<scope>.json   observations, pending launches and failures
+  usage-<scope>.json      per-turn token counts, cost and run attribution
+  marbles.db              package records in SQLite (WAL mode, owner-only)
+                          including tasks, events, agent sessions, runs, schedules,
+                          artifacts, grants, containers and workspace entries
   daemon.log              stdout and stderr of the background daemon
   settings.json           global dashboard preferences (the theme), shared by
                           every workspace; the one file meant to be edited by hand
@@ -112,7 +104,7 @@ Output journals are append-only. Lock files are created in place
 (below). Run files and JSON records an earlier Marbles wrote are not
 read. The persisted `config` field keeps
 its existing spelling and records the authoring folder or single-module path.
-A workspace is recorded in the database when it is attached to the Marbles
+A workspace is recorded in `workspaces.json` when it is attached to the Marbles
 process (`marbles`, `marbles start`, or `marbles trigger`), which sets
 `hosted: true`, and by a program that hosts it itself; `list`, `workspaces`,
 `sessions`, `watch`, and task reads leave an empty Marbles directory empty. Only a process holding `locks/process` in the Marbles
@@ -161,6 +153,27 @@ a database finds no tasks and creates nothing. A change is a writer, and
 with no Marbles process running makes and migrates the database under
 `locks/process`, as a program hosting a workspace does.
 
+### Workspace state and events
+
+The CLI and daemon write their own state as JSON in the Marbles directory.
+Each edit locks one file and atomically replaces it with an owner-only copy.
+Monitor and usage filenames use the SHA-256 digest of the workspace ID.
+Back up the JSON files with the database while Marbles is stopped.
+Protect them as credentials because provider settings may contain secrets.
+
+The workspace registry remembers the root, configuration, working directory,
+and hosting and trigger settings needed on restart. Monitor checkpoints keep
+the last observation, pending launch and latest failure. Model usage records
+keep per-turn token counts and costs for run totals. Provider settings and
+the identity key keep configured accounts and sessions stable across restarts.
+
+Resource reads use the scope on the package record. An ID can occur in more
+than one workspace when its package permits it. Supply the workspace to
+disambiguate a lookup. Marbles guards run IDs across workspaces because
+`marbles watch <runId>` and the output journal both use the bare ID.
+The daemon refreshes connected clients after commit.
+Reopening a view reads current records directly.
+
 Every change event a workspace's stores commit (its tasks, workflow Runs,
 artifacts, sandbox containers, agent sessions and workspace catalogue) that
 matches at least one persisted observer in `marbles_observers` is written as
@@ -174,7 +187,7 @@ all of a scope's observers are done with an event, that receiver row moves to
 the event, receiver, and delivery rows are deleted immediately. Calling
 `event.propagate()` adds a receiver row for the nearest enclosing registered
 workspace (found by comparing whole path segments on real paths from
-`marbles_workspaces`) on that same event as soon as it is called, deduplicating
+the workspace registry) on that same event as soon as it is called, deduplicating
 by receiver so retries never redeliver. If that workspace has never synced its
 observers (`marbles_observer_scopes`), its receiver row stays `unassigned`
 until its next start, and periodic cleanup drops receivers that remain
@@ -226,6 +239,21 @@ written: a title, description, id, or time holding U+0000, or a lone
 surrogate (not well-formed UTF-16). The error names the field. Metadata and
 tags are JSON and keep such characters.
 
+### Upgrading task observers
+
+Keep the same `observe(tasks, handler, options)` declarations. Replace reads
+of `delta.before` and `delta.after` with `kind`, `id` and the applicable
+`revision`, `changed`, `status`, `tagsAdded` and `tagsRemoved` fields. A
+deletion carries only its kind and ID. Read the current task separately
+when eligibility depends on it.
+
+Stop older generations before upgrading a shared database. Marbles migrates
+the five kinds of host state into JSON files before dropping the old
+tables and the resource index. If a destination already contains different
+data, the upgrade stops and leaves the database unchanged. The Events migration adds `payload_version` and `registration`.
+Pending task snapshots retain their event IDs and are converted to compact
+changes before filtering. Existing observer scopes stay with the host catalog.
+
 ### Sessions
 
 A workspace's agent sessions live in the Marbles database, scoped by the
@@ -247,8 +275,8 @@ one transaction that takes the database's write lock for its whole
 read-check-write, so two processes appending to one session keep both
 messages, and a change that fails writes nothing, however many sessions it
 touches. Creating a session under an id that already exists returns the
-existing one. `marbles sessions` and `marbles workspaces` read the database read-only,
-and without one find no sessions and create nothing.
+existing one. `marbles sessions` reads the database read-only. The workspace list
+comes from `workspaces.json`. Neither command creates missing state.
 
 Text the database cannot give back intact is refused before anything is
 written: an id, role, status or title holding U+0000, or a lone surrogate.
@@ -347,7 +375,7 @@ a link. On the dashboard this workspace's runs and
 triggers are live, from its engine; another workspace's are read from the
 database at most every two seconds, its triggers from their schedules, cursors and latest occurrences
 (`scheduling_schedules`, `scheduling_cursors`, `scheduling_occurrences`)
-and pending monitor launch (`marbles_monitor_states`), and offer no control there. A run or artifact
+and pending monitor launch, and offer no control there. A run or artifact
 its store deletes takes its shares with it in the same transaction. Sharing or unsharing an artifact records `artifact.shared` or
 `artifact.unshared`, naming the other workspace, as a delivery record for the
 owner's observers in the share's own transaction; only the owner's observers

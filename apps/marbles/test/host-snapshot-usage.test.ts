@@ -23,8 +23,8 @@ async function inHost(
   await writeFile(
     script,
     `import { join } from "node:path";
-import { sql } from "drizzle-orm";
-import { writeDatabase } from ${JSON.stringify(join(SRC, "database/open.ts"))};
+import {writeFileSync} from "node:fs";
+import {scopedFile} from ${JSON.stringify(join(SRC, "storage/state.ts"))};
 import { hostWorkspace } from ${JSON.stringify(join(SRC, "workspace/host.ts"))};
 const report = {};
 const state = ${JSON.stringify(join(root, "state"))};
@@ -108,9 +108,7 @@ await host.snapshot();
 globalThis.usageDown = true;
 report.downAgain = shown(await host.snapshot());
 globalThis.usageDown = false;
-await writeDatabase(join(state, "marbles.db"), (database) =>
-  database.run(sql\`drop table marbles_usage_facts\`)
-);
+writeFileSync(scopedFile(state,"usage",host.id),"broken");
 report.listingDown = shown(await host.snapshot());`
     );
 

@@ -133,6 +133,7 @@ async function promote(
     `stage:${nextStage}`,
   ];
   await tasks.update(task.id, {
+    expectedRevision: task.revision,
     ...(options.metadata === undefined
       ? {}
       : { metadata: { ...task.metadata, ...options.metadata } }),
@@ -335,12 +336,22 @@ export const intakeRouter = observe(
   tasks,
   async (event) => {
     for (const delta of event.data.tasks) {
-      const task = delta.after;
+      if (
+        delta.kind === "deleted" ||
+        !delta.tagsAdded?.some((tag) => tag.startsWith("stage:"))
+      ) {
+        continue;
+      }
+      const task = await tasks.get(delta.id);
       if (!task?.tags.includes("intake")) {
         continue;
       }
       const stage = stageOf(task);
-      if (stage === undefined || stage === stageOf(delta.before)) {
+      if (
+        stage === undefined ||
+        !delta.tagsAdded.includes(`stage:${stage}`) ||
+        task.revision !== delta.revision
+      ) {
         continue;
       }
 

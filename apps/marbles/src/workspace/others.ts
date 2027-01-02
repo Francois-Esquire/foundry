@@ -4,7 +4,6 @@ import type { StoreDatabase } from "~/database/open";
 import { ResourceView } from "~/database/resources";
 import type { ScheduleSnapshot } from "~/database/triggers";
 import { storedSchedules } from "~/database/triggers";
-import { WorkspaceRegistry } from "~/database/workspaces";
 import { NODE_OWNER_LIVENESS } from "~/host/liveness";
 import type {
   OwnerWorkspace,
@@ -12,6 +11,7 @@ import type {
   TriggerSnapshot,
 } from "~/model/dashboard";
 import { isInsideDir } from "~/storage/workspace";
+import { WorkspaceRegistry } from "~/storage/workspaces";
 import type { OtherWorkspaces } from "./snapshot";
 import { storedRunSnapshot } from "./snapshot";
 
@@ -20,6 +20,7 @@ const REFRESH_MS = 2000;
 
 export interface OtherWorkspacesOptions {
   readonly database: StoreDatabase;
+  readonly marblesDir: string;
   readonly workspace: string;
   readonly workspacesDir?: string;
 }
@@ -34,7 +35,7 @@ export function otherWorkspaces(
       : (id: string) => isInsideDir(workspacesDir, id);
   const registry = new WorkspaceRegistry({
     acceptWorkspace: accepts,
-    database,
+    directory: options.marblesDir,
   });
   const view = new ResourceView({ database });
   let last: { readonly at: number; readonly read: OtherWorkspaces } | undefined;
@@ -56,9 +57,14 @@ export function otherWorkspaces(
     );
     const triggerGroups = await Promise.all(
       otherOwners.map(async (owner) =>
-        (await storedSchedules(database, owner.id, NODE_OWNER_LIVENESS)).map(
-          (stored) => triggerSnapshot(stored, owner)
-        )
+        (
+          await storedSchedules(
+            database,
+            options.marblesDir,
+            owner.id,
+            NODE_OWNER_LIVENESS
+          )
+        ).map((stored) => triggerSnapshot(stored, owner))
       )
     );
     const runs = otherRuns.map(({ workspaceId, value }) =>

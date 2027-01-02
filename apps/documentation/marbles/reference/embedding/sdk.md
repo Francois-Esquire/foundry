@@ -4,7 +4,7 @@ description: Run Marbles from a Node backend via @foundry.sh/marbles/sdk with on
 sidebar:
   label: SDK
 date: 2026-12-23
-lastModified: 2027-01-01
+lastModified: 2027-01-02
 ---
 
 `@foundry.sh/marbles/sdk` is the entry for a Node backend. Its `Marbles` class
@@ -39,7 +39,8 @@ host adapter themselves.
 | --- | --- |
 | `root` | The workspace directory commands and agents run in. Required. |
 | `definitions` | The steps and workflows that can be launched by name. |
-| `store` | Where state is kept. Omitted, everything is in memory. |
+| `store` | Storage for domain records and event delivery. Defaults to memory. |
+| `state` | Directory for local JSON files. Omit it to use the defaults below. |
 | `execution` | `"own"` (default) or `"external"`; see [below](#execution). |
 | `workspaceId` | Separates workspaces that share one store. Defaults to `"default"`. |
 | `pools` | Pool limits, as on the engine. The default pool allows four runs at once. |
@@ -48,8 +49,8 @@ host adapter themselves.
 
 ## Store
 
-`sqliteStore(target)` keeps runs, sessions, tasks, triggers, usage and
-artifact records in one SQLite database.
+`sqliteStore(target)` keeps package data including runs, sessions, tasks,
+schedules, event deliveries and artifact records in SQLite.
 
 - **A file path** opens that file, creating and migrating it when needed.
   `dispose()` closes it.
@@ -62,6 +63,34 @@ instance that has the definition runs its queued runs; an interrupted running
 attempt resumes on a later attempt only if its workflow or launch configured a
 `retry` policy (such as `{ retry: { maxAttempts: 3 } }`) with attempts
 remaining, and otherwise settles as failed.
+
+### Saving host state separately
+
+With just `root`, each instance starts in memory. To retain provider
+configuration, session identity keys, usage totals and monitor checkpoints
+across restarts, give the SDK a directory.
+
+```ts
+import { Marbles } from "@foundry.sh/marbles/sdk";
+
+const marbles = new Marbles({ root: process.cwd(), state: "./.marbles" });
+```
+
+This writes owner-only JSON files on demand. Runs, tasks, session transcripts,
+schedule cursors and pending event deliveries still live in memory unless you
+also pass `store`. The SDK uses the same files as the
+[local host](/marbles/reference/operations/state#workspace-state-and-events).
+
+With `sqliteStore("./state/marbles.db")`, host files live beside the database.
+For other filenames the default directory is the file path followed by
+`.state`. Pass `state` to select a different directory. Use a separate
+directory for each independent host.
+
+When you supply an open database, host state stays in memory unless you
+supply a directory. This supports a database without a local filesystem.
+An older database with saved host data needs a directory on first upgrade
+so Marbles can export those records safely. Keep using that directory to
+recover them on subsequent starts.
 
 ## Launch and read runs
 

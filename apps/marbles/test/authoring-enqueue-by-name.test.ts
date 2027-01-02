@@ -204,20 +204,24 @@ describe("run.enqueue(name)", () => {
       tasks,
       async (event) => {
         for (const delta of event.data.tasks) {
-          if (delta.before !== null || delta.after === null) {
+          if (delta.kind !== "created") {
+            continue;
+          }
+          const task = await tasks.get(delta.id);
+          if (!task) {
             continue;
           }
           deliveries += 1;
           const { id } = await run.enqueue(
             "by-name-review",
-            { title: delta.after.title },
-            { key: `review:${delta.after.id}` }
+            { title: task.title },
+            { key: `review:${task.id}` }
           );
           launched.push(id);
           if (deliveries === 1) {
             throw new Error("crashed before saving the run");
           }
-          await tasks.update(delta.after.id, { metadata: { run: id } });
+          await tasks.update(task.id, { metadata: { run: id } });
         }
       },
       { name: "by-name-dispatcher" }

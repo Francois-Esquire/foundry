@@ -27,6 +27,9 @@ explains which checkout a run uses and who owns its worktree.
 
 ## Hosts and storage
 
+- Packages own tables. Keep host state in memory and use JSON for recovery.
+  Consider extracting growing subsystems into packages. Never add a table
+  without an explicit decision.
 - Keep the steward stateless. Generations own workspace engines and SQLite.
   Check the [host lifecycle](CONTEXT.md#host-lifecycle) for handoff rules
   and [restart behavior](../documentation/marbles/reference/operations/state.md#what-survives-a-restart)
@@ -35,7 +38,8 @@ explains which checkout a run uses and who owns its worktree.
   [validated contract](src/process/contract.ts). Reuse the host's
   [database handle](src/database/open.ts). Closing a separate descriptor
   for the same file can drop SQLite locks for the whole process.
-- Record changes and their events in the same transaction via `onCommit`.
+- Bind `events` to the writing store so changes and deliveries commit together.
+  Keep Queue’s workflow projection in Marbles.
   Keep delivery operations to conditional statements or atomic batches.
   Use [delivery leases](CONTEXT.md#daemon-and-durable-resources) across machines.
 - Keep credentials out of errors and logs. The [usage ADR](docs/adr/0001-run-usage-attribution-and-access.md)

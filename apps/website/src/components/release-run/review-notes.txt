@@ -41,13 +41,11 @@ export const changelog = monitor("CHANGELOG.md")
   });
 
 export const onDraft = observe(tasks, async (event) => {
-  const finished = event.data.tasks.some(
-    ({ before, after }) =>
-      after?.tags.includes("draft") &&
-      before?.status !== "completed" &&
-      after.status === "completed"
-  );
-  if (finished) {
-    await run.enqueue(review, {}, { key: event.id });
+  for (const delta of event.data.tasks) {
+    if (delta.kind === "deleted" || delta.status !== "completed") continue;
+    if ((await tasks.get(delta.id))?.tags.includes("draft")) {
+      await run.enqueue(review, {}, { key: event.id });
+      break;
+    }
   }
 });

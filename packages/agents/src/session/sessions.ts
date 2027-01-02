@@ -1,4 +1,9 @@
 import type { Page } from "@foundry/core/pagination";
+import {
+  EVENTS,
+  type EventSource,
+  eventChannel,
+} from "@foundry/events/binding";
 import { generateId } from "@foundry/lib/id";
 import { pageAfter } from "@foundry/lib/pagination";
 import { cloneMetadataPatch, mergeMetadata } from "@foundry/lib/patch";
@@ -86,6 +91,11 @@ export class Sessions {
   readonly #store: SessionStore;
   #tail: Promise<unknown> = Promise.resolve();
 
+  get [EVENTS](): EventSource<
+    import("../schema").SessionChangeEvent
+  >[typeof EVENTS] {
+    return { channel: eventChannel(this.#store) };
+  }
   constructor(options: SessionsOptions = {}) {
     this.#clock = options.clock ?? systemClock;
     this.#id = options.id ?? generateId;

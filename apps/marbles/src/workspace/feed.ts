@@ -3,15 +3,16 @@ import { blobFiles } from "@foundry/artifacts/node";
 import { SqliteArtifactStore } from "@foundry/artifacts/store/sqlite";
 import { asBusy } from "~/database/busy";
 import type { StoreDatabase } from "~/database/open";
-import { WorkspaceRegistry } from "~/database/workspaces";
 import type { FeedEntrySnapshot, FeedReader } from "~/lib/feed/read";
 import { feedReader } from "~/lib/feed/read";
 import { artifactBlobsPath } from "~/paths";
 import { isInsideDir } from "~/storage/workspace";
+import { WorkspaceRegistry } from "~/storage/workspaces";
 
 export interface WorkspaceFeedOptions {
   readonly artifacts: string;
   readonly database: StoreDatabase;
+  readonly marblesDir: string;
   readonly own: FeedReader;
   readonly workspace: string;
   readonly workspacesDir: string;
@@ -23,7 +24,7 @@ export function workspaceFeed(options: WorkspaceFeedOptions): FeedReader {
   const { artifacts, database, own, workspace, workspacesDir } = options;
   const registry = new WorkspaceRegistry({
     acceptWorkspace: (workspaceId) => isInsideDir(workspacesDir, workspaceId),
-    database,
+    directory: options.marblesDir,
   });
   const files = blobFiles(artifactBlobsPath(artifacts));
   const readers = new Map<string, FeedReader>();

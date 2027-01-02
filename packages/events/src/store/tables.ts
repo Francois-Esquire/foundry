@@ -7,17 +7,6 @@ import {
   uniqueIndex,
 } from "drizzle-orm/sqlite-core";
 
-export const marblesWorkspaces = sqliteTable("marbles_workspaces", {
-  config: text(),
-  cwd: text(),
-  firstSeen: text("first_seen").notNull(),
-  hosted: integer({ mode: "boolean" }).notNull().default(false),
-  id: text().primaryKey(),
-  lastSeen: text("last_seen").notNull(),
-  root: text().notNull(),
-  triggers: integer({ mode: "boolean" }).notNull().default(true),
-});
-
 export const marblesEvents = sqliteTable(
   "marbles_events",
   {
@@ -26,6 +15,7 @@ export const marblesEvents = sqliteTable(
       .notNull(),
     failedAt: integer("failed_at"),
     id: text().notNull(),
+    payloadVersion: integer("payload_version"),
     recordedAt: integer("recorded_at").notNull(),
     scope: text().notNull(),
     sequence: integer().primaryKey({ autoIncrement: true }),
@@ -110,60 +100,9 @@ export const marblesObservers = sqliteTable(
 );
 
 export const marblesObserverScopes = sqliteTable("marbles_observer_scopes", {
+  registration: text({ enum: ["catalog", "incremental"] }),
   scope: text().primaryKey(),
   syncedAt: integer("synced_at").notNull(),
-});
-
-export const marblesMonitorStates = sqliteTable(
-  "marbles_monitor_states",
-  {
-    failure: text({ mode: "json" }).$type<{
-      readonly count: number;
-      readonly error: string;
-      readonly since: string;
-      readonly stage: "poll" | "handler" | "launch";
-    }>(),
-    key: text().notNull(),
-    observed: text({ mode: "json" }).$type<Record<string, unknown>>().notNull(),
-    pending: text({ mode: "json" }).$type<{
-      readonly input: unknown;
-      readonly workflow: string;
-    }>(),
-    scope: text().notNull(),
-  },
-  (table) => [primaryKey({ columns: [table.scope, table.key] })]
-);
-
-export const marblesUsageFacts = sqliteTable(
-  "marbles_usage_facts",
-  {
-    fact: text({ mode: "json" }).$type<unknown>().notNull(),
-    revision: integer().notNull(),
-    runId: text("run_id"),
-    scope: text().notNull(),
-    turnId: text("turn_id").notNull(),
-  },
-  (table) => [
-    primaryKey({ columns: [table.scope, table.turnId] }),
-    index("marbles_usage_facts_scope_revision").on(table.scope, table.revision),
-  ]
-);
-
-export const marblesProviderConfigurations = sqliteTable(
-  "marbles_provider_configurations",
-  {
-    configuration: text().notNull(),
-    revision: integer().notNull(),
-    scope: text().primaryKey(),
-  },
-  (table) => [
-    index("marbles_provider_configurations_revision").on(table.revision),
-  ]
-);
-
-export const marblesIdentityKeys = sqliteTable("marbles_identity_keys", {
-  id: integer().primaryKey(),
-  key: text().notNull(),
 });
 
 export const marblesDeliveryLeases = sqliteTable("marbles_delivery_leases", {
@@ -174,22 +113,11 @@ export const marblesDeliveryLeases = sqliteTable("marbles_delivery_leases", {
   scope: text().primaryKey(),
 });
 
-export const marblesResourceChanges = sqliteTable(
-  "marbles_resource_changes",
-  {
-    id: text().notNull(),
-    kind: text({
-      enum: ["artifact", "run", "sandbox", "session", "task", "workspace"],
-    }).notNull(),
-    removed: integer({ mode: "boolean" }).notNull().default(false),
-    sequence: integer().primaryKey({ autoIncrement: true }),
-    workspaceId: text("workspace_id"),
-  },
-  (table) => [
-    uniqueIndex("marbles_resource_changes_kind_id").on(table.kind, table.id),
-    index("marbles_resource_changes_workspace_sequence").on(
-      table.workspaceId,
-      table.sequence
-    ),
-  ]
-);
+export const eventTables = [
+  marblesEvents,
+  marblesEventReceivers,
+  marblesEventDeliveries,
+  marblesObservers,
+  marblesObserverScopes,
+  marblesDeliveryLeases,
+] as const;

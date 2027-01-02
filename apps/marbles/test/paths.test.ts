@@ -22,7 +22,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { step } from "~/authoring";
 import { initializeDatabase } from "~/database/open";
 import { DatabaseWorkspaceRecords } from "~/database/tasks";
-import { WorkspaceRegistry } from "~/database/workspaces";
 import { Engine } from "~/entries/engine";
 import {
   ARTIFACTS_DIR_ENV,
@@ -36,6 +35,7 @@ import { connect } from "~/process/client";
 import { startDaemon } from "~/process/daemon";
 import { hasRunOutput } from "~/storage/output";
 import { workspaceStorage } from "~/storage/workspace";
+import { WorkspaceRegistry } from "~/storage/workspaces";
 
 const roots: string[] = [];
 
@@ -182,7 +182,7 @@ describe("configured Marbles directories", () => {
 
     const opened = await initializeDatabase(databasePath(marblesDir));
     try {
-      await new WorkspaceRegistry({ database: opened.database }).touch(
+      await new WorkspaceRegistry({ directory: marblesDir }).touch(
         parentWs,
         null
       );

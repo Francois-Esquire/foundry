@@ -24,7 +24,7 @@ import {
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { providerStoreAt, writeDatabase } from "~/database/open";
+import { writeDatabase } from "~/database/open";
 import { type Layout, layout } from "~/paths";
 import { reconnectProcess } from "~/process/access";
 import { Channel, socketTransport } from "~/process/channel";
@@ -38,6 +38,7 @@ import {
 } from "~/process/client";
 import { type HelloResult, PROTOCOL } from "~/process/protocol";
 import { recordSpawned, SPAWN_RECORD_ENV } from "~/process/spawned";
+import { providerStoreAt } from "~/storage/providers";
 import { version } from "../package.json";
 import { cliArgs } from "./helpers/cli";
 import { exitedPid, seedExecution } from "./helpers/executions";

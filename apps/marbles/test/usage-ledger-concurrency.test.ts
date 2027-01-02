@@ -4,31 +4,23 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import type { MarblesDatabase } from "~/database/open";
-import { initializeDatabase } from "~/database/open";
-import { DatabaseUsageStore } from "~/database/usage";
 import { UsageLedger } from "~/lib/usage";
-import { databasePath } from "~/paths";
 import { recordSpawned } from "~/process/spawned";
+import { usageAt } from "~/storage/usage";
 import { directFact } from "./helpers/usage-store";
 
 let state: string;
-let database: MarblesDatabase;
 
 beforeEach(async () => {
   state = await mkdtemp(join(tmpdir(), "marbles-usage-concurrency-"));
-  database = await initializeDatabase(databasePath(state));
 });
 
 afterEach(async () => {
-  database.close();
   await rm(state, { force: true, recursive: true });
 });
 
 function ledger(): UsageLedger {
-  return new UsageLedger(
-    new DatabaseUsageStore({ database: database.database, scope: "ws" })
-  );
+  return new UsageLedger(usageAt(state, "ws"));
 }
 
 it("two engines recording into one direct session at once keep both facts, priced and owned", async () => {
@@ -57,8 +49,7 @@ function writer(id: number, barrier: string) {
   const script = `
     const { existsSync, writeFileSync } = await import("node:fs");
     const { UsageLedger } = await import(${JSON.stringify(join(SOURCE, "lib/usage/index.ts"))});
-    const { DatabaseUsageStore } = await import(${JSON.stringify(join(SOURCE, "database/usage.ts"))});
-    const { openDatabase } = await import(${JSON.stringify(join(SOURCE, "database/open.ts"))});
+    const {usageAt} = await import(${JSON.stringify(join(SOURCE, "storage/usage.ts"))});
     const barrier = ${JSON.stringify(barrier)};
     writeFileSync(barrier + ".ready-${id}", "");
     const until = Date.now() + ${READY_MS};
@@ -66,16 +57,14 @@ function writer(id: number, barrier: string) {
       if (Date.now() > until) process.exit(2);
       await Bun.sleep(1);
     }
-    const opened = await openDatabase(${JSON.stringify(databasePath(state))});
     const ledger = new UsageLedger(
-      new DatabaseUsageStore({ database: opened.database, scope: "ws" })
+      usageAt(${JSON.stringify(state)},"ws")
     );
     const fact = ${JSON.stringify(directFact("template"))};
     const saved = [];
     for (let turn = 0; turn < ${TURNS}; turn += 1) {
       saved.push((await ledger.record({ ...fact, turnId: "w${id}-" + turn })).saved);
     }
-    opened.close();
     console.log(JSON.stringify(saved));
   `;
   const child = spawn("bun", ["-e", script], {

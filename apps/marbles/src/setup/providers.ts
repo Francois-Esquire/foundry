@@ -1,6 +1,5 @@
 import { Models } from "@foundry/models";
 import { loadSettings } from "~/cli/settings";
-import { providerStoreAt } from "~/database/open";
 import {
   foundryRootFrom,
   hasClaudeSandboxLogin,
@@ -25,6 +24,7 @@ import {
   type SetupUnavailableProvider,
   toProviderScope,
 } from "~/setup/types";
+import { providerStoreAt } from "~/storage/providers";
 
 export interface ProviderInspectOptions {
   readonly env?: Readonly<Record<string, string>>;

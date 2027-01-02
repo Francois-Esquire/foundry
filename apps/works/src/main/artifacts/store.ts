@@ -6,6 +6,7 @@ import {
   pruneOrphanBlobFiles,
   SqliteArtifactStore,
 } from "@foundry/artifacts/store/sqlite";
+import type { EventRecorder } from "@foundry/events/binding";
 import { sql } from "drizzle-orm";
 import { confineArtifactSubstrate, confinedFileReader } from "./confinement";
 
@@ -84,7 +85,9 @@ export interface OpenWorksArtifactsOptions {
   readonly allowedFileRoots?: readonly string[];
   readonly blobDirectory: string;
   readonly database: ArtifactDatabase;
+  readonly events?: EventRecorder;
   readonly maxFileBytes?: number;
+  readonly onOpen?: (artifacts: Artifacts) => Promise<void>;
   readonly scope?: string;
 }
 
@@ -101,6 +104,7 @@ export async function openWorksArtifacts(
   await ensureArtifactTables(options.database);
   const store = new SqliteArtifactStore({
     database: options.database,
+    ...(options.events ? { events: options.events } : {}),
     exactTotal: true,
     scope: options.scope ?? WORKS_ARTIFACTS_SCOPE,
   });
@@ -119,5 +123,6 @@ export async function openWorksArtifacts(
     orphanGraceMs: STARTUP_ORPHAN_GRACE_MS,
   });
   await artifacts.recover();
+  await options.onOpen?.(artifacts);
   return confineArtifactSubstrate(artifacts, options.allowedFileRoots);
 }

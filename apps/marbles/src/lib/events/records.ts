@@ -1,13 +1,9 @@
-import { ownedWrite } from "@foundry/lib/plain-json";
-import type { TaskStore, TaskStoreWrite } from "@foundry/tasks";
+import { Events } from "@foundry/events";
+import { MemoryEventStore } from "@foundry/events/store/memory";
+import type { TaskStore } from "@foundry/tasks";
 import { MemoryTaskStore, scopedTaskStore } from "@foundry/tasks/store/memory";
 import type { MarblesEvent, RawEvent } from "~/lib/events/source";
-import {
-  assertEventScope,
-  sourceKey,
-  TASKS,
-  toMarblesEvent,
-} from "~/lib/events/source";
+import { assertEventScope, toMarblesEvent } from "~/lib/events/source";
 import type { DeliveryStore } from "~/lib/events/store";
 import { DEFAULT_LEASE_TTL_MS, MemoryDeliveryStore } from "~/lib/events/store";
 import { EmitListeners, RecordsGate } from "./records-gate";
@@ -27,30 +23,18 @@ export interface DeliveryLease {
 }
 
 interface MemoryHub {
+  readonly bindings: Map<string, Events>;
   readonly listeners: Map<string, EmitListeners>;
   readonly store: MemoryDeliveryStore;
 }
 
-function owning(
-  write: TaskStoreWrite,
-  work: (owned: TaskStoreWrite) => Promise<void>
-): Promise<void> {
-  let owned: TaskStoreWrite;
-  try {
-    owned = ownedWrite(write);
-  } catch (error) {
-    return Promise.reject(error);
-  }
-  return work(owned);
-}
-
-const TASKS_KEY = sourceKey(TASKS) ?? "tasks";
 const hubsByStore = new WeakMap<MemoryTaskStore, MemoryHub>();
 
 function hubOf(backing: MemoryTaskStore): MemoryHub {
   let hub = hubsByStore.get(backing);
   if (hub === undefined) {
     hub = {
+      bindings: new Map(),
       listeners: new Map(),
       store: new MemoryDeliveryStore(),
     };
@@ -87,89 +71,31 @@ export class MemoryWorkspaceRecords implements WorkspaceRecords {
     assertEventScope(scope);
     this.#scope = scope;
     const backing = options.store ?? new MemoryTaskStore();
-    const store = scopedTaskStore(backing, scope);
     const hub = hubOf(backing);
     this.#hub = hub;
     this.#listeners = listenersOf(hub, scope);
-    const rawDeliveries = hub.store.forScope(scope, (receiver) => {
-      hub.listeners.get(receiver)?.emit();
-    });
+    const onWake = (receiver: string) => hub.listeners.get(receiver)?.emit();
+    let events = hub.bindings.get(scope);
+    if (!events) {
+      events = new Events({
+        store: new MemoryEventStore({ memory: hub.store, onWake, scope }),
+      });
+      hub.bindings.set(scope, events);
+    }
+    const store = scopedTaskStore(backing, scope, { events });
+    const rawDeliveries = hub.store.forScope(scope, onWake);
     this.#rawDeliveries = rawDeliveries;
     this.deliveries = gateDeliveryStore(rawDeliveries, this.#gate);
-    interface PendingBatch {
-      readonly events: readonly MarblesEvent[];
-      readonly recordedAt: number;
-      readonly targetScope: string;
-    }
-    const collect =
-      (into: PendingBatch[]) =>
-      (committed: TaskStoreWrite, targetScope: string): void => {
-        const events = committed.events ?? [];
-        if (events.length === 0) {
-          return;
-        }
-        const prepared = events.map((raw) => toMarblesEvent(raw, targetScope));
-        into.push({
-          events: prepared,
-          recordedAt: Date.now(),
-          targetScope,
-        });
-      };
-    const settle = (entries: readonly PendingBatch[]) => {
-      for (const { events, recordedAt, targetScope } of entries) {
-        const woken = hub.store.record(
-          TASKS_KEY,
-          events,
-          [targetScope],
-          recordedAt
-        );
-        for (const receiver of woken) {
-          hub.listeners.get(receiver)?.emit();
-        }
-      }
-    };
     this.taskStore = {
       children: (parentId) => this.#gate.run(() => store.children(parentId)),
-      commit: (write) =>
-        owning(write, (owned) =>
-          this.#gate.run(async () => {
-            const entries: PendingBatch[] = [];
-            await scopedTaskStore(backing, scope, {
-              onCommit: collect(entries),
-            }).commit(owned);
-            settle(entries);
-          })
-        ),
+      commit: (write) => this.#gate.run(() => store.commit(write)),
       dependenciesOf: (ids) => this.#gate.run(() => store.dependenciesOf(ids)),
       get: (id) => this.#gate.run(() => store.get(id)),
       list: (query) => this.#gate.run(() => store.list(query)),
       listDependencies: (targetScope) =>
         this.#gate.run(() => store.listDependencies(targetScope)),
       scope,
-      transaction: (work) =>
-        this.#gate.run(async () => {
-          const entries: PendingBatch[] = [];
-          const result = await backing.transaction((view) => {
-            const scopedView = scopedTaskStore(view, scope);
-            return work({
-              children: (parentId) => scopedView.children(parentId),
-              commit: (write) =>
-                owning(write, (owned) =>
-                  scopedTaskStore(view, scope, {
-                    onCommit: collect(entries),
-                  }).commit(owned)
-                ),
-              dependenciesOf: (ids) => scopedView.dependenciesOf(ids),
-              get: (id) => scopedView.get(id),
-              list: (query) => scopedView.list(query),
-              listDependencies: (targetScope) =>
-                scopedView.listDependencies(targetScope),
-              scope,
-            });
-          });
-          settle(entries);
-          return result;
-        }),
+      transaction: (work) => this.#gate.run(() => store.transaction(work)),
     };
   }
 

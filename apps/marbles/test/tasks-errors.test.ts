@@ -68,7 +68,7 @@ if (opened === undefined) {
   throw new Error("missing database");
 }
 const held = await opened.database.$client.transaction("write");
-await held.execute("INSERT INTO marbles_workspaces (first_seen, id, last_seen, root) VALUES ('t', 'holder', 't', '/')");
+await held.execute("INSERT INTO marbles_observer_scopes (scope,synced_at) VALUES ('holder',1)");
 process.stdout.write("held\\n");
 await new Promise<void>((done) => {
   process.stdin.resume();

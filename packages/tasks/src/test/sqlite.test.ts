@@ -214,7 +214,14 @@ describe("SqliteTaskStore", () => {
       at: toIsoString(created.createdAt),
       dependencies: { added: [], removed: [] },
       id: expect.any(String),
-      tasks: [{ after: created, before: null, id: created.id }],
+      tasks: [
+        {
+          id: created.id,
+          kind: "created" as const,
+          revision: created.revision,
+          status: created.status,
+        },
+      ],
       type: "tasks.changed",
     });
   });
@@ -245,7 +252,14 @@ describe("SqliteTaskStore", () => {
               at: toIsoString(record.createdAt),
               dependencies: { added: [], removed: [] },
               id: `event-${name}`,
-              tasks: [{ after: { ...record }, before: null, id: record.id }],
+              tasks: [
+                {
+                  id: record.id,
+                  kind: "created" as const,
+                  revision: record.revision,
+                  status: record.status,
+                },
+              ],
               type: "tasks.changed",
             } satisfies TaskEvent,
           ],
@@ -258,7 +272,7 @@ describe("SqliteTaskStore", () => {
           (record.metadata.list as string[]).push("changed");
         }
         for (const delta of write.events.flatMap((event) => event.tasks)) {
-          Object.assign(delta.after, { title: "changed" });
+          Object.assign(delta, { status: "cancelled" });
         }
         write.putTasks.push(taskRecord("late"));
       };

@@ -1,4 +1,9 @@
 import type { Page } from "@foundry/core/pagination";
+import {
+  EVENTS,
+  type EventSource,
+  eventChannel,
+} from "@foundry/events/binding";
 import { pageLimit, sliceRanked } from "@foundry/lib/pagination";
 import { type Clock, systemClock } from "@foundry/lib/time";
 import type { TaskAvailability } from "./availability";
@@ -13,6 +18,7 @@ import {
   createTaskGraph,
   type TransitionContext,
 } from "./change";
+import { type TaskFilter, taskFilter } from "./changes";
 import { TaskConflictError, TaskError, TaskNotFoundError } from "./errors";
 import {
   loadAvailabilitySnapshot,
@@ -76,6 +82,12 @@ export class Tasks {
   readonly #id: () => string;
   #tail: Promise<unknown> = Promise.resolve();
 
+  get [EVENTS](): EventSource<
+    import("./schema").TaskEvent,
+    TaskFilter
+  >[typeof EVENTS] {
+    return { channel: eventChannel(this.#store), filter: taskFilter };
+  }
   constructor(options: TasksOptions = {}) {
     this.#store = options.store ?? new MemoryTaskStore();
     this.#inUse = options.inUse;

@@ -1,9 +1,12 @@
+import { EVENTS, type EventRecorder } from "@foundry/events/binding";
+import { SqliteEvents } from "@foundry/events/binding/sqlite";
 import {
   assertScope,
   resolveMaxParameters,
   rowBatches,
   type SqliteDatabase,
   type SqliteTransaction,
+  withCommitEffects,
 } from "@foundry/lib/sqlite";
 import { Turns } from "@foundry/lib/turns";
 import {
@@ -37,6 +40,7 @@ import {
   type Suspension,
   WriteConflictError,
 } from "../domain";
+import { factOf } from "../facts";
 import { conflictOf, type StoredRevisions } from "./conflict";
 import { QueueStore, type QueueStoreService, type QueueWrite } from "./index";
 import {
@@ -54,6 +58,7 @@ export type QueueTransaction = SqliteTransaction;
 
 export interface SqliteQueueStoreOptions {
   readonly database: QueueDatabase;
+  readonly events?: EventRecorder;
   readonly maxParameters?: number;
   readonly onCommit?: (
     transaction: QueueTransaction,
@@ -61,6 +66,7 @@ export interface SqliteQueueStoreOptions {
   ) => Promise<void>;
   readonly scope: string;
   readonly watermark?: boolean;
+  readonly [EVENTS]?: SqliteEvents;
 }
 
 const REENTRY =
@@ -567,7 +573,9 @@ export const makeSqliteQueueStore = (
   options: SqliteQueueStoreOptions
 ): QueueStoreService => {
   assertScope(options.scope);
-  const { database, scope } = options;
+  const { scope } = options;
+  const database = withCommitEffects(options.database);
+  const channel = options[EVENTS] ?? new SqliteEvents("queue", options);
   const maxParameters = resolveMaxParameters(
     options.maxParameters ?? DEFAULT_BATCH_PARAMETERS
   );
@@ -612,6 +620,9 @@ export const makeSqliteQueueStore = (
           await deleteRecords(transaction, scope, write, maxParameters);
           if (watermarkEnabled) {
             await raiseWatermark(transaction, scope);
+          }
+          if (channel.recorder) {
+            await channel.record(transaction, write.events?.map(factOf));
           }
           await options.onCommit?.(transaction, write);
         };
@@ -779,5 +790,12 @@ const orderColumnFor = (orderBy: RunFilter["orderBy"]) => {
 
 export const SqliteQueueStore = (
   options: SqliteQueueStoreOptions
-): Layer.Layer<QueueStore> =>
-  Layer.sync(QueueStore, () => makeSqliteQueueStore(options));
+): Layer.Layer<QueueStore> => {
+  const channel = new SqliteEvents("queue", options);
+  return Object.assign(
+    Layer.sync(QueueStore, () =>
+      makeSqliteQueueStore({ ...options, [EVENTS]: channel })
+    ),
+    { [EVENTS]: channel }
+  );
+};

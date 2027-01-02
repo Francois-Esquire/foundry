@@ -218,7 +218,14 @@ export function describeTaskStore(
         at: toIsoString(a.createdAt),
         dependencies: { added: [], removed: [] },
         id: "event-a",
-        tasks: [{ after: a, before: null, id: a.id }],
+        tasks: [
+          {
+            id: a.id,
+            kind: "created" as const,
+            revision: a.revision,
+            status: a.status,
+          },
+        ],
         type: "tasks.changed",
       };
       await target.commit({ events: [event], putTasks: [a] });
@@ -842,7 +849,14 @@ function callerWrite(kept: Task) {
         at: toIsoString(added.createdAt),
         dependencies: { added: [{ ...edge }], removed: [] },
         id: "event-added",
-        tasks: [{ after: structuredClone(added), before: null, id: added.id }],
+        tasks: [
+          {
+            id: added.id,
+            kind: "created" as const,
+            revision: added.revision,
+            status: added.status,
+          },
+        ],
         type: "tasks.changed",
       } satisfies TaskEvent,
     ],

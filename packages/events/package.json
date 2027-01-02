@@ -1,0 +1,89 @@
+{
+  "name": "@foundry/events",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Transactional event delivery and local subscriptions.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./binding": {
+      "types": "./dist/binding.d.ts",
+      "import": "./src/binding.ts",
+      "default": "./src/binding.ts"
+    },
+    "./binding/sqlite": {
+      "types": "./dist/binding/sqlite.d.ts",
+      "import": "./src/binding/sqlite.ts",
+      "default": "./src/binding/sqlite.ts"
+    },
+    "./store": {
+      "types": "./dist/store/index.d.ts",
+      "import": "./src/store/index.ts",
+      "default": "./src/store/index.ts"
+    },
+    "./store/memory": {
+      "types": "./dist/store/memory.d.ts",
+      "import": "./src/store/memory.ts",
+      "default": "./src/store/memory.ts"
+    },
+    "./store/sqlite": {
+      "types": "./dist/store/sqlite.d.ts",
+      "import": "./src/store/sqlite.ts",
+      "default": "./src/store/sqlite.ts"
+    },
+    "./store/tables": {
+      "types": "./dist/store/tables.d.ts",
+      "import": "./src/store/tables.ts",
+      "default": "./src/store/tables.ts"
+    },
+    "./testing": {
+      "types": "./dist/test/helpers/index.d.ts",
+      "import": "./src/test/helpers/index.ts",
+      "default": "./src/test/helpers/index.ts"
+    },
+    "./host": {
+      "types": "./dist/host.d.ts",
+      "import": "./src/host.ts",
+      "default": "./src/host.ts"
+    }
+  },
+  "files": [
+    "./dist/**/*",
+    "./src/**/*",
+    "!**/*.test.*"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "clean": "rm -rf dist .cache .turbo coverage",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@foundry/core": "workspace:*",
+    "@foundry/lib": "workspace:*"
+  },
+  "devDependencies": {
+    "@foundry/tsconfig": "workspace:*",
+    "@libsql/client": "^0.18.0",
+    "@types/bun": "1.4.5",
+    "@vitest/coverage-v8": "^5.1.2",
+    "drizzle-orm": "^0.45.4",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.2"
+  },
+  "peerDependencies": {
+    "drizzle-orm": "^0.45.4"
+  },
+  "peerDependenciesMeta": {
+    "drizzle-orm": {
+      "optional": true
+    }
+  }
+}

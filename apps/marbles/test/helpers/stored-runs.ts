@@ -5,7 +5,11 @@ import {
 import { makeSqliteQueueStore } from "@foundry/queue/store/sqlite";
 import { type Occurrence, occurrenceId } from "@foundry/scheduling";
 import { makeSqliteScheduleStore } from "@foundry/scheduling/store/sqlite";
-import { openDatabase, readDatabase, readResourceView } from "~/database/open";
+import {
+  initializeDatabase,
+  readDatabase,
+  readResourceView,
+} from "~/database/open";
 import { DatabaseRunStore } from "~/database/runs";
 import { ownerOfRun } from "~/lib/executions/record";
 import { isRunId, readRun, runStoreEffect } from "~/lib/runs/records";
@@ -63,10 +67,7 @@ export async function seedRuns(
   scope: string,
   runs: readonly SeededRun[]
 ): Promise<void> {
-  const opened = await openDatabase(databasePath(state));
-  if (opened === undefined) {
-    throw new Error("no Marbles database to seed");
-  }
+  const opened = await initializeDatabase(databasePath(state));
   try {
     const { database } = opened;
     const runStore = new DatabaseRunStore({ database, scope });
@@ -151,10 +152,7 @@ export async function seedSchedules(
   scope: string,
   schedules: readonly SeededSchedule[]
 ): Promise<void> {
-  const opened = await openDatabase(databasePath(state));
-  if (opened === undefined) {
-    throw new Error("no Marbles database to seed");
-  }
+  const opened = await initializeDatabase(databasePath(state));
   try {
     const store = makeSqliteScheduleStore({ database: opened.database, scope });
     for (const seeded of schedules) {

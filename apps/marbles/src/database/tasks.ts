@@ -1,33 +1,19 @@
-import type { TaskId, TaskStore } from "@foundry/tasks";
+import type { TaskStore } from "@foundry/tasks";
 import { SqliteTaskStore } from "@foundry/tasks/store/sqlite";
-import { tasks as taskRows } from "@foundry/tasks/store/tables";
-import { and, eq } from "drizzle-orm";
 import { aroundCalls, busyError } from "~/database/busy";
 import {
   ChangeRecorder,
   DatabaseDeliveryStore,
-  scheduleWakeScope,
   wakeScope,
   watchScope,
 } from "~/database/changes";
-import { inList } from "~/database/lists";
-import {
-  recordResourceChanges,
-  withCommitEffects,
-} from "~/database/resource-changes";
+
 import type { StoreDatabase } from "~/database/types";
 import type { WorkspaceRecords } from "~/lib/events/records";
 import { RecordsGate } from "~/lib/events/records-gate";
-import {
-  type RawEvent,
-  sourceKey,
-  TASKS,
-  toMarblesEvent,
-} from "~/lib/events/source";
+import { type RawEvent, toMarblesEvent } from "~/lib/events/source";
 import type { DeliveryStore } from "~/lib/events/store";
 import { DEFAULT_LEASE_TTL_MS } from "~/lib/events/store";
-
-const TASKS_KEY = sourceKey(TASKS) ?? "tasks";
 
 export class TaskStorageError extends Error {
   override readonly name = "TaskStorageError";
@@ -68,59 +54,8 @@ export class DatabaseWorkspaceRecords implements WorkspaceRecords {
       this.#call(call)
     );
     const store = new SqliteTaskStore({
-      database: withCommitEffects(database),
-      onCommit: async (transaction, write, targetScope) => {
-        const deleted = new Set<TaskId>(write.deleteTasks ?? []);
-        const touched = new Set<string>();
-        for (const task of write.putTasks ?? []) {
-          touched.add(task.id);
-        }
-        const edgeTaskIds = new Set<TaskId>();
-        for (const edge of [
-          ...(write.putDependencies ?? []),
-          ...(write.deleteDependencies ?? []),
-        ]) {
-          if (!(deleted.has(edge.taskId) || touched.has(edge.taskId))) {
-            edgeTaskIds.add(edge.taskId);
-          }
-        }
-        if (edgeTaskIds.size > 0) {
-          const owned = await transaction
-            .select({ id: taskRows.id })
-            .from(taskRows)
-            .where(
-              and(
-                eq(taskRows.scope, targetScope),
-                inList(taskRows.id, [...edgeTaskIds])
-              )
-            );
-          for (const row of owned) {
-            touched.add(row.id);
-          }
-        }
-        await recordResourceChanges(transaction, [
-          ...[...deleted].map((id) => ({
-            id,
-            kind: "task" as const,
-            removed: true,
-            workspaceId: targetScope,
-          })),
-          ...[...touched].map((id) => ({
-            id,
-            kind: "task" as const,
-            removed: false,
-            workspaceId: targetScope,
-          })),
-        ]);
-        await changes.record(transaction, TASKS_KEY, write.events, targetScope);
-        if (
-          targetScope !== scope &&
-          write.events !== undefined &&
-          write.events.length > 0
-        ) {
-          scheduleWakeScope(database, targetScope);
-        }
-      },
+      database,
+      events: changes.bind(database),
       scope,
     });
     const committing = <T>(call: () => Promise<T>): Promise<T> =>
@@ -189,12 +124,7 @@ export class DatabaseWorkspaceRecords implements WorkspaceRecords {
   }
 
   watch(listener: () => void): () => void {
-    const offChanges = this.changes.watch(listener);
-    const offScope = watchScope(this.#database, this.#scope, listener);
-    return () => {
-      offChanges();
-      offScope();
-    };
+    return watchScope(this.#database, this.#scope, listener);
   }
 
   #call<T>(call: () => Promise<T>): Promise<T> {

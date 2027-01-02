@@ -2,8 +2,8 @@ import { symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { initializeDatabase } from "~/database/open";
-import { marblesMonitorStates } from "~/database/tables";
 import { databasePath } from "~/paths";
+import { triggersAt } from "~/storage/monitors";
 import { otherWorkspaces } from "~/workspace/others";
 import { seedWorkspace } from "./helpers/registry";
 import { seedRuns, seedSchedules } from "./helpers/stored-runs";
@@ -49,13 +49,15 @@ describe("other workspaces on the dashboard", () => {
     const opened = await initializeDatabase(databasePath(state));
     try {
       const { database } = opened;
-      await database.insert(marblesMonitorStates).values({
-        key: "watch",
+      await triggersAt(state, "ws2").saveMonitorState("watch", {
         observed: {},
         pending: { input: null, workflow: "refresh" },
-        scope: "ws2",
       });
-      const read = otherWorkspaces({ database, workspace: "ws1" });
+      const read = otherWorkspaces({
+        database,
+        marblesDir: state,
+        workspace: "ws1",
+      });
       const { runs, triggers } = await read(Date.now());
       expect(runs.map((run) => run.id)).toEqual(["rn-newer", "rn-two"]);
       expect(runs[0]).toMatchObject({
@@ -77,6 +79,7 @@ describe("other workspaces on the dashboard", () => {
       ]);
       const fromTwo = await otherWorkspaces({
         database,
+        marblesDir: state,
         workspace: "ws2",
       })(Date.now());
       expect(fromTwo.runs.map((run) => run.id)).toEqual(["rn-own"]);
@@ -102,6 +105,7 @@ describe("other workspaces on the dashboard", () => {
     try {
       const { runs } = await otherWorkspaces({
         database: opened.database,
+        marblesDir: state,
         workspace: "ws1",
       })(Date.now());
       expect(runs).toHaveLength(100);
@@ -116,14 +120,13 @@ describe("other workspaces on the dashboard", () => {
     const opened = await initializeDatabase(databasePath(state));
     try {
       const { database } = opened;
-      await database.insert(marblesMonitorStates).values({
-        key: "first",
+      await triggersAt(state, "ws2").saveMonitorState("first", {
         observed: {},
         pending: { input: null, workflow: "refresh" },
-        scope: "ws2",
       });
       const { triggers } = await otherWorkspaces({
         database,
+        marblesDir: state,
         workspace: "ws1",
       })(Date.now());
       expect(triggers.find((trigger) => trigger.id === "first")).toMatchObject({
@@ -161,6 +164,7 @@ describe("other workspaces on the dashboard", () => {
     try {
       const { runs, triggers } = await otherWorkspaces({
         database: opened.database,
+        marblesDir: state,
         workspace: "ws1",
         workspacesDir,
       })(Date.now());

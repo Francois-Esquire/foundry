@@ -21,6 +21,7 @@ See [ADR-0001](./adr/0001-package-architecture-and-runtime-boundaries.md) for pa
 - [Authorization](../packages/authorization/CONTEXT.md): unified authorization control plane of authority DAG grants, decidable scope lattice, guardrails, and revocable permits
 - **Workspaces** (`packages/workspaces`): durable catalog over an authoritative workspace source
 - **Artifacts** (`packages/artifacts`): stable artifact identity, versioned content, and directly usable files
+- [Events](../packages/events/README.md) owns subscriptions, pending deliveries, retries, leases and receiver settlement. Producers describe facts inside their own commits. Hosts own authority, schema installation and execution context.
 - **Tasks** (`packages/tasks`): task backlog tracking what there is to do, what is ready, and what is done
 - **Modules** (`packages/modules`): workspace module contracts, registry, packaging, and composition
 - **Agents** (`packages/agents`): agent harnesses, sessions, authorization, skills, and tools

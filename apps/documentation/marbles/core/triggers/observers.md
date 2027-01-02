@@ -4,7 +4,7 @@ description: Use Marbles observers to react to committed workspace events across
 sidebar:
   label: Observers
 date: 2026-12-04
-lastModified: 2027-01-01
+lastModified: 2027-01-02
 ---
 
 `observe(source, handler, options?)` subscribes to committed events emitted by a
@@ -17,7 +17,7 @@ Pass any of the eight observable exports directly to `observe(...)`:
 
 | Source | Event types |
 | --- | --- |
-| `tasks` | `tasks.changed` (holding each task `before`/`after` and added/removed dependency edges) |
+| `tasks` | `tasks.changed` (compact created, updated and deleted task facts plus added and removed dependency edges) |
 | `run` / `workflow` | `run.queued`, `run.started`, `run.suspended`, `run.resumed`, `run.completed`, `run.failed`, `run.cancelled`, `run.updated` |
 | `agent` | `session.created`, `session.updated`, `session.messages.appended` |
 | `artifact` | `artifact.created`, `artifact.written`, `artifact.shared`, `artifact.unshared`, and other artifact mutations |
@@ -91,8 +91,7 @@ export const startReview = observe(
 );
 ```
 
-- A task gains a tag when the tag is in `after.tags` and `before` is `null` or
-  `before.tags` does not have it. A task created with the tag counts.
+- A gained tag appears in `tagsAdded`. A task created with the tag counts.
 - `event.data.tasks` holds only the tasks that gained the tag. The rest of the
   event is unchanged.
 - With several tags, a task matches when it gains any one of them.
@@ -100,8 +99,7 @@ export const startReview = observe(
   fail and is not retried.
 - `tags` is accepted only for `tasks`. Any other source is a type error and
   throws a `TypeError` when the observer is declared.
-- There is no filter for a removed tag. Compare `before.tags` and `after.tags`
-  in the handler for that.
+- There is no filter for a removed tag. Read `tagsRemoved` on updates.
 
 ## Delivery guarantees
 

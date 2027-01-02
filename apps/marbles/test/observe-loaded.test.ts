@@ -3,10 +3,10 @@ import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { marblesEvents, marblesObservers } from "@foundry/events/store/tables";
 import { asc } from "drizzle-orm";
 import { afterEach, expect, it } from "vitest";
 import { readDatabase } from "~/database/open";
-import { marblesEvents, marblesObservers } from "~/database/tables";
 import { databasePath } from "~/paths";
 
 const SRC = resolve("src");

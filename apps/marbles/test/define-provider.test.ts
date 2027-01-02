@@ -8,11 +8,12 @@ import { Catalog, collectCatalog } from "~/authoring/catalog";
 import { defineProvider } from "~/authoring/providers";
 import { dispose } from "~/authoring/runtime";
 import { initializeDatabase } from "~/database/open";
-import { DatabaseProviderStore } from "~/database/providers";
 import { databasePath } from "~/paths";
 import { claudeCode } from "~/providers/claude-code";
 import { codex } from "~/providers/codex";
 import { vercel } from "~/providers/vercel";
+import { providerStoreAt } from "~/storage/providers";
+import { recoveryDirectory } from "~/storage/state";
 import { cliArgs } from "./helpers/cli";
 import { testHome } from "./helpers/home";
 
@@ -85,7 +86,7 @@ async function workspace(
 async function machineProviders(state: string): Promise<void> {
   const opened = await initializeDatabase(databasePath(state));
   try {
-    await new DatabaseProviderStore({ database: opened.database }).update(
+    await providerStoreAt(recoveryDirectory(opened.file)).update(
       undefined,
       () => ({
         machine: {
@@ -298,7 +299,7 @@ it("fails a run through the Marbles process that asks for a saved provider the w
   const home = testHome({ providers: false });
   const opened = await initializeDatabase(databasePath(home.layout.marblesDir));
   try {
-    await new DatabaseProviderStore({ database: opened.database }).update(
+    await providerStoreAt(recoveryDirectory(opened.file)).update(
       undefined,
       () => ({
         machine: {

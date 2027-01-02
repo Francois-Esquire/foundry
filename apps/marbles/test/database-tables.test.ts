@@ -11,16 +11,10 @@ import type { StoreDatabase } from "~/database/open";
 import { initializeDatabase } from "~/database/open";
 // biome-ignore lint/performance/noNamespaceImport: the test reads every table the schema composes, whatever it is named.
 import * as schema from "~/database/schema";
-// biome-ignore lint/performance/noNamespaceImport: as above, for Marbles' own tables.
-import * as own from "~/database/tables";
 
-const OWN_TABLES: readonly unknown[] = Object.values(own);
 const PACKAGE_TABLES: readonly SQLiteTable[] = (
   Object.values(schema) as unknown[]
-).filter(
-  (value): value is SQLiteTable =>
-    is(value, SQLiteTable) && !OWN_TABLES.includes(value)
-);
+).filter((value): value is SQLiteTable => is(value, SQLiteTable));
 
 const COMPOSED = [
   "agent_messages",
@@ -33,6 +27,12 @@ const COMPOSED = [
   "authorization_claims",
   "authorization_grants",
   "authorization_restrictions",
+  "marbles_delivery_leases",
+  "marbles_event_deliveries",
+  "marbles_event_receivers",
+  "marbles_events",
+  "marbles_observer_scopes",
+  "marbles_observers",
   "queue_jobs",
   "queue_pools",
   "queue_run_entries",
@@ -52,7 +52,7 @@ const COMPOSED = [
 
 async function shape(database: StoreDatabase, table: string) {
   const columns = await database.all(
-    sql.raw(`PRAGMA table_xinfo(${JSON.stringify(table)})`)
+    sql`select name, type, "notnull", dflt_value, pk, hidden from pragma_table_xinfo(${table}) order by name`
   );
   const indexes = await database.all<{ name: string; seq: number }>(
     sql.raw(`PRAGMA index_list(${JSON.stringify(table)})`)
@@ -60,7 +60,7 @@ async function shape(database: StoreDatabase, table: string) {
   const indexed = await Promise.all(
     indexes.map(async ({ seq: _order, ...index }) => ({
       columns: await database.all(
-        sql.raw(`PRAGMA index_xinfo(${JSON.stringify(index.name)})`)
+        sql`select seqno, name, "desc", coll, "key" from pragma_index_xinfo(${index.name}) order by seqno`
       ),
       index,
     }))
@@ -83,6 +83,10 @@ describe("the package tables in the Marbles database", () => {
     const migrated = await initializeDatabase(join(dir, "marbles.db"));
     const client = createClient({ url: `file:${join(dir, "defined.db")}` });
     try {
+      const tables = await migrated.database.all<{ name: string }>(
+        sql`select name from sqlite_master where type='table' and name not like 'sqlite_%' and name <> '__drizzle_migrations' order by name`
+      );
+      expect(tables.map((row) => row.name)).toEqual(COMPOSED);
       const defined = drizzle({ client });
       await createTables(defined, PACKAGE_TABLES);
       for (const table of PACKAGE_TABLES) {

@@ -1,14 +1,10 @@
 import type { SessionRecord } from "@foundry/agents/session";
-import { agentSessions } from "@foundry/agents/store/tables";
 import { type Artifact, Artifacts } from "@foundry/artifacts";
 import { blobFiles } from "@foundry/artifacts/node";
 import { SqliteArtifactStore } from "@foundry/artifacts/store/sqlite";
-import { artifacts as artifactRows } from "@foundry/artifacts/store/tables";
-import { storableText } from "@foundry/lib/sqlite";
 import { makeSqliteQueueStore } from "@foundry/queue/store/sqlite";
 import { queueRuns } from "@foundry/queue/store/tables";
 import type { ContainerRow } from "@foundry/sandbox";
-import { sandboxContainers } from "@foundry/sandbox/store/tables";
 import {
   type Task,
   TaskError,
@@ -19,11 +15,12 @@ import {
 } from "@foundry/tasks";
 import { SqliteTaskStore } from "@foundry/tasks/store/sqlite";
 import { tasks as taskTable } from "@foundry/tasks/store/tables";
-import { and, eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { asBusy } from "~/database/busy";
 import { readExecution } from "~/database/executions";
 import {
   artifactRecords,
+  recordWorkspaces,
   sandboxRecords,
   sessionRecords,
 } from "~/database/resource-records";
@@ -31,7 +28,6 @@ import { ALL_WORKSPACES, ResourceView } from "~/database/resources";
 import { DatabaseSessionStore } from "~/database/sessions";
 import { readToolOutputsFromDatabase } from "~/database/tool-outputs";
 import type { StoreDatabase } from "~/database/types";
-import type { WorkspaceRegistry } from "~/database/workspaces";
 import {
   durableRunInfo,
   matchesRunQuery,
@@ -49,6 +45,7 @@ import { artifactBlobsPath } from "~/paths";
 import { type CommandHandlers, DaemonCommandError } from "~/process/contract";
 import { DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT } from "~/process/contract-schemas";
 import { RemoteError } from "~/process/protocol";
+import type { WorkspaceRegistry } from "~/storage/workspaces";
 
 interface LiveRunHost {
   getRun(runId: string): Promise<RunInfo>;
@@ -246,38 +243,13 @@ export function resourceCommands(
   function viewFor(workspace?: string): ResourceView {
     return new ResourceView({
       database,
+      registry,
       scope: workspace === undefined ? ALL_WORKSPACES : { workspace },
     });
   }
 
   function tasksFor(scope: string): Tasks {
     return new Tasks({ store: new SqliteTaskStore({ database, scope }) });
-  }
-
-  async function resourceScopes(
-    kind: keyof LocateKindMap,
-    id: string
-  ): Promise<string[]> {
-    if (!storableText(id)) {
-      return [];
-    }
-    const tables = {
-      artifact: artifactRows,
-      sandbox: sandboxContainers,
-      session: agentSessions,
-    } as const;
-    const table = tables[kind];
-    const visible =
-      kind === "sandbox"
-        ? sql`instr(${sandboxContainers.scope}, char(31)) = 0`
-        : undefined;
-    const rows = await asBusy(() =>
-      database
-        .selectDistinct({ scope: table.scope })
-        .from(table)
-        .where(and(visible, eq(table.id, id)))
-    );
-    return rows.map((row) => row.scope);
   }
 
   async function locate<K extends keyof LocateKindMap>(
@@ -291,8 +263,8 @@ export function resourceCommands(
     const label = `${kind.slice(0, 1).toUpperCase()}${kind.slice(1)}`;
     let scope = workspace;
     if (scope === undefined) {
-      const scopes = (await resourceScopes(kind, id)).filter((entry) =>
-        acceptWorkspace(entry)
+      const scopes = (await recordWorkspaces(database, kind, id)).filter(
+        (entry) => acceptWorkspace(entry)
       );
       const match = uniqueMatch(
         label,
@@ -613,12 +585,10 @@ export function resourceCommands(
         acceptWorkspace(entry.workspaceId)
       );
       const page = paginate(sessions, cursor, limit);
-      const tallies = await asBusy(() =>
-        view.messageTallies(page.items.map(({ ref }) => ref.id))
-      );
+      const tallies = await asBusy(() => view.messageTallies(page.items));
       return {
         items: page.items.map((entry) => {
-          const tally = tallies.get(entry.ref.id);
+          const tally = tallies.get(entry);
           return {
             messages: tally?.messages ?? 0,
             session: entry.value,

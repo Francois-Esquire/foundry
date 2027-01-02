@@ -12,6 +12,7 @@ const INTERNAL = [
   "artifacts",
   "authorization",
   "core",
+  "events",
   "lib",
   "models",
   "prompts",

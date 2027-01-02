@@ -167,14 +167,18 @@ describe(".enqueue()", () => {
       tasks,
       async (event) => {
         for (const delta of event.data.tasks) {
-          if (delta.before !== null || delta.after === null) {
+          if (delta.kind !== "created") {
+            continue;
+          }
+          const task = await tasks.get(delta.id);
+          if (!task) {
             continue;
           }
           const { id } = await run.enqueue(review, {
-            title: delta.after.title,
+            title: task.title,
           });
-          await tasks.update(delta.after.id, { metadata: { run: id } });
-          handed.push(delta.after.title);
+          await tasks.update(task.id, { metadata: { run: id } });
+          handed.push(task.title);
         }
       },
       { name: "dispatcher" }
