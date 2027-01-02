@@ -92,6 +92,11 @@
       "import": "./src/node/file-lock.ts",
       "default": "./src/node/file-lock.ts"
     },
+    "./node/file-watch": {
+      "types": "./dist/node/file-watch.d.ts",
+      "import": "./src/node/file-watch.ts",
+      "default": "./src/node/file-watch.ts"
+    },
     "./node/orphans": {
       "types": "./dist/node/orphans.d.ts",
       "import": "./src/node/orphans.ts",
@@ -101,6 +106,11 @@
       "types": "./dist/node/process-identity.d.ts",
       "import": "./src/node/process-identity.ts",
       "default": "./src/node/process-identity.ts"
+    },
+    "./node/safe-fs": {
+      "types": "./dist/node/safe-fs.d.ts",
+      "import": "./src/node/safe-fs.ts",
+      "default": "./src/node/safe-fs.ts"
     },
     "./node/spawn-record": {
       "types": "./dist/node/spawn-record.d.ts",

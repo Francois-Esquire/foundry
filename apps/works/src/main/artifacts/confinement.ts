@@ -1,6 +1,4 @@
-import { constants } from "node:fs";
-import { open, realpath, stat } from "node:fs/promises";
-import path from "node:path";
+import { stat } from "node:fs/promises";
 import {
   type ArtifactOperations,
   type ArtifactSubstrate,
@@ -9,60 +7,66 @@ import {
   type ExternalFileReader,
   InvalidArtifactInputError,
 } from "@foundry/artifacts";
-import { isFilesystemPathWithin } from "@foundry/lib/paths";
+import { isMissingPath } from "@foundry/lib/node/atomic-file";
+import {
+  openConfinedFileRead,
+  readHandleRange,
+  resolveConfinedPath,
+  SafeFsError,
+} from "@foundry/lib/node/safe-fs";
 
-const READ_CHUNK_BYTES = 64 * 1024;
-// biome-ignore lint/suspicious/noBitwiseOperators: POSIX open flags combine bitmasks.
-const OPEN_READ_FLAGS = constants.O_RDONLY | constants.O_NONBLOCK;
-
-async function resolveCanonicalRoots(
-  allowedRoots: readonly string[] | undefined
-): Promise<readonly string[]> {
-  if (allowedRoots === undefined || allowedRoots.length === 0) {
-    return [];
+function toArtifactConfinementError(
+  locator: string,
+  error: unknown
+): InvalidArtifactInputError | undefined {
+  if (error instanceof SafeFsError) {
+    const options =
+      error.cause === undefined ? undefined : { cause: error.cause };
+    if (error.code === "outside_root") {
+      return new InvalidArtifactInputError(
+        "file",
+        `External file path "${locator}" is outside the allowed artifact roots`,
+        options
+      );
+    }
+    if (error.code === "changed_during_open") {
+      return new InvalidArtifactInputError(
+        "file",
+        `External file path "${locator}" changed while opening`,
+        options
+      );
+    }
+    if (error.code === "not_regular_file") {
+      return new InvalidArtifactInputError(
+        "file",
+        `External file is not a regular file: ${locator}`,
+        options
+      );
+    }
+    return new InvalidArtifactInputError("file", error.message, options);
   }
-  const resolved = await Promise.all(
-    allowedRoots.map((root) => realpath(path.resolve(root)).catch(() => null))
-  );
-  return resolved.filter((root): root is string => root !== null);
-}
-
-async function resolveConfinedFilePath(
-  candidate: string,
-  allowedRoots: readonly string[] | undefined
-): Promise<string | null> {
-  if (
-    candidate.trim().length === 0 ||
-    candidate.includes("\0") ||
-    !path.isAbsolute(candidate)
-  ) {
-    return null;
+  if (isMissingPath(error)) {
+    return new InvalidArtifactInputError(
+      "file",
+      `External file path "${locator}" changed while opening`,
+      { cause: error }
+    );
   }
-  const roots = await resolveCanonicalRoots(allowedRoots);
-  if (roots.length === 0) {
-    return null;
-  }
-  const canonical = await realpath(candidate).catch(() => null);
-  if (canonical === null) {
-    return null;
-  }
-  return roots.some((root) => isFilesystemPathWithin(root, canonical, path.sep))
-    ? canonical
-    : null;
+  return undefined;
 }
 
 export async function isConfinedFilePath(
   candidate: string,
   allowedRoots: readonly string[] | undefined
 ): Promise<boolean> {
-  return (await resolveConfinedFilePath(candidate, allowedRoots)) !== null;
+  return (await resolveConfinedPath(candidate, allowedRoots)) !== null;
 }
 
 async function assertConfinedFilePath(
   candidate: string,
   allowedRoots: readonly string[] | undefined
 ): Promise<string> {
-  const canonical = await resolveConfinedFilePath(candidate, allowedRoots);
+  const canonical = await resolveConfinedPath(candidate, allowedRoots);
   if (canonical === null) {
     throw new InvalidArtifactInputError(
       "file",
@@ -77,40 +81,26 @@ async function* readConfinedNodeFile(
   allowedRoots: readonly string[] | undefined,
   range: ExternalFileRange | undefined
 ): AsyncIterable<Uint8Array> {
-  const canonical = await assertConfinedFilePath(locator, allowedRoots);
-  const handle = await open(canonical, OPEN_READ_FLAGS);
+  let opened: Awaited<ReturnType<typeof openConfinedFileRead>>;
   try {
-    const stats = await handle.stat();
-    if (!stats.isFile()) {
-      throw new Error(`External file is not a regular file: ${locator}`);
+    opened = await openConfinedFileRead(locator, allowedRoots);
+  } catch (error: unknown) {
+    const mapped = toArtifactConfinementError(locator, error);
+    if (mapped !== undefined) {
+      throw mapped;
     }
-    const rechecked = await assertConfinedFilePath(locator, allowedRoots);
-    const currentStats = await stat(rechecked).catch(() => null);
-    if (
-      currentStats === null ||
-      currentStats.dev !== stats.dev ||
-      currentStats.ino !== stats.ino
-    ) {
-      throw new InvalidArtifactInputError(
-        "file",
-        `External file path "${locator}" changed while opening`
-      );
-    }
-    const start = range?.start ?? 0;
-    const limit =
-      range?.end === undefined ? stats.size : Math.min(range.end, stats.size);
-    let offset = start;
-    while (offset < limit) {
-      const buffer = new Uint8Array(Math.min(READ_CHUNK_BYTES, limit - offset));
-      const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset);
-      if (bytesRead === 0) {
-        break;
-      }
-      offset += bytesRead;
-      yield buffer.subarray(0, bytesRead);
-    }
+    throw error;
+  }
+  try {
+    const fileSize = Number(opened.stats.size);
+    const end =
+      range?.end === undefined ? fileSize : Math.min(range.end, fileSize);
+    yield* readHandleRange(opened.handle, {
+      end,
+      ...(range?.start === undefined ? {} : { start: range.start }),
+    });
   } finally {
-    await handle.close();
+    await opened.handle.close();
   }
 }
 
@@ -127,7 +117,10 @@ export function confinedFileReader(
         const canonical = await assertConfinedFilePath(locator, allowedRoots);
         const stats = await stat(canonical);
         if (!stats.isFile()) {
-          throw new Error(`External file is not a regular file: ${locator}`);
+          throw new InvalidArtifactInputError(
+            "file",
+            `External file is not a regular file: ${locator}`
+          );
         }
         return { bytes: stats.size };
       },

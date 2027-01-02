@@ -5,7 +5,6 @@ import {
   mkdir,
   readdir,
   readFile,
-  realpath,
   rename,
   rmdir,
   stat,
@@ -16,7 +15,11 @@ import { inspect } from "node:util";
 import { blobFiles } from "@foundry/artifacts/node";
 import { pruneOrphanBlobFiles } from "@foundry/artifacts/store/sqlite";
 import { artifactBlobs } from "@foundry/artifacts/store/tables";
-import { hasErrorCode, writeFileAtomic } from "@foundry/lib/node/atomic-file";
+import {
+  hasErrorCode,
+  realpathOrNull,
+  writeFileAtomic,
+} from "@foundry/lib/node/atomic-file";
 import { isNotNull } from "drizzle-orm";
 import { refuseUnnamedWork } from "~/authoring/runtime";
 import { asBusy } from "~/database/busy";
@@ -103,19 +106,6 @@ const STARTUP_ORPHAN_GRACE_MS = 60_000;
 const LEGACY_BLOB_NAME = /^[a-f0-9-]+$/;
 const BLOB_OWNER_FILE = ".owner";
 
-async function canonicalizeExistingPath(
-  filePath: string
-): Promise<string | null> {
-  try {
-    return await realpath(filePath);
-  } catch (error) {
-    if (hasErrorCode(error, "ENOENT") || hasErrorCode(error, "ENOTDIR")) {
-      return null;
-    }
-    throw error;
-  }
-}
-
 async function moveLegacyBlobFile(
   source: string,
   destination: string
@@ -128,7 +118,7 @@ async function moveLegacyBlobFile(
       return;
     }
     if (hasErrorCode(error, "EXDEV") || hasErrorCode(error, "EPERM")) {
-      if ((await canonicalizeExistingPath(destination)) === null) {
+      if ((await realpathOrNull(destination)) === null) {
         await rename(source, destination);
       }
       return;
@@ -254,11 +244,11 @@ async function canPruneArtifactBlobs(
   dbPath: string,
   database: StoreDatabase
 ): Promise<boolean> {
-  const resolvedBlobs = await canonicalizeExistingPath(blobsDir);
+  const resolvedBlobs = await realpathOrNull(blobsDir);
   if (resolvedBlobs === null) {
     return false;
   }
-  const ownerDb = (await canonicalizeExistingPath(dbPath)) ?? resolve(dbPath);
+  const ownerDb = (await realpathOrNull(dbPath)) ?? resolve(dbPath);
   const ownerPath = join(resolvedBlobs, BLOB_OWNER_FILE);
   let recorded: string | undefined;
   try {
@@ -276,7 +266,7 @@ async function canPruneArtifactBlobs(
     await writeFileAtomic(ownerPath, ownerDb, { mode: 0o600 });
     return true;
   }
-  const recordedCanonical = await canonicalizeExistingPath(recorded);
+  const recordedCanonical = await realpathOrNull(recorded);
   if (recordedCanonical === ownerDb) {
     return true;
   }

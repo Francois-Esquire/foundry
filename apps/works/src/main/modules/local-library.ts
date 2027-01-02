@@ -13,7 +13,7 @@ import {
 import path from "node:path";
 import { blobFiles, JsonArtifactStore } from "@foundry/artifacts/node";
 import {
-  hasErrorCode,
+  lstatOrNull,
   readJsonFile,
   writeFileAtomic,
 } from "@foundry/lib/node/atomic-file";
@@ -102,16 +102,8 @@ function digest(source: Record<string, string>) {
     .digest("hex");
 }
 
-async function exists(file: string) {
-  try {
-    await lstat(file);
-    return true;
-  } catch (error) {
-    if (hasErrorCode(error, "ENOENT")) {
-      return false;
-    }
-    throw error;
-  }
+async function exists(file: string): Promise<boolean> {
+  return (await lstatOrNull(file)) !== null;
 }
 
 async function importLegacyModuleDatabase(
